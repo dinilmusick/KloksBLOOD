@@ -1,0 +1,71 @@
+namespace kloks_blood.graph
+
+@derive(Copy, Eq, Show)
+pub enum GraphError {
+    DuplicateNode
+    MissingNode
+    CycleDetected
+}
+
+@derive(Eq, Show)
+pub struct Edge {
+    pub from: str
+    pub to: str
+}
+
+pub struct Dag {
+    pub nodes: Vec<str>
+    pub edges: Vec<Edge>
+}
+
+pub fn Dag.new() -> Dag {
+    let nodes: Vec<str> = []
+    let edges: Vec<Edge> = []
+    Dag { nodes: move nodes, edges: move edges }
+}
+
+pub fn Dag.has_node(g: Dag, id: str) -> bool {
+    for n in g.nodes {
+        if n == id { return true }
+    }
+    false
+}
+
+pub fn Dag.add_node(mut g: Dag, id: str) -> () fails { GraphError } {
+    if g.has_node(id) { fail .DuplicateNode }
+    g.nodes.push(id.clone())
+    ()
+}
+
+pub fn Dag.add_edge(mut g: Dag, from: str, to: str) -> () fails { GraphError } {
+    if !g.has_node(from) || !g.has_node(to) { fail .MissingNode }
+    if from == to { fail .CycleDetected }
+    g.edges.push(Edge { from: from.clone(), to: to.clone() })
+    ()
+}
+
+pub fn Dag.topological_sort(g: Dag) -> Vec<str> fails { GraphError } {
+    let order: Vec<str> = []
+    let done: Set<str> = Set.new()
+    let total = g.nodes.len()
+    while order.len() < total {
+        let progressed = false
+        for n in g.nodes {
+            if done.contains(n) { continue }
+            let blocked = false
+            for e in g.edges {
+                if e.to == n && !done.contains(e.from) {
+                    blocked = true
+                    break
+                }
+            }
+            if !blocked {
+                let _ = done.insert(n.clone())
+                order.push(n.clone())
+                progressed = true
+            }
+        }
+        if !progressed { fail .CycleDetected }
+    }
+    order
+}
