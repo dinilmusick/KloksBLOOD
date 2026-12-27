@@ -1,0 +1,96 @@
+namespace kloks_blood.midi
+
+@derive(Copy, Eq, Show)
+pub enum MidiError {
+    InvalidChannel
+    InvalidDataByte
+    InvalidPacket
+}
+
+@derive(Copy, Eq, Show)
+pub enum MidiMessage {
+    NoteOff { channel: u8, note: u8, velocity: u8 }
+    NoteOn { channel: u8, note: u8, velocity: u8 }
+    ControlChange { channel: u8, controller: u8, value: u8 }
+    ProgramChange { channel: u8, program: u8 }
+}
+
+pub fn legacy_channel_to_wire(channel_1based: u8) -> u8 fails { MidiError } {
+    if channel_1based < 1u8 || channel_1based > 16u8 {
+        fail .InvalidChannel
+    }
+    channel_1based - 1u8
+}
+
+pub fn wire_channel_to_legacy(channel_0based: u8) -> u8 fails { MidiError } {
+    if channel_0based > 15u8 {
+        fail .InvalidChannel
+    }
+    channel_0based + 1u8
+}
+
+priv fn check_ch(ch: u8) -> () fails { MidiError } {
+    if ch > 15u8 { fail .InvalidChannel }
+    ()
+}
+
+priv fn check_data(b: u8) -> () fails { MidiError } {
+    if b > 127u8 { fail .InvalidDataByte }
+    ()
+}
+
+pub fn encode(msg: MidiMessage) -> Vec<u8> fails { MidiError } {
+    match msg {
+        .NoteOff { channel, note, velocity } => {
+            check_ch(channel)?
+            check_data(note)?
+            check_data(velocity)?
+            [0x80u8 | channel, note, velocity]
+        }
+        .NoteOn { channel, note, velocity } => {
+            check_ch(channel)?
+            check_data(note)?
+            check_data(velocity)?
+            [0x90u8 | channel, note, velocity]
+        }
+        .ControlChange { channel, controller, value } => {
+            check_ch(channel)?
+            check_data(controller)?
+            check_data(value)?
+            [0xB0u8 | channel, controller, value]
+        }
+        .ProgramChange { channel, program } => {
+            check_ch(channel)?
+            check_data(program)?
+            [0xC0u8 | channel, program]
+        }
+    }
+}
+
+pub fn decode(bytes: [u8]) -> MidiMessage fails { MidiError } {
+    if bytes.len() < 2u64 {
+        fail .InvalidPacket
+    }
+    let status = bytes[0u64] & 0xF0u8
+    let channel = bytes[0u64] & 0x0Fu8
+    let d1 = bytes[1u64]
+    check_data(d1)?
+    if status == 0xC0u8 {
+        return .ProgramChange { channel: channel, program: d1 }
+    }
+    if bytes.len() < 3u64 {
+        fail .InvalidPacket
+    }
+    let d2 = bytes[2u64]
+    check_data(d2)?
+    if status == 0x80u8 {
+        return .NoteOff { channel: channel, note: d1, velocity: d2 }
+    }
+    if status == 0x90u8 {
+        return .NoteOn { channel: channel, note: d1, velocity: d2 }
+    }
+    if status == 0xB0u8 {
+        return .ControlChange { channel: channel, controller: d1, value: d2 }
+    }
+    fail .InvalidPacket
+}
