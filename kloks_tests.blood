@@ -1,0 +1,63 @@
+namespace kloks_blood.tests
+
+test "clock service bpm polling and bar position" {
+    let clk = kloks_blood.clock.ClockService.new(120.0f64, 24u64, 4u64, 4u64)?
+    clk.start(0.0f64)
+    // At 120 BPM, 1 beat = 500ms = 24 ticks -> 2000ms = 96 ticks = 1 bar
+    let emitted = clk.poll(2000.0f64)?
+    assert emitted == 96u64
+    let pos = clk.position()
+    assert pos.tick == 96u64
+    assert pos.bar == 1u64
+    assert pos.beat_in_bar == 0u64
+
+    clk.pause()
+    assert clk.poll(2500.0f64)? == 0u64
+    clk.stop()
+    assert clk.position().tick == 0u64
+}
+
+test "midi wire codec and 1-based adapter" {
+    assert kloks_blood.midi.legacy_channel_to_wire(1u8)? == 0u8
+    assert kloks_blood.midi.wire_channel_to_legacy(15u8)? == 16u8
+
+    let msg = kloks_blood.midi.MidiMessage.NoteOn { channel: 2u8, note: 60u8, velocity: 100u8 }
+    let wire = kloks_blood.midi.encode(msg)?
+    assert wire.len() == 3u64
+    assert wire[0u64] == 0x92u8
+    let decoded = kloks_blood.midi.decode(wire.view_of())?
+    assert decoded == msg
+}
+
+test "osc 4-byte framing and wildcard matching" {
+    let encoded = kloks_blood.osc.encode_osc_string("/synth/vol")
+    assert encoded.len() == 12u64
+    assert kloks_blood.osc.decode_osc_string(encoded.view_of())? == "/synth/vol"
+
+    assert kloks_blood.osc.match_pattern("/track/*/gain", "/track/1/gain")
+    assert kloks_blood.osc.match_pattern("/ch/?/mute", "/ch/4/mute")
+    assert !kloks_blood.osc.match_pattern("/ch/?/mute", "/ch/12/mute")
+}
+
+test "dag topological sort and cycle detection" {
+    let g = kloks_blood.graph.Dag.new()
+    g.add_node("osc")?
+    g.add_node("filter")?
+    g.add_node("out")?
+    g.add_edge("osc", "filter")?
+    g.add_edge("filter", "out")?
+    let sorted = g.topological_sort()?
+    assert sorted[0u64] == "osc"
+    assert sorted[1u64] == "filter"
+    assert sorted[2u64] == "out"
+
+    g.add_edge("out", "osc")?
+    let has_cycle = try {
+        let _ = g.topological_sort()?
+        false
+    } catch {
+        kloks_blood.graph.GraphError.CycleDetected => true
+        _ => false
+    }
+    assert has_cycle
+}
