@@ -1,0 +1,66 @@
+namespace kloks_blood.osc
+
+@derive(Copy, Eq, Show)
+pub enum OscError {
+    InvalidAddress
+    InvalidPadding
+}
+
+pub fn encode_osc_string(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.push_byte(0u8)
+    while b.len() % 4u64 != 0u64 {
+        b.push_byte(0u8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_osc_string(bytes: [u8]) -> str fails { OscError } {
+    if bytes.is_empty() || bytes.len() % 4u64 != 0u64 {
+        fail .InvalidPadding
+    }
+    let out = std.bytes.Bytes.new()
+    let found_zero = false
+    for b in bytes {
+        if b == 0u8 {
+            found_zero = true
+            break
+        }
+        out.push_byte(b)
+    }
+    if !found_zero {
+        fail .InvalidPadding
+    }
+    try { out.to_str()? } catch { _ => fail .InvalidAddress }
+}
+
+/// Simple OSC wildcard matcher supporting '*' and '?' over ASCII address paths.
+pub fn match_pattern(pattern: str, address: str) -> bool {
+    let pn = pattern.len()
+    let an = address.len()
+    let pi: u64 = 0u64
+    let ai: u64 = 0u64
+    let star_pi: Option<u64> = .None
+    let star_ai: u64 = 0u64
+    while ai < an {
+        if pi < pn && (pattern.byte(pi) == 63u8 || pattern.byte(pi) == address.byte(ai)) {
+            pi += 1u64
+            ai += 1u64
+        } else if pi < pn && pattern.byte(pi) == 42u8 {
+            star_pi = .Some(pi)
+            star_ai = ai
+            pi += 1u64
+        } else if star_pi is .Some(sp) {
+            pi = sp + 1u64
+            star_ai += 1u64
+            ai = star_ai
+        } else {
+            return false
+        }
+    }
+    while pi < pn && pattern.byte(pi) == 42u8 {
+        pi += 1u64
+    }
+    pi == pn
+}
