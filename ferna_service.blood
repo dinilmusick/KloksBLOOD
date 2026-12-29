@@ -639,7 +639,7 @@ pub fn FernaService.discover_repositories<
         req.page,
         req.per_page,
         now_ms,
-    )
+    )?
 }
 
 pub fn FernaService.create_remote_repository<
@@ -734,7 +734,7 @@ pub fn FernaService.attach_repository<
     )?
     proj.attached_repo_id = .Some(repo_id)
     proj.updated_at_ms = now_ms
-    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, move proj)?
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, proj)?
     record_audit(
         mut svc,
         req.auth.owner_id,
@@ -796,7 +796,7 @@ pub fn FernaService.list_branches<
 ) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
     let repo = require_attached_repo(svc, project_id, auth.owner_id)?
-    kloks_blood.ferna_backends.FernaRepoGateway.list_branches(mut svc.repo_gateway, repo, now_ms)
+    kloks_blood.ferna_backends.FernaRepoGateway.list_branches(mut svc.repo_gateway, repo, now_ms)?
 }
 
 pub fn FernaService.create_branch<
@@ -824,7 +824,7 @@ pub fn FernaService.create_branch<
     record_audit(
         mut svc,
         auth.owner_id,
-        .Some(project_id),
+        .Some(project_id.clone()),
         auth.service_id,
         "repo.create_branch",
         "ok",
@@ -875,7 +875,7 @@ pub fn FernaService.inspect_commits<
         .Some(b) => b.clone()
         .None => repo.checked_out_branch.clone()
     }
-    kloks_blood.ferna_backends.FernaRepoGateway.list_commits(mut svc.repo_gateway, repo, target_branch, now_ms)
+    kloks_blood.ferna_backends.FernaRepoGateway.list_commits(mut svc.repo_gateway, repo, target_branch, now_ms)?
 }
 
 pub fn FernaService.read_repo_file<
@@ -895,7 +895,7 @@ pub fn FernaService.read_repo_file<
         .Some(r) => r.clone()
         .None => repo.checked_out_branch.clone()
     }
-    kloks_blood.ferna_backends.FernaRepoGateway.read_file(mut svc.repo_gateway, repo, req.file_path, git_ref, now_ms)
+    kloks_blood.ferna_backends.FernaRepoGateway.read_file(mut svc.repo_gateway, repo, req.file_path, git_ref, now_ms)?
 }
 
 pub fn FernaService.write_repo_file<
@@ -926,7 +926,7 @@ pub fn FernaService.write_repo_file<
     )?
     repo.last_commit_sha = .Some(commit.sha.clone())
     repo.synced_at_ms = now_ms
-    kloks_blood.ferna_storage.FernaStore.save_repository(mut svc.store, move repo)?
+    kloks_blood.ferna_storage.FernaStore.save_repository(mut svc.store, repo)?
     record_audit(
         mut svc,
         req.auth.owner_id,
@@ -1004,7 +1004,7 @@ pub fn FernaService.sync_repository<
     repo.synced_at_ms = now_ms
     let repo_id = repo.repo_id.clone()
     let branch = repo.checked_out_branch.clone()
-    kloks_blood.ferna_storage.FernaStore.save_repository(mut svc.store, move repo)?
+    kloks_blood.ferna_storage.FernaStore.save_repository(mut svc.store, repo)?
     kloks_blood.ferna_contract.RepoSyncResult {
         repo_id: move repo_id
         project_id: project_id.clone()
@@ -1086,7 +1086,7 @@ pub fn FernaService.create_environment<
     )?
     proj.active_env_id = .Some(env_id)
     proj.updated_at_ms = now_ms
-    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, move proj)?
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, proj)?
     record_audit(
         mut svc,
         req.auth.owner_id,
@@ -1114,9 +1114,9 @@ pub fn FernaService.discover_environments<
     match project_id {
         .Some(pid) => {
             let _ = require_owned_project(svc, pid, auth.owner_id)?
-            kloks_blood.ferna_storage.FernaStore.list_environments_by_project(svc.store, pid)
+            kloks_blood.ferna_storage.FernaStore.list_environments_by_project(svc.store, pid)?
         }
-        .None => kloks_blood.ferna_storage.FernaStore.list_environments_by_owner(svc.store, auth.owner_id)
+        .None => kloks_blood.ferna_storage.FernaStore.list_environments_by_owner(svc.store, auth.owner_id)?
     }
 }
 
