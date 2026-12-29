@@ -1,0 +1,78 @@
+namespace kloks_blood.contracts
+
+// Contracts parity with Kloks packages/contracts:
+// ServiceUiSchema, SurfaceDescriptor, SnapshotRecord, MonacoIdeSpec, UiAuthoringArtifact.
+
+@derive(Copy, Eq, Show)
+pub enum ContractError {
+    EmptyId
+    InvalidVersion
+    EmptyFields
+}
+
+@derive(Copy, Eq, Show)
+pub enum SurfaceKind {
+    Canvas
+    Inspector
+    Editor
+    Console
+}
+
+@derive(Show)
+pub struct SurfaceDescriptor {
+    pub surface_id: str
+    pub title: str
+    pub kind: SurfaceKind
+    pub readonly: bool
+}
+
+@derive(Show)
+pub struct ServiceUiField {
+    pub key: str
+    pub field_type: str
+    pub required: bool
+}
+
+@derive(Show)
+pub struct ServiceUiSchema {
+    pub schema_id: str
+    pub service_id: str
+    pub version: u64
+    pub fields: Vec<ServiceUiField>
+}
+
+@derive(Show)
+pub struct SnapshotRecord {
+    pub snapshot_id: str
+    pub revision: u64
+    pub payload_hash: str
+    pub created_ms: u64
+}
+
+@derive(Show)
+pub struct UiAuthoringArtifact {
+    pub artifact_id: str
+    pub schema_id: str
+    pub surface_id: str
+    pub revision: u64
+}
+
+pub fn validate_service_ui_schema(schema: ServiceUiSchema) -> () fails { ContractError } {
+    if schema.schema_id.is_empty() || schema.service_id.is_empty() {
+        fail .EmptyId
+    }
+    if schema.version == 0u64 {
+        fail .InvalidVersion
+    }
+    if schema.fields.is_empty() {
+        fail .EmptyFields
+    }
+    ()
+}
+
+pub fn validate_surface(surface: SurfaceDescriptor) -> () fails { ContractError } {
+    if surface.surface_id.is_empty() || surface.title.is_empty() {
+        fail .EmptyId
+    }
+    ()
+}
