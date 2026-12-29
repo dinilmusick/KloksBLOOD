@@ -1,0 +1,605 @@
+namespace kloks_blood.provider_contract
+
+// Shared Provider-Service Contract & Pandora Authentication Boundary
+// Independent foundation for third-party provider integration services in KloksBLOOD.
+// Higher-level services (Karma, Pandora, Ferna, Hydra, Terra) consume this contract
+// without duplicating provider-specific API communication or credential handling.
+
+pub const PROVIDER_CONTRACT_VERSION: str = "provider.v1"
+
+// --- Provider Identity ---
+
+@derive(Copy, Eq, Show)
+pub enum ProviderFamily {
+    SourceControl
+    ObjectStorage
+    EdgePlatform
+    ServerlessDatabase
+    BackendPlatform
+}
+
+@derive(Show)
+pub struct ProviderIdentity {
+    pub provider_id: str
+    pub display_name: str
+    pub family: ProviderFamily
+    pub api_version: str
+    pub base_url: str
+    pub docs_url: str
+}
+
+// --- Account Identity & Pandora-Compatible Credential Boundary ---
+
+@derive(Copy, Eq, Show)
+pub enum AuthScheme {
+    BearerToken
+    PrivateTokenHeader
+    BasicKeyPair
+    ApiKeyHeader
+    SessionToken
+    CustomHeader
+}
+
+@derive(Show)
+pub struct AuthRequirement {
+    pub scheme: AuthScheme
+    pub header_name: str
+    pub required_scopes: Vec<str>
+    pub supports_token_refresh: bool
+    pub supports_multi_account: bool
+}
+
+/// Account identity resolved independently from any secret material.
+@derive(Show)
+pub struct AccountIdentity {
+    pub provider_id: str
+    pub account_alias: str
+    pub account_id: str
+    pub external_id: str
+    pub display_name: str
+    pub organization: Option<str>
+    pub verified: bool
+}
+
+/// Reference to a Pandora-managed account/credential grant.
+/// Provider services never own permanent credential vaults; they request scoped grants by reference.
+@derive(Show)
+pub struct PandoraCredentialRef {
+    pub provider_id: str
+    pub account_alias: str
+    pub account_id: Option<str>
+    pub requested_scopes: Vec<str>
+}
+
+/// Short-lived, scoped credential grant issued by Pandora (or a test double).
+/// Secret fields must NEVER be logged or returned in diagnostic structures.
+pub struct PandoraCredentialGrant {
+    pub grant_id: str
+    pub provider_id: str
+    pub account_alias: str
+    pub account_id: str
+    pub scheme: AuthScheme
+    pub header_name: str
+    pub secret_value: str
+    pub secondary_secret: Option<str>
+    pub granted_scopes: Vec<str>
+    pub issued_at_ms: u64
+    pub expires_at_ms: Option<u64>
+    pub revoked: bool
+}
+
+pub fn PandoraCredentialGrant.is_expired(grant: PandoraCredentialGrant, now_ms: u64) -> bool {
+    if grant.expires_at_ms is .Some(exp) {
+        return now_ms >= exp
+    }
+    false
+}
+
+pub fn PandoraCredentialGrant.has_scope(grant: PandoraCredentialGrant, required_scope: str) -> bool {
+    if required_scope.is_empty() {
+        return true
+    }
+    for s in grant.granted_scopes {
+        if s == "*" || s == required_scope {
+            return true
+        }
+    }
+    false
+}
+
+pub fn PandoraCredentialGrant.has_all_scopes(
+    grant: PandoraCredentialGrant,
+    required_scopes: Vec<str>,
+) -> bool {
+    for req in required_scopes {
+        if !grant.has_scope(req) {
+            return false
+        }
+    }
+    true
+}
+
+/// Safe non-secret summary of a Pandora grant for diagnostics and audit logs.
+@derive(Show)
+pub struct GrantDiagnosticSummary {
+    pub grant_id: str
+    pub provider_id: str
+    pub account_alias: str
+    pub account_id: str
+    pub scheme: AuthScheme
+    pub scope_count: u64
+    pub expired: bool
+    pub revoked: bool
+}
+
+pub fn PandoraCredentialGrant.diagnostic_summary(
+    grant: PandoraCredentialGrant,
+    now_ms: u64,
+) -> GrantDiagnosticSummary {
+    GrantDiagnosticSummary {
+        grant_id: grant.grant_id.clone()
+        provider_id: grant.provider_id.clone()
+        account_alias: grant.account_alias.clone()
+        account_id: grant.account_id.clone()
+        scheme: grant.scheme
+        scope_count: grant.granted_scopes.len()
+        expired: grant.is_expired(now_ms)
+        revoked: grant.revoked
+    }
+}
+
+/// Boundary trait consumed by all provider services to obtain scoped credentials from Pandora.
+pub trait PandoraCredentialResolver {
+    fn resolve_grant(
+        resolver: Self,
+        cred_ref: PandoraCredentialRef,
+        now_ms: u64,
+    ) -> PandoraCredentialGrant fails { ProviderError }
+
+    fn list_account_aliases(
+        resolver: Self,
+        provider_id: str,
+    ) -> Vec<str>
+}
+
+// --- Secret Redaction ---
+
+pub fn redact_secret(value: str) -> str {
+    if value.is_empty() {
+        return ""
+    }
+    "[REDACTED]"
+}
+
+pub fn sanitize_diagnostic_text(text: str, known_secret: Option<str>) -> str {
+    let out = text.clone()
+    if known_secret is .Some(sec) {
+        if !sec.is_empty() {
+            out = out.replace(sec, "[REDACTED]")
+        }
+    }
+    out = out.replace("Bearer ", "Bearer [REDACTED] ")
+    out = out.replace("Basic ", "Basic [REDACTED] ")
+    out = out.replace("PRIVATE-TOKEN: ", "PRIVATE-TOKEN: [REDACTED] ")
+    out
+}
+
+pub fn is_sensitive_header(header_name: str) -> bool {
+    let lower = ascii_lower(header_name.trim())
+    lower == "authorization"
+        || lower == "private-token"
+        || lower == "x-api-key"
+        || lower == "x-auth-key"
+        || lower == "x-auth-token"
+        || lower == "cookie"
+        || lower == "set-cookie"
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65 && c <= 90 {
+            out.push_char(std.text.Char(c + 32))
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+// --- Capability Discovery ---
+
+@derive(Copy, Eq, Show)
+pub enum CapabilityCategory {
+    Identity
+    Repository
+    PullAndMergeRequests
+    Issues
+    CiCd
+    ReleasesAndArtifacts
+    ObjectStorage
+    EdgeCompute
+    KeyValueStore
+    DnsAndZones
+    DatabaseManagement
+    Branching
+    Configuration
+}
+
+@derive(Show)
+pub struct CapabilityDescriptor {
+    pub operation_id: str
+    pub category: CapabilityCategory
+    pub description: str
+    pub mutating: bool
+    pub supports_pagination: bool
+    pub supports_idempotency: bool
+    pub required_scopes: Vec<str>
+}
+
+@derive(Show)
+pub struct ProviderCapabilities {
+    pub contract_version: str
+    pub provider_id: str
+    pub api_version: str
+    pub auth_requirement: AuthRequirement
+    pub supports_pagination: bool
+    pub supports_idempotency: bool
+    pub supports_multi_account: bool
+    pub capabilities: Vec<CapabilityDescriptor>
+    pub extensions: Vec<str>
+}
+
+pub fn ProviderCapabilities.has_operation(caps: ProviderCapabilities, operation_id: str) -> bool {
+    for c in caps.capabilities {
+        if c.operation_id == operation_id {
+            return true
+        }
+    }
+    false
+}
+
+// --- Pagination, Rate Limits, Retry Policies ---
+
+@derive(Show)
+pub struct PageRequest {
+    pub page: Option<u64>
+    pub per_page: Option<u64>
+    pub cursor: Option<str>
+    pub prefix: Option<str>
+}
+
+pub fn PageRequest.first(per_page: u64) -> PageRequest {
+    PageRequest {
+        page: .Some(1)
+        per_page: .Some(per_page)
+        cursor: .None
+        prefix: .None
+    }
+}
+
+pub fn PageRequest.with_cursor(cursor: str, per_page: u64) -> PageRequest {
+    PageRequest {
+        page: .None
+        per_page: .Some(per_page)
+        cursor: .Some(cursor.clone())
+        prefix: .None
+    }
+}
+
+@derive(Show)
+pub struct PageInfo {
+    pub page: Option<u64>
+    pub per_page: Option<u64>
+    pub next_cursor: Option<str>
+    pub has_more: bool
+    pub total_count: Option<u64>
+}
+
+@derive(Copy, Show)
+pub struct RateLimitInfo {
+    pub limit: Option<u64>
+    pub remaining: Option<u64>
+    pub reset_at_ms: Option<u64>
+    pub retry_after_ms: Option<u64>
+}
+
+pub fn RateLimitInfo.empty() -> RateLimitInfo {
+    RateLimitInfo {
+        limit: .None
+        remaining: .None
+        reset_at_ms: .None
+        retry_after_ms: .None
+    }
+}
+
+@derive(Copy, Show)
+pub struct RetryPolicy {
+    pub max_attempts: u64
+    pub initial_backoff_ms: u64
+    pub max_backoff_ms: u64
+    pub retry_on_rate_limit: bool
+    pub retry_on_server_error: bool
+    pub retry_on_timeout: bool
+}
+
+pub fn RetryPolicy.default() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 3
+        initial_backoff_ms: 250
+        max_backoff_ms: 5000
+        retry_on_rate_limit: true
+        retry_on_server_error: true
+        retry_on_timeout: true
+    }
+}
+
+pub fn RetryPolicy.no_retry() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 1
+        initial_backoff_ms: 0
+        max_backoff_ms: 0
+        retry_on_rate_limit: false
+        retry_on_server_error: false
+        retry_on_timeout: false
+    }
+}
+
+pub fn RetryPolicy.backoff_for_attempt(policy: RetryPolicy, attempt: u64, retry_after_ms: Option<u64>) -> u64 {
+    if retry_after_ms is .Some(ra) {
+        if ra > policy.max_backoff_ms && policy.max_backoff_ms > 0 {
+            return policy.max_backoff_ms
+        }
+        return ra
+    }
+    if attempt <= 1 {
+        return policy.initial_backoff_ms
+    }
+    let delay = policy.initial_backoff_ms
+    for _ in 1..attempt {
+        delay = delay * 2
+        if policy.max_backoff_ms > 0 && delay >= policy.max_backoff_ms {
+            return policy.max_backoff_ms
+        }
+    }
+    delay
+}
+
+// --- Error Normalization ---
+
+@derive(Copy, Eq, Show)
+pub enum ProviderErrorKind {
+    AccountNotFound
+    AuthInvalid
+    AuthExpired
+    CredentialRevoked
+    PermissionDenied
+    NotFound
+    Conflict
+    BadRequest
+    RateLimited
+    Timeout
+    NetworkFailure
+    ProviderUnavailable
+    MalformedResponse
+    UnsupportedOperation
+    Unknown
+}
+
+@derive(Show)
+pub struct ProviderError {
+    pub kind: ProviderErrorKind
+    pub provider_id: str
+    pub status_code: Option<u64>
+    pub provider_code: Option<str>
+    pub message: str
+    pub retryable: bool
+    pub retry_after_ms: Option<u64>
+    pub trace_id: Option<str>
+}
+
+pub fn ProviderError.new(
+    kind: ProviderErrorKind,
+    provider_id: str,
+    message: str,
+) -> ProviderError {
+    let retryable = match kind {
+        .RateLimited | .Timeout | .NetworkFailure | .ProviderUnavailable => true
+        _ => false
+    }
+    ProviderError {
+        kind: kind
+        provider_id: provider_id.clone()
+        status_code: .None
+        provider_code: .None
+        message: sanitize_diagnostic_text(message, .None)
+        retryable: retryable
+        retry_after_ms: .None
+        trace_id: .None
+    }
+}
+
+// --- Connection Health & Operation Status ---
+
+@derive(Copy, Eq, Show)
+pub enum HealthStatus {
+    Healthy
+    Degraded
+    Unhealthy
+    Unauthorized
+}
+
+@derive(Show)
+pub struct ConnectionHealth {
+    pub provider_id: str
+    pub account_alias: str
+    pub status: HealthStatus
+    pub checked_at_ms: u64
+    pub latency_ms: u64
+    pub api_version: str
+    pub message: str
+    pub rate_limit: RateLimitInfo
+}
+
+@derive(Copy, Eq, Show)
+pub enum OperationState {
+    Pending
+    Running
+    Succeeded
+    Failed
+    Cancelled
+    RateLimited
+}
+
+@derive(Show)
+pub struct OperationStatus {
+    pub operation_id: str
+    pub provider_id: str
+    pub account_alias: str
+    pub state: OperationState
+    pub attempts: u64
+    pub idempotency_key: Option<str>
+    pub trace_id: str
+    pub rate_limit: RateLimitInfo
+}
+
+@derive(Show)
+pub struct ProviderResponse<T> {
+    pub data: T
+    pub status: OperationStatus
+    pub page_info: Option<PageInfo>
+}
+
+// --- Shared Provider Service Trait ---
+
+pub trait ProviderService {
+    fn provider_identity(svc: Self) -> ProviderIdentity
+    fn auth_requirement(svc: Self) -> AuthRequirement
+    fn discover_capabilities(svc: Self) -> ProviderCapabilities
+    fn supports_operation(svc: Self, operation_id: str) -> bool
+    fn list_configured_accounts(svc: Self) -> Vec<str>
+    fn verify_account(
+        mut svc: Self,
+        account_alias: str,
+        now_ms: u64,
+    ) -> AccountIdentity fails { ProviderError }
+    fn check_health(
+        mut svc: Self,
+        account_alias: str,
+        now_ms: u64,
+    ) -> ConnectionHealth fails { ProviderError }
+}
+
+// --- Deterministic In-Memory Pandora Credential Resolver (for tests & local verification) ---
+
+pub struct MockPandoraResolver {
+    pub grants: Vec<PandoraCredentialGrant>
+}
+
+pub fn MockPandoraResolver.new() -> MockPandoraResolver {
+    MockPandoraResolver { grants: Vec.new() }
+}
+
+pub fn MockPandoraResolver.register_grant(
+    mut resolver: MockPandoraResolver,
+    move grant: PandoraCredentialGrant,
+) -> () {
+    resolver.grants.push(move grant)
+    ()
+}
+
+pub fn MockPandoraResolver.revoke_account(
+    mut resolver: MockPandoraResolver,
+    provider_id: str,
+    account_alias: str,
+) -> bool {
+    let p = ascii_lower(provider_id.trim())
+    for g in mut resolver.grants {
+        if ascii_lower(g.provider_id) == p && g.account_alias == account_alias {
+            g.revoked = true
+            return true
+        }
+    }
+    false
+}
+
+priv fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+priv fn clone_grant(g: PandoraCredentialGrant) -> PandoraCredentialGrant {
+    PandoraCredentialGrant {
+        grant_id: g.grant_id.clone()
+        provider_id: g.provider_id.clone()
+        account_alias: g.account_alias.clone()
+        account_id: g.account_id.clone()
+        scheme: g.scheme
+        header_name: g.header_name.clone()
+        secret_value: g.secret_value.clone()
+        secondary_secret: clone_opt_str(g.secondary_secret)
+        granted_scopes: g.granted_scopes.clone()
+        issued_at_ms: g.issued_at_ms
+        expires_at_ms: g.expires_at_ms
+        revoked: g.revoked
+    }
+}
+
+impl PandoraCredentialResolver for MockPandoraResolver {
+    fn resolve_grant(
+        resolver: MockPandoraResolver,
+        cred_ref: PandoraCredentialRef,
+        now_ms: u64,
+    ) -> PandoraCredentialGrant fails { ProviderError } {
+        let target_provider = ascii_lower(cred_ref.provider_id.trim())
+        for g in resolver.grants {
+            if ascii_lower(g.provider_id) == target_provider
+                && g.account_alias == cred_ref.account_alias
+            {
+                if g.revoked {
+                    fail ProviderError.new(
+                        .CredentialRevoked,
+                        cred_ref.provider_id,
+                        "Pandora credential grant has been revoked for account ${cred_ref.account_alias}",
+                    )
+                }
+                if g.is_expired(now_ms) {
+                    fail ProviderError.new(
+                        .AuthExpired,
+                        cred_ref.provider_id,
+                        "Pandora credential grant expired for account ${cred_ref.account_alias}",
+                    )
+                }
+                if !g.has_all_scopes(cred_ref.requested_scopes) {
+                    fail ProviderError.new(
+                        .PermissionDenied,
+                        cred_ref.provider_id,
+                        "Pandora grant lacks required scopes for account ${cred_ref.account_alias}",
+                    )
+                }
+                return clone_grant(g)
+            }
+        }
+        fail ProviderError.new(
+            .AccountNotFound,
+            cred_ref.provider_id,
+            "No Pandora account registered for alias ${cred_ref.account_alias}",
+        )
+    }
+
+    fn list_account_aliases(
+        resolver: MockPandoraResolver,
+        provider_id: str,
+    ) -> Vec<str> {
+        let target = ascii_lower(provider_id.trim())
+        let out: Vec<str> = Vec.new()
+        for g in resolver.grants {
+            if ascii_lower(g.provider_id) == target && !g.revoked {
+                out.push(g.account_alias.clone())
+            }
+        }
+        move out
+    }
+}
