@@ -1,0 +1,421 @@
+namespace kloks_blood.karma_storage
+
+// Kloks Karma — Durable Execution Storage, Queue Events & Supabase Adapter
+
+pub const KARMA_SUPABASE_SCHEMA_SQL: str = "
+CREATE TABLE IF NOT EXISTS karma_executions (
+    execution_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    caller_service_id TEXT NOT NULL,
+    idempotency_key TEXT,
+    status TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    adapter_family TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE (owner_id, idempotency_key)
+);
+ALTER TABLE karma_executions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY karma_executions_owner_isolation ON karma_executions
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS karma_logs (
+    execution_id TEXT NOT NULL REFERENCES karma_executions(execution_id) ON DELETE CASCADE,
+    seq BIGINT NOT NULL,
+    timestamp_ms BIGINT NOT NULL,
+    level TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    message TEXT NOT NULL,
+    PRIMARY KEY (execution_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS karma_artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    execution_id TEXT NOT NULL REFERENCES karma_executions(execution_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    storage_ref TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    media_type TEXT NOT NULL,
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at_ms BIGINT NOT NULL
+);
+ALTER TABLE karma_artifacts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY karma_artifacts_owner_isolation ON karma_artifacts
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS karma_queue_events (
+    event_id TEXT PRIMARY KEY,
+    execution_id TEXT NOT NULL REFERENCES karma_executions(execution_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    adapter_family TEXT NOT NULL,
+    status TEXT NOT NULL,
+    claimed_by_worker TEXT,
+    lease_expires_at_ms BIGINT NOT NULL DEFAULT 0,
+    attempt BIGINT NOT NULL DEFAULT 0,
+    max_retries BIGINT NOT NULL DEFAULT 0,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_karma_queue_status ON karma_queue_events(status, lease_expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS karma_audit_logs (
+    audit_id TEXT PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    execution_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    actor_service_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    provider TEXT,
+    detail TEXT NOT NULL
+);
+"
+
+pub trait KarmaStore {
+    fn save_execution(
+        mut store: Self,
+        record: kloks_blood.karma_contract.KarmaExecutionRecord,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn get_execution(
+        store: Self,
+        execution_id: str,
+    ) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn find_by_idempotency(
+        store: Self,
+        owner_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn list_executions_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn count_executions(store: Self) -> u64 fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn append_log(
+        mut store: Self,
+        entry: kloks_blood.karma_contract.KarmaLogEntry,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn list_logs(
+        store: Self,
+        execution_id: str,
+    ) -> Vec<kloks_blood.karma_contract.KarmaLogEntry> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn save_artifact(
+        mut store: Self,
+        artifact: kloks_blood.karma_contract.KarmaArtifactRecord,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn list_artifacts(
+        store: Self,
+        execution_id: str,
+    ) -> Vec<kloks_blood.karma_contract.KarmaArtifactRecord> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn enqueue_event(
+        mut store: Self,
+        event: kloks_blood.karma_contract.KarmaQueueEvent,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn get_event_for_execution(
+        store: Self,
+        execution_id: str,
+    ) -> Option<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn update_event(
+        mut store: Self,
+        event: kloks_blood.karma_contract.KarmaQueueEvent,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn list_pending_events(
+        store: Self,
+    ) -> Vec<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn list_claimed_events(
+        store: Self,
+    ) -> Vec<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn append_audit(
+        mut store: Self,
+        entry: kloks_blood.karma_contract.KarmaAuditEntry,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn list_audits(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.karma_contract.KarmaAuditEntry> fails { kloks_blood.karma_contract.KarmaEngineError }
+}
+
+priv fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+priv fn clone_str_vec(vs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..vs.len() {
+        out.push(vs[i].clone())
+    }
+    move out
+}
+
+pub fn clone_routing_record(
+    r: kloks_blood.karma_contract.KarmaRoutingRecord,
+) -> kloks_blood.karma_contract.KarmaRoutingRecord {
+    kloks_blood.karma_contract.KarmaRoutingRecord {
+        decision_id: r.decision_id.clone()
+        candidate_id: r.candidate_id.clone()
+        provider: r.provider.clone()
+        account_alias: r.account_alias.clone()
+        profile_id: r.profile_id.clone()
+        adapter_id: r.adapter_id.clone()
+        adapter_family: r.adapter_family
+        gravity_score: r.gravity_score
+        admitted_candidates: r.admitted_candidates
+        filtered_candidates: r.filtered_candidates
+        routing_mode: r.routing_mode.clone()
+    }
+}
+
+pub fn clone_provider_ref(
+    p: kloks_blood.karma_contract.KarmaProviderExecutionRef,
+) -> kloks_blood.karma_contract.KarmaProviderExecutionRef {
+    kloks_blood.karma_contract.KarmaProviderExecutionRef {
+        provider: p.provider.clone()
+        external_run_id: p.external_run_id.clone()
+        adapter_id: p.adapter_id.clone()
+        adapter_family: p.adapter_family
+        account_alias: p.account_alias.clone()
+        grant_id: p.grant_id.clone()
+        reference_url: clone_opt_str(p.reference_url)
+        dispatched_at_ms: p.dispatched_at_ms
+    }
+}
+
+pub fn clone_opt_provider_ref(
+    p: Option<kloks_blood.karma_contract.KarmaProviderExecutionRef>,
+) -> Option<kloks_blood.karma_contract.KarmaProviderExecutionRef> {
+    match p {
+        .Some(v) => .Some(clone_provider_ref(v))
+        .None => .None
+    }
+}
+
+pub fn clone_execution_record(
+    r: kloks_blood.karma_contract.KarmaExecutionRecord,
+) -> kloks_blood.karma_contract.KarmaExecutionRecord {
+    kloks_blood.karma_contract.KarmaExecutionRecord {
+        contract_version: r.contract_version.clone()
+        execution_id: r.execution_id.clone()
+        owner_id: r.owner_id.clone()
+        caller_service_id: r.caller_service_id.clone()
+        idempotency_key: clone_opt_str(r.idempotency_key)
+        workload_kind: r.workload_kind
+        runtime: r.runtime.clone()
+        entrypoint: r.entrypoint.clone()
+        status: r.status
+        routing: clone_routing_record(r.routing)
+        provider_ref: clone_opt_provider_ref(r.provider_ref)
+        grant_id: r.grant_id.clone()
+        exit_code: r.exit_code
+        output_summary: clone_opt_str(r.output_summary)
+        output_refs: clone_str_vec(r.output_refs)
+        artifact_ids: clone_str_vec(r.artifact_ids)
+        attempt_count: r.attempt_count
+        max_retries: r.max_retries
+        worker_id: clone_opt_str(r.worker_id)
+        error_code: r.error_code
+        error_message: clone_opt_str(r.error_message)
+        cancel_reason: clone_opt_str(r.cancel_reason)
+        created_at_ms: r.created_at_ms
+        updated_at_ms: r.updated_at_ms
+        started_at_ms: r.started_at_ms
+        completed_at_ms: r.completed_at_ms
+        timeout_at_ms: r.timeout_at_ms
+    }
+}
+
+pub fn clone_log_entry(
+    e: kloks_blood.karma_contract.KarmaLogEntry,
+) -> kloks_blood.karma_contract.KarmaLogEntry {
+    kloks_blood.karma_contract.KarmaLogEntry {
+        execution_id: e.execution_id.clone()
+        seq: e.seq
+        timestamp_ms: e.timestamp_ms
+        level: e.level
+        stream: e.stream.clone()
+        message: e.message.clone()
+    }
+}
+
+pub fn clone_artifact_record(
+    a: kloks_blood.karma_contract.KarmaArtifactRecord,
+) -> kloks_blood.karma_contract.KarmaArtifactRecord {
+    kloks_blood.karma_contract.KarmaArtifactRecord {
+        artifact_id: a.artifact_id.clone()
+        execution_id: a.execution_id.clone()
+        owner_id: a.owner_id.clone()
+        name: a.name.clone()
+        storage_ref: a.storage_ref.clone()
+        sha256_hex: a.sha256_hex.clone()
+        size_bytes: a.size_bytes
+        media_type: a.media_type.clone()
+        verified: a.verified
+        created_at_ms: a.created_at_ms
+    }
+}
+
+pub fn clone_queue_event(
+    e: kloks_blood.karma_contract.KarmaQueueEvent,
+) -> kloks_blood.karma_contract.KarmaQueueEvent {
+    kloks_blood.karma_contract.KarmaQueueEvent {
+        event_id: e.event_id.clone()
+        execution_id: e.execution_id.clone()
+        owner_id: e.owner_id.clone()
+        provider: e.provider.clone()
+        adapter_family: e.adapter_family
+        status: e.status
+        claimed_by_worker: clone_opt_str(e.claimed_by_worker)
+        lease_expires_at_ms: e.lease_expires_at_ms
+        attempt: e.attempt
+        max_retries: e.max_retries
+        created_at_ms: e.created_at_ms
+        updated_at_ms: e.updated_at_ms
+    }
+}
+
+pub fn clone_audit_entry(
+    a: kloks_blood.karma_contract.KarmaAuditEntry,
+) -> kloks_blood.karma_contract.KarmaAuditEntry {
+    kloks_blood.karma_contract.KarmaAuditEntry {
+        audit_id: a.audit_id.clone()
+        timestamp_ms: a.timestamp_ms
+        execution_id: a.execution_id.clone()
+        owner_id: a.owner_id.clone()
+        actor_service_id: a.actor_service_id.clone()
+        action: a.action.clone()
+        outcome: a.outcome.clone()
+        provider: clone_opt_str(a.provider)
+        detail: a.detail.clone()
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaStoreSnapshot {
+    pub executions: Vec<kloks_blood.karma_contract.KarmaExecutionRecord>
+    pub logs: Vec<kloks_blood.karma_contract.KarmaLogEntry>
+    pub artifacts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord>
+    pub queue_events: Vec<kloks_blood.karma_contract.KarmaQueueEvent>
+    pub audits: Vec<kloks_blood.karma_contract.KarmaAuditEntry>
+}
+
+pub struct InMemoryKarmaStore {
+    pub executions: Vec<kloks_blood.karma_contract.KarmaExecutionRecord>
+    pub logs: Vec<kloks_blood.karma_contract.KarmaLogEntry>
+    pub artifacts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord>
+    pub queue_events: Vec<kloks_blood.karma_contract.KarmaQueueEvent>
+    pub audits: Vec<kloks_blood.karma_contract.KarmaAuditEntry>
+    pub fail_reads: bool
+    pub fail_writes: bool
+    pub fail_queue: bool
+}
+
+pub fn InMemoryKarmaStore.new() -> InMemoryKarmaStore {
+    InMemoryKarmaStore {
+        executions: Vec.new()
+        logs: Vec.new()
+        artifacts: Vec.new()
+        queue_events: Vec.new()
+        audits: Vec.new()
+        fail_reads: false
+        fail_writes: false
+        fail_queue: false
+    }
+}
+
+pub fn InMemoryKarmaStore.export_snapshot_json(store: InMemoryKarmaStore) -> str {
+    let execs: Vec<kloks_blood.karma_contract.KarmaExecutionRecord> = Vec.new()
+    for i in 0..store.executions.len() {
+        execs.push(clone_execution_record(store.executions[i]))
+    }
+    let logs: Vec<kloks_blood.karma_contract.KarmaLogEntry> = Vec.new()
+    for i in 0..store.logs.len() {
+        logs.push(clone_log_entry(store.logs[i]))
+    }
+    let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+    for i in 0..store.artifacts.len() {
+        arts.push(clone_artifact_record(store.artifacts[i]))
+    }
+    let evts: Vec<kloks_blood.karma_contract.KarmaQueueEvent> = Vec.new()
+    for i in 0..store.queue_events.len() {
+        evts.push(clone_queue_event(store.queue_events[i]))
+    }
+    let auds: Vec<kloks_blood.karma_contract.KarmaAuditEntry> = Vec.new()
+    for i in 0..store.audits.len() {
+        auds.push(clone_audit_entry(store.audits[i]))
+    }
+    std.json.encode(KarmaStoreSnapshot {
+        executions: move execs
+        logs: move logs
+        artifacts: move arts
+        queue_events: move evts
+        audits: move auds
+    })
+}
+
+pub fn InMemoryKarmaStore.from_snapshot_json(
+    payload: str,
+) -> InMemoryKarmaStore fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let snap = try {
+        std.json.decode<KarmaStoreSnapshot>(payload)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Failed to decode KarmaStoreSnapshot JSON",
+            false,
+        )
+    }
+    InMemoryKarmaStore {
+        executions: move snap.executions
+        logs: move snap.logs
+        artifacts: move snap.artifacts
+        queue_events: move snap.queue_events
+        audits: move snap.audits
+        fail_reads: false
+        fail_writes: false
+        fail_queue: false
+    }
+}
+
+impl KarmaStore for InMemoryKarmaStore {
+    fn save_execution(
+        mut store: Self,
+        record: kloks_blood.karma_contract.KarmaExecutionRecord,
+    ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if store.fail_writes {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .PersistenceFailure,
+                "Injected write failure saving Karma execution record",
+                true,
+            )
+        }
+        for i in 0..store.executions.len() {
+            if store.executions[i].execution_id == record.execution_id {
+                store.executions[i] = clone_execution_record(record)
+                return ()
+            }
+        }
+        store.executions.push(clone_execution_record(record))
+        ()
+    }
+
+// __KARMA_STORAGE_PART2__
