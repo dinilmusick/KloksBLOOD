@@ -1,0 +1,73 @@
+namespace kloks_blood.wasm_backend
+
+// WASM runtime sandbox manifest, storage broker, UniversalLuthGuard, and queue contracts
+// Parity with Kloks packages/wasm-runtime, packages/backend, packages/client, packages/orchestrations.
+
+@derive(Copy, Eq, Show)
+pub enum BackendError {
+    EmptyId
+    MemoryLimitExceeded
+    Unauthorized
+    QueueFull
+}
+
+@derive(Show)
+pub struct WasmModuleManifest {
+    pub module_id: str
+    pub max_memory_pages: u64
+    pub allow_network: bool
+    pub allow_fs: bool
+}
+
+pub fn validate_wasm_manifest(m: WasmModuleManifest, hard_page_cap: u64) -> () fails { BackendError } {
+    if m.module_id.is_empty() {
+        fail .EmptyId
+    }
+    if m.max_memory_pages > hard_page_cap {
+        fail .MemoryLimitExceeded
+    }
+    ()
+}
+
+@derive(Show)
+pub struct LuthGuardPolicy {
+    pub require_verified_token: bool
+    pub allowed_tenant: str
+}
+
+pub fn check_luth_guard(policy: LuthGuardPolicy, token_verified: bool, tenant: str) -> () fails { BackendError } {
+    if policy.require_verified_token && !token_verified {
+        fail .Unauthorized
+    }
+    if !policy.allowed_tenant.is_empty() && policy.allowed_tenant != tenant {
+        fail .Unauthorized
+    }
+    ()
+}
+
+@derive(Show)
+pub struct ExecutionJob {
+    pub job_id: str
+    pub kind: str
+    pub priority: u64
+}
+
+pub struct ExecutionQueue {
+    pub capacity: u64
+    pub jobs: Vec<ExecutionJob>
+}
+
+pub fn ExecutionQueue.new(capacity: u64) -> ExecutionQueue {
+    ExecutionQueue { capacity: capacity, jobs: Vec.new() }
+}
+
+pub fn ExecutionQueue.enqueue(mut q: ExecutionQueue, move job: ExecutionJob) -> () fails { BackendError } {
+    if job.job_id.is_empty() {
+        fail .EmptyId
+    }
+    if q.jobs.len() >= q.capacity {
+        fail .QueueFull
+    }
+    q.jobs.push(move job)
+    ()
+}
