@@ -1183,12 +1183,12 @@ pub fn SupabaseFernaPersistenceClient.upsert_task_record<T: kloks_blood.provider
             true,
         )
     }
-    if resp.status < 200u64 || resp.status >= 300u64 {
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
         fail kloks_blood.ferna_contract.FernaError.from_service(
             .StorageError,
             "supabase",
-            "Supabase persistence returned HTTP ${resp.status}",
-            resp.status >= 500u64,
+            "Supabase persistence returned HTTP ${resp.status_code}",
+            resp.status_code >= 500u64,
         )
     }
 }
