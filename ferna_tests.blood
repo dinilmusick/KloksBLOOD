@@ -30,13 +30,13 @@ fn make_test_ferna() -> kloks_blood.ferna_service.FernaService<
     let owners_a: Vec<str> = Vec.new()
     owners_a.push("owner-alice")
     let _ = try {
-        svc.register_caller("ext-cli", "tok-alice-123", move owners_a, true, true)?
+        svc.register_caller("ext-cli", "tok-alice-123", owners_a, true, true)?
     } catch { _ => {} }
 
     let owners_b: Vec<str> = Vec.new()
     owners_b.push("owner-bob")
     let _ = try {
-        svc.register_caller("ext-bob", "tok-bob-456", move owners_b, false, false)?
+        svc.register_caller("ext-bob", "tok-bob-456", owners_b, false, false)?
     } catch { _ => {} }
     svc
 }
@@ -75,7 +75,7 @@ fn sample_blood_project_req(name: str) -> kloks_blood.ferna_contract.CreateProje
     cfg.push(kloks_blood.ferna_contract.ProjectConfigEntry { key: "target", value: "vm" })
     kloks_blood.ferna_contract.CreateProjectRequest {
         auth: alice_auth()
-        name: name
+        name: name.clone()
         description: "Independent Blood service project"
         root_path: "/workspace/sample"
         stack_profile: .None
@@ -343,7 +343,7 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
             alias: "TODADJP"
             label: "TODADJP GitLab"
             categories: move gl_cats
-            auth_scheme: .HeaderToken
+            auth_scheme: .PrivateTokenHeader
             header_name: "PRIVATE-TOKEN"
             capability_refs: ["gitlab.list_branches"]
             metadata: Vec.new()
@@ -373,11 +373,11 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
 
     // Call real GitHubService via Pandora grant
     let gh_http = kloks_blood.provider_http.MockHttpTransport.new()
-    gh_http.enqueue_response(kloks_blood.provider_http.HttpResponse {
-        status: 200u64
-        headers: Vec.new()
-        body: "[{\"name\":\"main\",\"commit\":{\"sha\":\"abc123\",\"url\":\"https://api.github.com/c/abc123\"},\"protected\":true}]"
-    })
+    gh_http.enqueue_response(
+        200u64,
+        Vec.new(),
+        "[{\"name\":\"main\",\"commit\":{\"sha\":\"abc123\",\"url\":\"https://api.github.com/c/abc123\"},\"protected\":true}]"
+    )
     let gh_repo = kloks_blood.ferna_contract.RepositoryRef {
         repo_id: "repo-gh-1"
         project_id: "proj-1"
@@ -401,7 +401,7 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
             owner_id: p_auth.owner_id.clone()
             auth_token: p_auth.auth_token.clone()
         },
-        move gh_repo,
+        gh_repo,
         200u64,
     )?
     assert gh_branches.len() == 1u64
@@ -409,11 +409,11 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
 
     // Call real GitLabService via Pandora grant
     let gl_http = kloks_blood.provider_http.MockHttpTransport.new()
-    gl_http.enqueue_response(kloks_blood.provider_http.HttpResponse {
-        status: 200u64
-        headers: Vec.new()
-        body: "[{\"name\":\"main\",\"protected\":true,\"default\":true,\"commit\":{\"id\":\"def456\",\"title\":\"init\"}}]"
-    })
+    gl_http.enqueue_response(
+        200u64,
+        Vec.new(),
+        "[{\"name\":\"main\",\"protected\":true,\"default\":true,\"commit\":{\"id\":\"def456\",\"title\":\"init\"}}]"
+    )
     let gl_repo = kloks_blood.ferna_contract.RepositoryRef {
         repo_id: "repo-gl-1"
         project_id: "proj-1"
@@ -432,8 +432,8 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
     let gl_branches = kloks_blood.ferna_backends.list_gitlab_branches_via_pandora(
         mut pandora,
         move gl_http,
-        move p_auth,
-        move gl_repo,
+        p_auth,
+        gl_repo,
         220u64,
     )?
     assert gl_branches.len() == 1u64
@@ -638,13 +638,11 @@ impl kloks_blood.karma_adapters.KarmaExternalAdapter for StubExternalAdapter {
 
     fn cancel_external(
         mut adapter: Self,
-        provider: str,
-        external_run_id: str,
+        req: kloks_blood.karma_adapters.KarmaCancelRequest,
         move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
     ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
         let _ = adapter
-        let _ = provider
-        let _ = external_run_id
+        let _ = req
         let _ = move resolver
         true
     }
@@ -794,7 +792,7 @@ test "ferna delegates build and test execution through real KarmaEngine" {
     )
     let f_caller_owners: Vec<str> = Vec.new()
     f_caller_owners.push("owner-alice")
-    let _ = ferna.register_caller("ext-cli", "tok-alice-123", move f_caller_owners, true, true)?
+    let _ = ferna.register_caller("ext-cli", "tok-alice-123", f_caller_owners, true, true)?
 
     let proj = ferna.create_project(sample_blood_project_req("karma-backed-proj"), 5000u64)?
 
@@ -1151,7 +1149,7 @@ test "ferna durable snapshot persistence recovery and workflow node boundary" {
     let owners2: Vec<str> = Vec.new()
     owners2.push("owner-alice")
     let _ = try {
-        svc2.register_caller("ext-cli", "tok-alice-123", move owners2, true, true)?
+        svc2.register_caller("ext-cli", "tok-alice-123", owners2, true, true)?
     } catch { _ => {} }
 
     let recovered_proj = svc2.get_project(alice_auth(), proj.project_id.clone())?
