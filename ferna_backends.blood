@@ -1,0 +1,751 @@
+namespace kloks_blood.ferna_backends
+
+// Kloks Ferna — Pluggable Backends & Service Integration Bridges
+//
+// 1. `EnvironmentBackend`: normalized development-environment (Furnace) backend
+//    contract supporting ATAX Remote, Daytona, E2B, and clean Terra boundary
+//    handoff for persistent environments.
+// 2. `FernaComputeGateway`: strict Karma delegation boundary. `KloksKarmaGateway`
+//    delegates every computational workload (build, test, lint, script, package)
+//    directly to `kloks_blood.karma_engine.KarmaEngine` (never invoking Gravity).
+// 3. `FernaRepoGateway`: strict Pandora + Provider Service (`github.blood`,
+//    `gitlab.blood`) boundary for repository operations without storing permanent
+//    credentials or duplicating provider APIs inside Ferna.
+
+// ---------------------------------------------------------------------------
+// 1. Development Environment (Furnace) Backend Contract
+// ---------------------------------------------------------------------------
+
+@derive(Show, std.Json)
+pub struct EnvProvisionSpec {
+    pub env_id: str
+    pub project_id: str
+    pub owner_id: str
+    pub name: str
+    pub backend: kloks_blood.ferna_contract.EnvironmentBackendKind
+    pub persistence_mode: kloks_blood.ferna_contract.EnvironmentPersistenceMode
+    pub stack_profile: str
+    pub toolchain: kloks_blood.ferna_contract.ToolchainSpec
+    pub workspace_path: str
+}
+
+@derive(Show, std.Json)
+pub struct EnvProvisionOutcome {
+    pub backend_instance_id: str
+    pub state: kloks_blood.ferna_contract.EnvironmentState
+    pub workspace_path: str
+    pub terra_boundary: Option<kloks_blood.ferna_contract.TerraBoundaryRef>
+}
+
+pub trait EnvironmentBackend {
+    fn supports_backend(
+        backend: Self,
+        kind: kloks_blood.ferna_contract.EnvironmentBackendKind,
+    ) -> bool
+
+    fn provision_env(
+        mut backend: Self,
+        spec: EnvProvisionSpec,
+        now_ms: u64,
+    ) -> EnvProvisionOutcome fails { kloks_blood.ferna_contract.FernaError }
+
+    fn initialize_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        toolchain: kloks_blood.ferna_contract.ToolchainSpec,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+
+    fn attach_repo_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        clone_url: str,
+        branch: str,
+        now_ms: u64,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn env_status(
+        backend: Self,
+        backend_instance_id: str,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+
+    fn reset_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+
+    fn terminate_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+}
+
+pub struct MockEnvInstance {
+    pub instance_id: str
+    pub state: kloks_blood.ferna_contract.EnvironmentState
+    pub attached_url: Option<str>
+    pub attached_branch: Option<str>
+    pub reset_count: u64
+}
+
+pub struct MockEnvironmentBackend {
+    pub instances: Vec<MockEnvInstance>
+    pub next_seq: u64
+    pub fail_provision: bool
+}
+
+pub fn MockEnvironmentBackend.new() -> MockEnvironmentBackend {
+    MockEnvironmentBackend {
+        instances: Vec.new()
+        next_seq: 1u64
+        fail_provision: false
+    }
+}
+
+impl EnvironmentBackend for MockEnvironmentBackend {
+    fn supports_backend(
+        backend: Self,
+        kind: kloks_blood.ferna_contract.EnvironmentBackendKind,
+    ) -> bool {
+        let _ = backend
+        match kind {
+            .AtaxRemote => true
+            .Daytona => true
+            .E2B => true
+            .PersistentTerra => true
+            .Custom => true
+        }
+    }
+
+    fn provision_env(
+        mut backend: Self,
+        spec: EnvProvisionSpec,
+        now_ms: u64,
+    ) -> EnvProvisionOutcome fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        if backend.fail_provision {
+            fail kloks_blood.ferna_contract.FernaError.new(
+                .EnvironmentNotReady,
+                "Environment backend provisioning failed",
+                true,
+            )
+        }
+        let seq = backend.next_seq
+        backend.next_seq = backend.next_seq + 1u64
+        let prefix = match spec.backend {
+            .AtaxRemote => "atax-remote"
+            .Daytona => "daytona"
+            .E2B => "e2b"
+            .PersistentTerra => "terra-handoff"
+            .Custom => "custom-env"
+        }
+        let instance_id = "${prefix}-${seq}"
+        let needs_terra = match spec.backend {
+            .PersistentTerra => true
+            _ => match spec.persistence_mode {
+                .Persistent => true
+                .Ephemeral => false
+            }
+        }
+        let terra_ref = if needs_terra {
+            .Some(kloks_blood.ferna_contract.TerraBoundaryRef {
+                requires_terra_lifecycle: true
+                burrow_id: .None
+                deployment_profile: spec.stack_profile.clone()
+                handoff_reason: "Persistent environment lifecycle delegated to Terra boundary"
+            })
+        } else {
+            .None
+        }
+        backend.instances.push(MockEnvInstance {
+            instance_id: instance_id.clone()
+            state: .Provisioning
+            attached_url: .None
+            attached_branch: .None
+            reset_count: 0u64
+        })
+        EnvProvisionOutcome {
+            backend_instance_id: move instance_id
+            state: .Provisioning
+            workspace_path: spec.workspace_path.clone()
+            terra_boundary: move terra_ref
+        }
+    }
+
+    fn initialize_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        toolchain: kloks_blood.ferna_contract.ToolchainSpec,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = toolchain
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                if backend.instances[i].state == .Terminated {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .EnvironmentNotReady,
+                        "Cannot initialize a terminated environment",
+                        false,
+                    )
+                }
+                backend.instances[i].state = .Ready
+                return .Ready
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn attach_repo_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        clone_url: str,
+        branch: str,
+        now_ms: u64,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                if backend.instances[i].state == .Terminated {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .EnvironmentNotReady,
+                        "Cannot attach repository to terminated environment",
+                        false,
+                    )
+                }
+                backend.instances[i].attached_url = .Some(clone_url.clone())
+                backend.instances[i].attached_branch = .Some(branch.clone())
+                return ()
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn env_status(
+        backend: Self,
+        backend_instance_id: str,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                return backend.instances[i].state
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn reset_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                if backend.instances[i].state == .Terminated {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .EnvironmentNotReady,
+                        "Cannot reset a terminated environment",
+                        false,
+                    )
+                }
+                backend.instances[i].reset_count = backend.instances[i].reset_count + 1u64
+                backend.instances[i].state = .Ready
+                return .Ready
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn terminate_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                backend.instances[i].state = .Terminated
+                return .Terminated
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Karma Compute Delegation Bridge (Zero Gravity Duplication)
+// ---------------------------------------------------------------------------
+
+@derive(Show)
+pub struct FernaComputeSubmission {
+    pub owner_id: str
+    pub idempotency_key: Option<str>
+    pub operation: kloks_blood.ferna_contract.DevOperationKind
+    pub runtime: str
+    pub entrypoint: str
+    pub script_content: Option<str>
+    pub repo_scoped: bool
+    pub repo_owner: Option<str>
+    pub repo_name: Option<str>
+    pub git_ref: Option<str>
+    pub env_vars: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>
+    pub secret_refs: Vec<str>
+    pub timeout_ms: u64
+    pub max_retries: u64
+    pub expected_artifact_name: Option<str>
+    pub now_ms: u64
+}
+
+@derive(Show)
+pub struct FernaComputeResult {
+    pub karma_execution_id: str
+    pub succeeded: bool
+    pub cancelled: bool
+    pub exit_code: Option<i64>
+    pub output_summary: Option<str>
+    pub redacted_logs: Vec<str>
+    pub artifacts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord>
+    pub error_message: Option<str>
+    pub retryable: bool
+}
+
+pub trait FernaComputeGateway {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError }
+
+    fn is_healthy(gw: Self) -> bool
+
+    fn delegated_count(gw: Self) -> u64
+}
+
+pub fn dev_op_to_karma_kind(
+    op: kloks_blood.ferna_contract.DevOperationKind,
+) -> kloks_blood.karma.KarmaWorkloadKind {
+    match op {
+        .Compile => .BuildTest
+        .Build => .BuildTest
+        .Test => .BuildTest
+        .Lint => .BuildTest
+        .Format => .BuildTest
+        .TypeCheck => .BuildTest
+        .StaticAnalysis => .BuildTest
+        .DependencyValidate => .BuildTest
+        .Package => .Artifact
+        .RunScript => .Script
+        .ComposedPipeline => .BuildTest
+    }
+}
+
+pub struct KloksKarmaGateway<
+    S: kloks_blood.karma_storage.KarmaStore + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+> {
+    pub engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PV, D, K, R>
+    pub ferna_service_id: str
+    pub ferna_karma_token: str
+    pub worker_id: str
+    pub execution_count: u64
+}
+
+pub fn KloksKarmaGateway.new<
+    S: kloks_blood.karma_storage.KarmaStore + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+>(
+    move engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PV, D, K, R>,
+    ferna_service_id: str,
+    ferna_karma_token: str,
+    worker_id: str,
+) -> KloksKarmaGateway<S, PS, PV, D, K, R> {
+    KloksKarmaGateway<S, PS, PV, D, K, R> {
+        engine: move engine
+        ferna_service_id: ferna_service_id.clone()
+        ferna_karma_token: ferna_karma_token.clone()
+        worker_id: worker_id.clone()
+        execution_count: 0u64
+    }
+}
+
+impl<
+    S: kloks_blood.karma_storage.KarmaStore + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+> FernaComputeGateway for KloksKarmaGateway<S, PS, PV, D, K, R> {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError } {
+        let env_list: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+        for i in 0u64..sub.env_vars.len() {
+            env_list.push(kloks_blood.karma.KarmaEnvVar {
+                key: sub.env_vars[i].key.clone()
+                value: sub.env_vars[i].value.clone()
+            })
+        }
+        let sec_refs: Vec<kloks_blood.karma_contract.KarmaSecretRef> = Vec.new()
+        for i in 0u64..sub.secret_refs.len() {
+            sec_refs.push(kloks_blood.karma_contract.KarmaSecretRef {
+                env_name: "FERNA_SECRET_${i}"
+                account_alias: sub.secret_refs[i].clone()
+                required_scope: .None
+            })
+        }
+        let expected_arts: Vec<kloks_blood.karma_contract.KarmaArtifactExpectation> = Vec.new()
+        match sub.expected_artifact_name {
+            .Some(aname) => {
+                expected_arts.push(kloks_blood.karma_contract.KarmaArtifactExpectation {
+                    name: aname.clone()
+                    media_type: "application/gzip"
+                    required: true
+                })
+            }
+            .None => {}
+        }
+
+        let ksub = kloks_blood.karma_contract.WorkloadSubmission {
+            auth: kloks_blood.karma_contract.KarmaCallerAuth {
+                service_id: gw.ferna_service_id.clone()
+                owner_id: sub.owner_id.clone()
+                auth_token: gw.ferna_karma_token.clone()
+            }
+            idempotency_key: kloks_blood.ferna_storage.clone_opt_str(sub.idempotency_key)
+            workload_kind: dev_op_to_karma_kind(sub.operation)
+            runtime: sub.runtime.clone()
+            entrypoint: sub.entrypoint.clone()
+            source_code: kloks_blood.ferna_storage.clone_opt_str(sub.script_content)
+            input_refs: Vec.new()
+            resources: kloks_blood.karma_contract.KarmaResourceRequirements {
+                cpu_millicores: 1000u64
+                memory_mb: 1024u64
+                disk_mb: 2048u64
+                requires_gpu: false
+                repo_scoped: sub.repo_scoped
+                lightweight_edge: false
+                requires_persistent_host: false
+            }
+            env_vars: move env_list
+            secret_refs: move sec_refs
+            required_provider_scopes: Vec.new()
+            expected_artifacts: move expected_arts
+            timeout_ms: sub.timeout_ms
+            async_preferred: false
+            max_retries: sub.max_retries
+            routing: kloks_blood.karma_contract.KarmaRoutingConstraints {
+                preferred_provider: .None
+                preferred_family: .None
+                preferred_account_alias: .None
+                excluded_providers: Vec.new()
+                repo_owner: kloks_blood.ferna_storage.clone_opt_str(sub.repo_owner)
+                repo_name: kloks_blood.ferna_storage.clone_opt_str(sub.repo_name)
+                git_ref: kloks_blood.ferna_storage.clone_opt_str(sub.git_ref)
+                workflow_id: .None
+                project_ref: .None
+                fmrl_explicit_approved: false
+                fmrl_account_alias: .None
+            }
+        }
+
+        gw.execution_count = gw.execution_count + 1u64
+        let submitted = try {
+            gw.engine.submit_workload(move ksub, sub.now_ms)?
+        } catch {
+            ke => fail kloks_blood.ferna_contract.FernaError.from_service(
+                .KarmaExecutionFailed,
+                "karma",
+                ke.message,
+                ke.retryable,
+            )
+        }
+
+        let final_res = if !kloks_blood.karma_contract.KarmaLifecycleState.is_terminal(submitted.status) {
+            try {
+                let _ = gw.engine.worker_claim_and_execute(gw.worker_id.clone(), sub.now_ms + 25u64)?
+                gw.engine.get_execution(submitted.execution_id.clone(), sub.owner_id.clone())?
+            } catch {
+                ke => fail kloks_blood.ferna_contract.FernaError.from_service(
+                    .KarmaExecutionFailed,
+                    "karma",
+                    ke.message,
+                    ke.retryable,
+                )
+            }
+        } else {
+            move submitted
+        }
+
+        let log_lines: Vec<str> = Vec.new()
+        for i in 0u64..final_res.logs.len() {
+            log_lines.push(kloks_blood.ferna_contract.redact_ferna_text(final_res.logs[i].message))
+        }
+
+        let succeeded = final_res.status == .Succeeded
+        let cancelled = final_res.status == .Cancelled
+        FernaComputeResult {
+            karma_execution_id: final_res.execution_id.clone()
+            succeeded: succeeded
+            cancelled: cancelled
+            exit_code: final_res.exit_code
+            output_summary: kloks_blood.ferna_storage.clone_opt_str(final_res.output_summary)
+            redacted_logs: move log_lines
+            artifacts: move final_res.artifacts
+            error_message: kloks_blood.ferna_storage.clone_opt_str(final_res.error_message)
+            retryable: !succeeded && !cancelled
+        }
+    }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError } {
+        let res = try {
+            gw.engine.cancel_execution(execution_id, owner_id, "Cancelled by Ferna", now_ms)?
+        } catch {
+            ke => fail kloks_blood.ferna_contract.FernaError.from_service(
+                .KarmaExecutionFailed,
+                "karma",
+                ke.message,
+                ke.retryable,
+            )
+        }
+        res.status == .Cancelled
+    }
+
+    fn is_healthy(gw: Self) -> bool {
+        let h = try {
+            gw.engine.health()?
+        } catch {
+            _ => return false
+        }
+        h.healthy
+    }
+
+    fn delegated_count(gw: Self) -> u64 {
+        gw.execution_count
+    }
+}
+
+// Deterministic Mock Karma Gateway for focused failure/debug/retry/cancel tests.
+pub struct MockKarmaGateway {
+    pub next_seq: u64
+    pub execution_count: u64
+    pub cancel_count: u64
+    pub fail_next_n: u64
+    pub fail_retryable: bool
+    pub fail_exit_code: i64
+    pub fail_log_line: str
+    pub emit_secret_in_logs: bool
+    pub emit_artifact: bool
+    pub emit_corrupt_artifact: bool
+    pub healthy: bool
+}
+
+pub fn MockKarmaGateway.new() -> MockKarmaGateway {
+    MockKarmaGateway {
+        next_seq: 1u64
+        execution_count: 0u64
+        cancel_count: 0u64
+        fail_next_n: 0u64
+        fail_retryable: true
+        fail_exit_code: 1i64
+        fail_log_line: "error[E0425]: src/main.blood:14: unresolved symbol `missing_fn`"
+        emit_secret_in_logs: false
+        emit_artifact: true
+        emit_corrupt_artifact: false
+        healthy: true
+    }
+}
+
+impl FernaComputeGateway for MockKarmaGateway {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError } {
+        let seq = gw.next_seq
+        gw.next_seq = gw.next_seq + 1u64
+        gw.execution_count = gw.execution_count + 1u64
+        let exec_id = "krm-mock-${seq}"
+
+        let logs: Vec<str> = Vec.new()
+        logs.push("Karma executed ${sub.entrypoint} on runtime ${sub.runtime}")
+        if gw.emit_secret_in_logs {
+            logs.push("DEBUG Authorization: Bearer ghp_superSecretTokenValue1234567890")
+        }
+
+        if gw.fail_next_n > 0u64 {
+            gw.fail_next_n = gw.fail_next_n - 1u64
+            logs.push(gw.fail_log_line.clone())
+            return FernaComputeResult {
+                karma_execution_id: move exec_id
+                succeeded: false
+                cancelled: false
+                exit_code: .Some(gw.fail_exit_code)
+                output_summary: .Some("Workload failed with exit code ${gw.fail_exit_code}")
+                redacted_logs: move logs
+                artifacts: Vec.new()
+                error_message: .Some(gw.fail_log_line.clone())
+                retryable: gw.fail_retryable
+            }
+        }
+
+        let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if gw.emit_artifact {
+            let art_name = match sub.expected_artifact_name {
+                .Some(n) => n.clone()
+                .None => "dist-bundle.tar.gz"
+            }
+            let digest = if gw.emit_corrupt_artifact {
+                "invalid-not-hex"
+            } else {
+                kloks_blood.ferna_contract.compute_digest_hex64("${exec_id}:${art_name}:${sub.entrypoint}")
+            }
+            arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "art-${exec_id}"
+                execution_id: exec_id.clone()
+                owner_id: sub.owner_id.clone()
+                name: art_name.clone()
+                storage_ref: "hydra://ferna/${sub.owner_id}/${exec_id}/${art_name}"
+                sha256_hex: move digest
+                size_bytes: 8192u64
+                media_type: "application/gzip"
+                verified: !gw.emit_corrupt_artifact
+                created_at_ms: sub.now_ms
+            })
+        }
+
+        FernaComputeResult {
+            karma_execution_id: move exec_id
+            succeeded: true
+            cancelled: false
+            exit_code: .Some(0i64)
+            output_summary: .Some("Succeeded via Karma (${sub.entrypoint})")
+            redacted_logs: move logs
+            artifacts: move arts
+            error_message: .None
+            retryable: false
+        }
+    }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = execution_id
+        let _ = owner_id
+        let _ = now_ms
+        gw.cancel_count = gw.cancel_count + 1u64
+        true
+    }
+
+    fn is_healthy(gw: Self) -> bool {
+        gw.healthy
+    }
+
+    fn delegated_count(gw: Self) -> u64 {
+        gw.execution_count
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pandora + Provider Services Repository Bridge (GitHub & GitLab)
+// ---------------------------------------------------------------------------
+
+pub trait FernaRepoGateway {
+    fn discover_repos(
+        mut gw: Self,
+        owner_id: str,
+        provider: kloks_blood.ferna_contract.RepoProviderKind,
+        account_alias: str,
+        page: u64,
+        per_page: u64,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.DiscoveredRepository> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn create_remote_repo(
+        mut gw: Self,
+        owner_id: str,
+        req: kloks_blood.ferna_contract.CreateRemoteRepositoryRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.DiscoveredRepository fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_branches(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn create_branch(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        branch_name: str,
+        from_ref: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.BranchInfo fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_commits(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        branch: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.CommitInfo> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn read_file(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        file_path: str,
+        git_ref: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.RepoFileSnapshot fails { kloks_blood.ferna_contract.FernaError }
+
+    fn write_file(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        req: kloks_blood.ferna_contract.RepoFileWriteRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError }
+
+// __FERNA_BACKENDS_PART2__
