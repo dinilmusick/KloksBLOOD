@@ -31,13 +31,13 @@ fn make_test_ferna() -> kloks_blood.ferna_service.FernaService<
     owners_a.push("owner-alice")
     let _ = try {
         svc.register_caller("ext-cli", "tok-alice-123", owners_a, true, true)?
-    } catch { _ => {} }
+    } catch { _ => { let _ = false } }
 
     let owners_b: Vec<str> = Vec.new()
     owners_b.push("owner-bob")
     let _ = try {
         svc.register_caller("ext-bob", "tok-bob-456", owners_b, false, false)?
-    } catch { _ => {} }
+    } catch { _ => { let _ = false } }
     svc
 }
 
@@ -1148,9 +1148,7 @@ test "ferna durable snapshot persistence recovery and workflow node boundary" {
     )
     let owners2: Vec<str> = Vec.new()
     owners2.push("owner-alice")
-    let _ = try {
-        svc2.register_caller("ext-cli", "tok-alice-123", owners2, true, true)?
-    } catch { _ => {} }
+    let _ = svc2.register_caller("ext-cli", "tok-alice-123", owners2, true, true)?
 
     let recovered_proj = svc2.get_project(alice_auth(), proj.project_id.clone())?
     assert recovered_proj.name == "persist-proj"
