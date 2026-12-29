@@ -571,4 +571,527 @@ pub fn GitLabService.get_repository_tree<
     }
 }
 
-// __SPLIT_GITLAB_PART2__
+pub fn GitLabService.get_repository_file<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    file_path: str,
+    git_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabFile> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_proj = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let enc_file = kloks_blood.provider_http.url_encode_segment(file_path)
+    let enc_ref = kloks_blood.provider_http.url_encode_segment(git_ref)
+    let exec = svc.client.execute(
+        "gitlab.get_repository_file",
+        account_alias,
+        scopes_one("read_repository"),
+        .Get,
+        "/projects/$enc_proj/repository/files/$enc_file?ref=$enc_ref",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabFile>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitLabService.list_branches<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabBranch>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let path = kloks_blood.provider_http.append_query(
+        "/projects/$enc/repository/branches",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "gitlab.list_branches",
+        account_alias,
+        scopes_one("read_repository"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabBranch>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.create_branch<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    branch_name: str,
+    from_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabBranch> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_proj = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let enc_branch = kloks_blood.provider_http.url_encode_segment(branch_name)
+    let enc_ref = kloks_blood.provider_http.url_encode_segment(from_ref)
+    let exec = svc.client.execute(
+        "gitlab.create_branch",
+        account_alias,
+        scopes_one("write_repository"),
+        .Post,
+        "/projects/$enc_proj/repository/branches?branch=$enc_branch&ref=$enc_ref",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabBranch>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitLabService.list_commits<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    ref_name: Option<str>,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabCommit>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let base = "/projects/$enc/repository/commits"
+    let with_ref = if ref_name is .Some(r) {
+        let er = kloks_blood.provider_http.url_encode_segment(r)
+        kloks_blood.provider_http.append_query(base, "ref_name=$er")
+    } else {
+        base
+    }
+    let path = kloks_blood.provider_http.append_query(with_ref, kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "gitlab.list_commits",
+        account_alias,
+        scopes_one("read_repository"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabCommit>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.list_merge_requests<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    state: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabMergeRequest>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let base = kloks_blood.provider_http.append_query("/projects/$enc/merge_requests", "state=$state")
+    let path = kloks_blood.provider_http.append_query(base, kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "gitlab.list_merge_requests",
+        account_alias,
+        scopes_one("read_api"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabMergeRequest>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.create_merge_request<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    input: CreateMergeRequestInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabMergeRequest> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "gitlab.create_merge_request",
+        account_alias,
+        scopes_one("api"),
+        .Post,
+        "/projects/$enc/merge_requests",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabMergeRequest>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitLabService.list_issues<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    state: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabIssue>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let base = kloks_blood.provider_http.append_query("/projects/$enc/issues", "state=$state")
+    let path = kloks_blood.provider_http.append_query(base, kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "gitlab.list_issues",
+        account_alias,
+        scopes_one("read_api"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabIssue>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.create_issue<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    input: CreateGitLabIssueInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabIssue> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "gitlab.create_issue",
+        account_alias,
+        scopes_one("api"),
+        .Post,
+        "/projects/$enc/issues",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabIssue>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitLabService.list_pipelines<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabPipeline>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let path = kloks_blood.provider_http.append_query(
+        "/projects/$enc/pipelines",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "gitlab.list_pipelines",
+        account_alias,
+        scopes_one("read_api"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabPipeline>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.trigger_pipeline<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    git_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabPipeline> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let payload = std.json.encode(TriggerPipelineInput { r#ref: git_ref.clone() })
+    let exec = svc.client.execute(
+        "gitlab.trigger_pipeline",
+        account_alias,
+        scopes_one("api"),
+        .Post,
+        "/projects/$enc/pipeline",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabPipeline>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitLabService.get_pipeline_status<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    pipeline_id: u64,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabPipeline> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let exec = svc.client.execute(
+        "gitlab.get_pipeline_status",
+        account_alias,
+        scopes_one("read_api"),
+        .Get,
+        "/projects/$enc/pipelines/$pipeline_id",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabPipeline>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitLabService.list_pipeline_jobs<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    pipeline_id: u64,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabJob>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let path = kloks_blood.provider_http.append_query(
+        "/projects/$enc/pipelines/$pipeline_id/jobs",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "gitlab.list_pipeline_jobs",
+        account_alias,
+        scopes_one("read_api"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabJob>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.list_releases<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitLabRelease>> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let path = kloks_blood.provider_http.append_query(
+        "/projects/$enc/releases",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "gitlab.list_releases",
+        account_alias,
+        scopes_one("read_api"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitLabRelease>>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_gitlab_page_info(exec.response.headers, page)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitLabService.create_release<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    input: CreateGitLabReleaseInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitLabRelease> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(project_id_or_path)
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "gitlab.create_release",
+        account_alias,
+        scopes_one("api"),
+        .Post,
+        "/projects/$enc/releases",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitLabRelease>(
+        GITLAB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
