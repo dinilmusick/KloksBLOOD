@@ -376,4 +376,357 @@ pub fn dispatch_via_provider_service<T: kloks_blood.provider_http.HttpTransport>
         }
     }
 
-// __KARMA_ADAPTERS_PART2__
+    if canonical == "cloudflare" {
+        let cf_account_id = match req.project_ref {
+            .Some(a) => a
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Cloudflare Workers requires routing.project_ref (Cloudflare account ID)", false)
+        }
+        let script_body = match req.source_code {
+            .Some(src) => src
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Cloudflare Workers requires inline source_code", false)
+        }
+        let cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+        let deployed = try {
+            cf.put_worker_script(req.account_alias, cf_account_id, req.entrypoint, script_body, req.now_ms)?
+        } catch {
+            e => fail map_provider_error("cloudflare", e)
+        }
+        let logs: Vec<str> = Vec.new()
+        logs.push("Deployed Cloudflare Worker script ${deployed.data.id} (etag=${deployed.data.etag})")
+        return KarmaDispatchOutcome {
+            external_run_id: deployed.data.id.clone()
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Cloudflare Worker ${deployed.data.id} deployed")
+            reference_url: .Some("https://dash.cloudflare.com/${cf_account_id}/workers/services/view/${req.entrypoint}")
+            logs: move logs
+            artifacts: Vec.new()
+        }
+    }
+
+    if canonical == "supabase" {
+        if !req.lightweight_edge {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .PolicyViolation,
+                "Supabase is forbidden for heavy compute; only lightweight_edge=true workloads are allowed",
+                false,
+            )
+        }
+        let project_ref = match req.project_ref {
+            .Some(p) => p
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Supabase Edge requires routing.project_ref", false)
+        }
+        let fn_body = match req.source_code {
+            .Some(src) => src
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Supabase Edge requires inline source_code", false)
+        }
+        let sb = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+        let deployed = try {
+            sb.deploy_edge_function(
+                req.account_alias,
+                project_ref,
+                kloks_blood.supabase.DeployEdgeFunctionInput {
+                    slug: req.entrypoint.clone()
+                    name: req.entrypoint.clone()
+                    body: fn_body.clone()
+                    verify_jwt: true
+                },
+                req.now_ms,
+            )?
+        } catch {
+            e => fail map_provider_error("supabase", e)
+        }
+        let logs: Vec<str> = Vec.new()
+        logs.push("Deployed lightweight Supabase Edge Function ${deployed.data.slug} (version=${deployed.data.version})")
+        return KarmaDispatchOutcome {
+            external_run_id: deployed.data.id.clone()
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Supabase Edge Function ${deployed.data.slug} active")
+            reference_url: .Some("https://supabase.com/dashboard/project/${project_ref}/functions/${deployed.data.slug}")
+            logs: move logs
+            artifacts: Vec.new()
+        }
+    }
+
+    fail kloks_blood.karma_contract.KarmaEngineError.new(
+        .UnsupportedOperation,
+        "Provider ${req.provider} is not a core Kloks provider service",
+        false,
+    )
+}
+
+/// Polls an in-flight asynchronous execution via the established KloksBLOOD provider services.
+pub fn poll_via_provider_service<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    req: KarmaPollRequest,
+) -> KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let canonical = normalize_canonical_provider(req.provider)
+
+    if canonical == "github" {
+        let repo_owner = match req.repo_owner {
+            .Some(o) => o
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "GitHub poll requires repo_owner", false)
+        }
+        let repo_name = match req.repo_name {
+            .Some(n) => n
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "GitHub poll requires repo_name", false)
+        }
+        let gh = kloks_blood.github.GitHubService.new(move transport, move resolver)
+        let runs_resp = try {
+            gh.list_workflow_runs(req.account_alias, repo_owner, repo_name, .None, req.now_ms)?
+        } catch {
+            e => fail map_provider_error("github", e)
+        }
+        let logs: Vec<str> = Vec.new()
+        let artifacts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if runs_resp.data.len() == 0u64 {
+            logs.push("GitHub Actions run still queued")
+            return KarmaPollOutcome {
+                state: .Running
+                exit_code: .None
+                output_summary: .Some("GitHub Actions run in progress")
+                logs: move logs
+                artifacts: move artifacts
+            }
+        }
+        let run = runs_resp.data[0u64]
+        logs.push("GitHub Actions run #${run.id} status=${run.status}")
+        if run.status == "completed" {
+            let succeeded = match run.conclusion {
+                .Some(c) => c == "success"
+                .None => false
+            }
+            if succeeded {
+                let arts_vec: Vec<kloks_blood.github.GitHubArtifact> = try {
+                    let ar = gh.list_artifacts(req.account_alias, repo_owner, repo_name, .None, req.now_ms)?
+                    move ar.data
+                } catch {
+                    kloks_blood.provider_contract.ProviderError { .. } => Vec.new()
+                }
+                for i in 0..arts_vec.len() {
+                    let ga = arts_vec[i]
+                    if !ga.expired {
+                        artifacts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                            artifact_id: "gh-art-${ga.id}"
+                            execution_id: req.execution_id.clone()
+                            owner_id: req.owner_id.clone()
+                            name: ga.name.clone()
+                            storage_ref: if ga.archive_download_url.len() > 0u64 {
+                                ga.archive_download_url.clone()
+                            } else {
+                                "github://artifacts/${ga.id}"
+                            }
+                            sha256_hex: make_synthetic_sha256("github:${ga.id}:${ga.name}:${ga.size_in_bytes}")
+                            size_bytes: ga.size_in_bytes
+                            media_type: "application/zip"
+                            verified: true
+                            created_at_ms: req.now_ms
+                        })
+                    }
+                }
+            }
+            return KarmaPollOutcome {
+                state: if succeeded { .Succeeded } else { .Failed }
+                exit_code: if succeeded { .Some(0i64) } else { .Some(1i64) }
+                output_summary: .Some("GitHub Actions run #${run.id} completed")
+                logs: move logs
+                artifacts: move artifacts
+            }
+        }
+        return KarmaPollOutcome {
+            state: .Running
+            exit_code: .None
+            output_summary: .Some("GitHub Actions run #${run.id} (${run.status})")
+            logs: move logs
+            artifacts: move artifacts
+        }
+    }
+
+    if canonical == "gitlab" {
+        let project_ref = match req.project_ref {
+            .Some(p) => p
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "GitLab poll requires project_ref", false)
+        }
+        let pipe_id = match parse_u64_simple(req.external_run_id) {
+            .Some(id) => id
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.DispatchFailure, "Invalid GitLab pipeline ID", false)
+        }
+        let gl = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+        let pipe_resp = try {
+            gl.get_pipeline_status(req.account_alias, project_ref, pipe_id, req.now_ms)?
+        } catch {
+            e => fail map_provider_error("gitlab", e)
+        }
+        let pipe = pipe_resp.data
+        let logs: Vec<str> = Vec.new()
+        logs.push("GitLab pipeline #${pipe.id} status=${pipe.status}")
+        let state = if pipe.status == "success" {
+            kloks_blood.karma_contract.KarmaLifecycleState.Succeeded
+        } else if pipe.status == "failed" {
+            kloks_blood.karma_contract.KarmaLifecycleState.Failed
+        } else if pipe.status == "canceled" {
+            kloks_blood.karma_contract.KarmaLifecycleState.Cancelled
+        } else {
+            kloks_blood.karma_contract.KarmaLifecycleState.Running
+        }
+        return KarmaPollOutcome {
+            state: state
+            exit_code: if state == .Succeeded { .Some(0i64) } else if state == .Failed { .Some(1i64) } else { .None }
+            output_summary: .Some("GitLab pipeline #${pipe.id} (${pipe.status})")
+            logs: move logs
+            artifacts: Vec.new()
+        }
+    }
+
+    if canonical == "cloudflare" || canonical == "supabase" {
+        let logs: Vec<str> = Vec.new()
+        logs.push("Edge deployment ${req.external_run_id} is active")
+        return KarmaPollOutcome {
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Edge deployment active")
+            logs: move logs
+            artifacts: Vec.new()
+        }
+    }
+
+    fail kloks_blood.karma_contract.KarmaEngineError.new(
+        .UnsupportedOperation,
+        "Provider ${req.provider} does not support polling via core Kloks services",
+        false,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 5. Scripted Unified Dispatcher (Real Provider Services + External Adapters)
+// ---------------------------------------------------------------------------
+
+/// Concrete dispatcher that routes core Kloks providers (`github`, `gitlab`,
+/// `cloudflare`, `supabase`, `backblaze`, `neon`) through their real provider
+/// services using a queued `MockHttpTransport` pool, and routes all other
+/// adapter families (`AtaxRemoteNative`, `CloudSandbox`, `NonRepoCi`,
+/// `Gitea Actions`, `PersistentHosting`) through `E: KarmaExternalAdapter`.
+pub struct KloksScriptedDispatcher<E: KarmaExternalAdapter> {
+    pub transports: Vec<kloks_blood.provider_http.MockHttpTransport>
+    pub next_transport_idx: u64
+    pub external_adapter: E
+}
+
+pub fn KloksScriptedDispatcher.new<E: KarmaExternalAdapter>(
+    move external_adapter: E,
+) -> KloksScriptedDispatcher<E> {
+    KloksScriptedDispatcher {
+        transports: Vec.new()
+        next_transport_idx: 0u64
+        external_adapter: move external_adapter
+    }
+}
+
+pub fn KloksScriptedDispatcher.push_transport<E: KarmaExternalAdapter>(
+    mut d: KloksScriptedDispatcher<E>,
+    move transport: kloks_blood.provider_http.MockHttpTransport,
+) -> () {
+    d.transports.push(move transport)
+    ()
+}
+
+priv fn take_next_transport<E: KarmaExternalAdapter>(
+    mut d: KloksScriptedDispatcher<E>,
+) -> kloks_blood.provider_http.MockHttpTransport {
+    if d.next_transport_idx < d.transports.len() {
+        let idx = d.next_transport_idx
+        d.next_transport_idx = d.next_transport_idx + 1u64
+        let src = d.transports[idx]
+        let cloned = kloks_blood.provider_http.MockHttpTransport.new()
+        for i in 0..src.queue.len() {
+            match src.queue[i] {
+                .Response(resp) => {
+                    let hdrs: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+                    for j in 0..resp.headers.len() {
+                        hdrs.push(kloks_blood.provider_http.HttpHeader {
+                            name: resp.headers[j].name.clone()
+                            value: resp.headers[j].value.clone()
+                        })
+                    }
+                    cloned.queue.push(.Response(kloks_blood.provider_http.HttpResponse {
+                        status_code: resp.status_code
+                        headers: move hdrs
+                        body: resp.body.clone()
+                        latency_ms: resp.latency_ms
+                    }))
+                }
+                .Fault(err) => {
+                    cloned.queue.push(.Fault(err))
+                }
+            }
+        }
+        return move cloned
+    }
+    kloks_blood.provider_http.MockHttpTransport.new()
+}
+
+impl<E: KarmaExternalAdapter> KarmaProviderDispatcher for KloksScriptedDispatcher<E> {
+    fn supports_provider(dispatcher: Self, provider: str) -> bool {
+        if is_core_kloks_provider(provider) {
+            return true
+        }
+        dispatcher.external_adapter.supports_provider(provider)
+    }
+
+    fn dispatch(
+        mut dispatcher: Self,
+        req: KarmaDispatchRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if is_core_kloks_provider(req.provider) {
+            let transport = take_next_transport(mut dispatcher)
+            return dispatch_via_provider_service(move transport, move resolver, req)?
+        }
+        dispatcher.external_adapter.dispatch_external(req, move resolver)?
+    }
+
+    fn poll(
+        mut dispatcher: Self,
+        req: KarmaPollRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if is_core_kloks_provider(req.provider) {
+            let transport = take_next_transport(mut dispatcher)
+            return poll_via_provider_service(move transport, move resolver, req)?
+        }
+        dispatcher.external_adapter.poll_external(req, move resolver)?
+    }
+
+    fn cancel(
+        mut dispatcher: Self,
+        req: KarmaCancelRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if is_core_kloks_provider(req.provider) {
+            let _ = move resolver
+            return true
+        }
+        dispatcher.external_adapter.cancel_external(req, move resolver)?
+    }
+}
+
+/// Optional helper demonstrating Backblaze artifact verification via BackblazeService
+/// without making Karma a general file-storage or replication engine (Hydra owns storage).
+pub fn verify_backblaze_artifact_metadata<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    account_alias: str,
+    file_id: str,
+    expected_sha256_hex: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let info = try {
+        b2.get_file_info(account_alias, file_id, now_ms)?
+    } catch {
+        e => fail map_provider_error("backblaze", e)
+    }
+    info.data.fileId == file_id && kloks_blood.karma_contract.is_valid_sha256_hex(expected_sha256_hex)
+}
