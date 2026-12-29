@@ -596,4 +596,438 @@ test "pandora verifies accounts through all six KloksBLOOD provider services" {
 
     let gh = register_basic_account(mut pandora, "owner-1", "github", "gh-main", .SourceControl, .BearerToken, "Authorization", 4000u64)?
     let gl = register_basic_account(mut pandora, "owner-1", "gitlab", "gl-main", .SourceControl, .PrivateTokenHeader, "PRIVATE-TOKEN", 4001u64)?
-// __PANDORA_TESTS_PART_2__
+    let b2 = register_basic_account(mut pandora, "owner-1", "backblaze", "b2-main", .ObjectStorage, .BasicKeyPair, "Authorization", 4002u64)?
+    let cf = register_basic_account(mut pandora, "owner-1", "cloudflare", "cf-main", .EdgePlatform, .BearerToken, "Authorization", 4003u64)?
+    let ne = register_basic_account(mut pandora, "owner-1", "neon", "neon-main", .ServerlessDatabase, .BearerToken, "Authorization", 4004u64)?
+    let sb = register_basic_account(mut pandora, "owner-1", "supabase", "supa-main", .BackendPlatform, .BearerToken, "Authorization", 4005u64)?
+    let custom = register_basic_account(mut pandora, "owner-1", "custom-erp", "erp-1", .General, .BearerToken, "Authorization", 4006u64)?
+
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: gh.account_id.clone(), secret_value: "ghp_verify_1", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4010u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: gl.account_id.clone(), secret_value: "glpat-verify-2", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4011u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: b2.account_id.clone(), secret_value: "b2_key_id_3", secondary_secret: .Some("b2_app_key_3"), scopes: ["*"], expires_at_ms: .None
+    }, 4012u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: cf.account_id.clone(), secret_value: "cf_tok_verify_4", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4013u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: ne.account_id.clone(), secret_value: "neon_tok_verify_5", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4014u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: sb.account_id.clone(), secret_value: "sbp_verify_6", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4015u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: custom.account_id.clone(), secret_value: "erp_tok_7", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4016u64)?
+
+    let r_gh = pandora.verify_account("owner-1", gh.account_id, mut verifier, 4100u64)?
+    assert r_gh.verified && r_gh.connection_status == .Connected
+
+    let r_gl = pandora.verify_account("owner-1", gl.account_id, mut verifier, 4101u64)?
+    assert r_gl.verified && r_gl.connection_status == .Connected
+
+    let r_b2 = pandora.verify_account("owner-1", b2.account_id, mut verifier, 4102u64)?
+    assert r_b2.verified && r_b2.connection_status == .Connected
+
+    let r_cf = pandora.verify_account("owner-1", cf.account_id, mut verifier, 4103u64)?
+    assert r_cf.verified && r_cf.connection_status == .Connected
+
+    let r_ne = pandora.verify_account("owner-1", ne.account_id, mut verifier, 4104u64)?
+    assert r_ne.verified && r_ne.connection_status == .Connected
+
+    let r_sb = pandora.verify_account("owner-1", sb.account_id, mut verifier, 4105u64)?
+    assert r_sb.verified && r_sb.connection_status == .Connected
+
+    // Unsupported provider reports UnsupportedProvider cleanly without failing Pandora
+    let r_custom = try pandora.verify_account("owner-1", custom.account_id, mut verifier, 4106u64)
+    match r_custom {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .UnsupportedProvider
+    }
+}
+
+test "pandora handles provider verification auth failure and redacts secret from diagnostics" {
+    let pandora = make_test_pandora()
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let leaked_secret = "ghp_do_not_leak_this_token_777"
+    transport.enqueue_json(401u64, r#"{"message":"Bad credentials for ghp_do_not_leak_this_token_777"}"#)
+
+    let verifier = kloks_blood.pandora_service.KloksProviderVerifier.new(move transport)
+    let gh = register_basic_account(mut pandora, "owner-1", "github", "bad-cred", .SourceControl, .BearerToken, "Authorization", 4500u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1"
+        account_id: gh.account_id.clone()
+        secret_value: leaked_secret.clone()
+        secondary_secret: .None
+        scopes: ["read:user"]
+        expires_at_ms: .None
+    }, 4510u64)?
+
+    let res = try pandora.verify_account("owner-1", gh.account_id.clone(), mut verifier, 4520u64)
+    match res {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .ProviderVerificationFailed
+            assert !err.message.contains(leaked_secret)
+        }
+    }
+
+    // Account connection status updated to AuthFailed and audits contain no raw secret
+    let acc_after = pandora.get_account("owner-1", gh.account_id)?
+    assert acc_after.connection_status == .AuthFailed
+    let audits = pandora.list_audit_records("owner-1")?
+    for a in audits {
+        assert !a.detail.contains(leaked_secret)
+    }
+}
+
+// ============================================================================
+// 5. CONSUMER INTEGRATION: FERNA -> PANDORA -> GITHUB SERVICE (LEAST PRIVILEGE)
+// ============================================================================
+
+test "consumer integration: Ferna uses PandoraSingleGrantResolver with GitHubService" {
+    let pandora = make_test_pandora()
+    let gh = register_basic_account(mut pandora, "owner-dev", "github", "work", .SourceControl, .BearerToken, "Authorization", 5000u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-dev"
+        account_id: gh.account_id.clone()
+        secret_value: "ghp_work_token_123456"
+        secondary_secret: .None
+        scopes: ["read:user", "repo:read", "repo:write"]
+        expires_at_ms: .None
+    }, 5010u64)?
+
+    let _ = pandora.register_service(kloks_blood.pandora_contract.RegisterServiceRequest {
+        service_id: "ferna"
+        display_name: "Ferna"
+        owner_id: "owner-dev"
+        auth_token: "ferna-key-abcdef"
+        allowed_providers: ["github"]
+        allowed_categories: [.SourceControl]
+        allowed_scopes: ["read:user", "repo:read"]
+        max_grant_ttl_ms: 60000u64
+    }, 5020u64)?
+
+    // Ferna requests ONLY user:read
+    let access = pandora.request_account_access(kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-dev"
+            auth_token: "ferna-key-abcdef"
+        }
+        provider_id: "github"
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("work")
+        purpose: "verify repo identity"
+        required_scopes: ["read:user"]
+        requested_ttl_ms: 30000u64
+        idempotency_key: .None
+    }, 5030u64)?
+    let gid = match access.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+
+    let resolver = pandora.resolver_for_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-dev"
+            auth_token: "ferna-key-abcdef"
+        },
+        gid,
+        5040u64,
+    )?
+
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    transport.enqueue_json(200u64, r#"{"id":77,"login":"ferna-bot","name":"Ferna Bot"}"#)
+    let gh_svc = kloks_blood.github.GitHubService.new(move transport, move resolver)
+
+    // Allowed operation (user:read) succeeds
+    let identity = gh_svc.verify_account("work", 5050u64)?
+    assert identity.external_id == "77"
+
+    // Out-of-scope operation (create_repository requires repo:write) is blocked by PandoraSingleGrantResolver!
+    let blocked = try gh_svc.create_repository(
+        "work",
+        kloks_blood.github.CreateRepositoryInput {
+            name: "unauthorized-repo"
+            description: .None
+            private: true
+            auto_init: true
+        },
+        5060u64,
+    )
+    match blocked {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .PermissionDenied
+    }
+}
+
+// ============================================================================
+// 6. FAILURE HANDLING (ENCRYPTION, KMS, STORAGE) & PERSISTENCE RECOVERY
+// ============================================================================
+
+test "pandora handles encryption failures, KMS revocation, storage faults, and snapshot recovery" {
+    let pandora = make_test_pandora()
+    let acc = register_basic_account(mut pandora, "owner-ops", "neon", "db-main", .ServerlessDatabase, .BearerToken, "Authorization", 6000u64)?
+
+    // 1. Encryption failure fault injection
+    pandora.cipher.fail_encrypt = true
+    let enc_fail = try pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-ops"
+        account_id: acc.account_id.clone()
+        secret_value: "neon_secret_fail_1"
+        secondary_secret: .None
+        scopes: ["projects:read"]
+        expires_at_ms: .None
+    }, 6010u64)
+    match enc_fail {
+        .Ok(_) => assert false
+        .Err(e) => {
+            assert e.kind == .EncryptionFailed
+            assert !e.message.contains("neon_secret_fail_1")
+        }
+    }
+    pandora.cipher.fail_encrypt = false
+
+    // 2. Register credential successfully, then test storage write failure
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-ops"
+        account_id: acc.account_id.clone()
+        secret_value: "neon_secret_live_2"
+        secondary_secret: .None
+        scopes: ["projects:read"]
+        expires_at_ms: .None
+    }, 6020u64)?
+
+    pandora.store.set_fail_writes(true)
+    let st_fail = try register_basic_account(mut pandora, "owner-ops", "neon", "db-fail", .ServerlessDatabase, .BearerToken, "Authorization", 6030u64)
+    match st_fail {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .StorageFailure
+    }
+    let bad_health = pandora.health(6035u64, ["github", "neon"])
+    assert !bad_health.healthy
+    assert !bad_health.storage_ok
+    pandora.store.set_fail_writes(false)
+
+    // 3. Register Karma service and issue grant before snapshot export
+    let _ = pandora.register_service(kloks_blood.pandora_contract.RegisterServiceRequest {
+        service_id: "karma"
+        display_name: "Karma Compute"
+        owner_id: "owner-ops"
+        auth_token: "karma-token-xyz987"
+        allowed_providers: ["neon"]
+        allowed_categories: [.ServerlessDatabase]
+        allowed_scopes: ["projects:read"]
+        max_grant_ttl_ms: 60000u64
+    }, 6040u64)?
+    let acc_res = pandora.request_account_access(kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "karma"
+            owner_id: "owner-ops"
+            auth_token: "karma-token-xyz987"
+        }
+        provider_id: "neon"
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("db-main")
+        purpose: "inspect neon project"
+        required_scopes: ["projects:read"]
+        requested_ttl_ms: 30000u64
+        idempotency_key: .None
+    }, 6050u64)?
+    let gid = match acc_res.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+
+    // 4. Export durable snapshot JSON: must NOT contain raw secret OR KMS master key!
+    let snapshot_json = pandora.store.export_snapshot_json()?
+    assert !snapshot_json.contains("neon_secret_live_2")
+    assert !snapshot_json.contains("pandora-test-master-key")
+    assert !snapshot_json.contains("karma-token-xyz987")
+
+    // 5. Recover into a brand-new PandoraService instance sharing the external KMS
+    let recovered_store = kloks_blood.pandora_storage.MemoryPandoraStore.new()
+    recovered_store.import_snapshot_json(snapshot_json)?
+    let recovered_kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+        "kms-master-v1",
+        "pandora-test-master-key-material-32bytes!",
+        100u64,
+    )
+    let recovered = kloks_blood.pandora_service.PandoraService.new(
+        move recovered_store,
+        move recovered_kms,
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher.new(),
+    )
+
+    let recovered_grant = recovered.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "karma"
+            owner_id: "owner-ops"
+            auth_token: "karma-token-xyz987"
+        },
+        gid,
+        6100u64,
+    )?
+    assert recovered_grant.secret_value == "neon_secret_live_2"
+
+    // 6. Verify canonical Supabase DDL includes all 5 tables + RLS and zero key columns
+    let ddl = kloks_blood.pandora_storage.supabase_canonical_schema_ddl()
+    assert ddl.contains("public.pandora_accounts")
+    assert ddl.contains("public.pandora_credentials")
+    assert ddl.contains("public.pandora_grants")
+    assert ddl.contains("public.pandora_service_principals")
+    assert ddl.contains("public.pandora_audit_log")
+    assert ddl.contains("ENABLE ROW LEVEL SECURITY")
+    assert !ddl.contains("key_material")
+}
+
+// ============================================================================
+// 7. LAYER B: PROPERTY-BASED TESTS (std.Tape)
+// ============================================================================
+
+test "property: pandora vault encrypt-decrypt roundtrip never leaks plaintext in ciphertext" (seed: u64, mut random: std.Tape) {
+    let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
+    let part_a = random.pick(100000u64) + 1000u64
+    let part_b = random.pick(100000u64) + 1000u64
+    let plaintext = "secret_payload_${seed}_${part_a}_${part_b}"
+    let key_mat = "kms_material_key_${part_a}_0123456789abcdef"
+    let aad = "pandora:v1|owner-${seed}|acc-${part_a}|github|cred-1|1"
+    let nonce = kloks_blood.pandora_contract.fnv1a64_hex("nonce-${seed}-${part_b}")
+
+    let env = cipher.encrypt(kloks_blood.pandora_storage.CipherEncryptInput {
+        key_id: "kms-prop"
+        key_material: key_mat.clone()
+        aad: aad.clone()
+        nonce_hex: nonce
+        plaintext: plaintext.clone()
+    })?
+
+    assert !env.ciphertext_hex.contains(plaintext)
+    assert !env.tag_hex.contains(plaintext)
+
+    let decrypted = cipher.decrypt(kloks_blood.pandora_storage.CipherDecryptInput {
+        key_material: key_mat
+        aad: aad
+        envelope: env
+    })?
+    assert decrypted == plaintext
+}
+
+test "property: pandora redaction removes arbitrary secrets from errors and audit logs" (seed: u64, mut random: std.Tape) {
+    let n1 = random.pick(99999u64) + 100u64
+    let n2 = random.pick(99999u64) + 100u64
+    let secret = "tok_${seed}_${n1}_${n2}"
+    let raw = "Failure authenticating with ${secret} on account prod"
+    let err = kloks_blood.pandora_contract.PandoraError.sanitized(
+        .ProviderVerificationFailed,
+        raw,
+        [secret.clone()],
+    )
+    assert !err.message.contains(secret)
+    assert err.message.contains("[REDACTED]")
+}
+
+// ============================================================================
+// 8. LAYER C: EXHAUSTIVE FINITE-STATE VERIFICATION OF ACCESS BROKER
+// ============================================================================
+
+test "state machine: exhaustive verification of pandora broker authorization matrix" {
+    // Exhaustively test all 2^4 = 16 combinations of:
+    //   (auth_ok, provider_allowed, scope_allowed, cred_not_expired)
+    // Invariant: request_account_access succeeds IFF all 4 predicates hold.
+    let checked = 0u64
+    let a_i = 0u64
+    while a_i < 2u64 {
+        let auth_ok = a_i == 1u64
+        let p_i = 0u64
+        while p_i < 2u64 {
+            let prov_ok = p_i == 1u64
+            let s_i = 0u64
+            while s_i < 2u64 {
+                let scope_ok = s_i == 1u64
+                let e_i = 0u64
+                while e_i < 2u64 {
+                    let cred_valid = e_i == 1u64
+
+                    let pandora = make_test_pandora()
+                    let acc = register_basic_account(
+                        mut pandora,
+                        "owner-fsm",
+                        "github",
+                        "fsm-acc",
+                        .SourceControl,
+                        .BearerToken,
+                        "Authorization",
+                        100u64,
+                    )?
+                    let exp_ms: u64 = if cred_valid { 10000u64 } else { 500u64 }
+                    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+                        owner_id: "owner-fsm"
+                        account_id: acc.account_id.clone()
+                        secret_value: "ghp_fsm_${checked}"
+                        secondary_secret: .None
+                        scopes: ["repo:read"]
+                        expires_at_ms: .Some(exp_ms)
+                    }, 200u64)?
+
+                    let allowed_provs: Vec<str> = if prov_ok { ["github"] } else { ["gitlab"] }
+                    let allowed_sc: Vec<str> = if scope_ok { ["repo:read"] } else { ["read:user"] }
+                    let _ = pandora.register_service(kloks_blood.pandora_contract.RegisterServiceRequest {
+                        service_id: "svc-fsm"
+                        display_name: "FSM Consumer"
+                        owner_id: "owner-fsm"
+                        auth_token: "valid-fsm-token"
+                        allowed_providers: move allowed_provs
+                        allowed_categories: [.SourceControl]
+                        allowed_scopes: move allowed_sc
+                        max_grant_ttl_ms: 5000u64
+                    }, 300u64)?
+
+                    let tok = if auth_ok { "valid-fsm-token" } else { "invalid-fsm-token" }
+                    let res = try pandora.request_account_access(kloks_blood.pandora_contract.AccountAccessRequest {
+                        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                            service_id: "svc-fsm"
+                            owner_id: "owner-fsm"
+                            auth_token: tok
+                        }
+                        provider_id: "github"
+                        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("fsm-acc")
+                        purpose: "fsm verification"
+                        required_scopes: ["repo:read"]
+                        requested_ttl_ms: 1000u64
+                        idempotency_key: .None
+                    }, 1000u64)
+
+                    let should_succeed = auth_ok && prov_ok && scope_ok && cred_valid
+                    match res {
+                        .Ok(r) => {
+                            assert should_succeed
+                            assert r.authorized
+                            assert r.grant is .Some(_)
+                        }
+                        .Err(err) => {
+                            assert !should_succeed
+                            if !auth_ok || !prov_ok {
+                                assert err.kind == .ServiceUnauthorized
+                            } else if !scope_ok {
+                                assert err.kind == .InsufficientScope
+                            } else {
+                                assert err.kind == .CredentialExpired
+                            }
+                        }
+                    }
+                    checked = checked + 1u64
+                    e_i = e_i + 1u64
+                }
+                s_i = s_i + 1u64
+            }
+            p_i = p_i + 1u64
+        }
+        a_i = a_i + 1u64
+    }
+    assert checked == 16u64
+}
