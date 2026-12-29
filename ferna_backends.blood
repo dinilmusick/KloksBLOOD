@@ -486,7 +486,7 @@ impl<
 
         gw.execution_count = gw.execution_count + 1u64
         let submitted = try {
-            gw.engine.submit_workload(move ksub, sub.now_ms)?
+            gw.engine.submit_workload(ksub, sub.now_ms)?
         } catch {
             ke => fail kloks_blood.ferna_contract.FernaError.from_service(
                 .KarmaExecutionFailed,
@@ -849,7 +849,7 @@ fn acquire_repo_grant<
         idempotency_key: .Some("ferna-grant-${seq}")
     }
     let access = try {
-        gw.pandora.request_account_access(move req, now_ms)?
+        gw.pandora.request_account_access(req, now_ms)?
     } catch {
         pe => fail map_pandora_err(pe)
     }
