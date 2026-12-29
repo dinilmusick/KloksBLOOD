@@ -1,0 +1,58 @@
+namespace kloks_blood.parity_tests
+
+test "contracts surface and service ui schema" {
+    let fields: Vec<kloks_blood.contracts.ServiceUiField> = Vec.new()
+    fields.push(kloks_blood.contracts.ServiceUiField { key: "endpoint", field_type: "string", required: true })
+    let schema = kloks_blood.contracts.ServiceUiSchema {
+        schema_id: "ui-1", service_id: "hydrive", version: 1u64, fields: move fields
+    }
+    kloks_blood.contracts.validate_service_ui_schema(schema)?
+    let surf = kloks_blood.contracts.SurfaceDescriptor {
+        surface_id: "surf-1", title: "Hydrive Inspector", kind: .Inspector, readonly: false
+    }
+    kloks_blood.contracts.validate_surface(surf)?
+}
+
+test "functions ttl cache retry backoff and locks" {
+    let cache = kloks_blood.functions.TtlCache.new()
+    cache.put("k1", "v1", 1000u64, 500u64)?
+    assert cache.get("k1", 1200u64)? == "v1"
+    let policy = kloks_blood.functions.RetryPolicy { max_attempts: 4u64, base_delay_ms: 100u64, max_delay_ms: 500u64 }
+    assert kloks_blood.functions.compute_backoff_ms(policy, 1u64) == 100u64
+    assert kloks_blood.functions.compute_backoff_ms(policy, 3u64) == 400u64
+    assert kloks_blood.functions.compute_backoff_ms(policy, 4u64) == 500u64
+    let locks = kloks_blood.functions.LockTable.new()
+    locks.acquire("workspace-1")?
+    assert locks.held_keys.len() == 1u64
+}
+
+test "reactive state graph dirty propagation" {
+    let g = kloks_blood.state_graph.ReactiveStateGraph.new()
+    g.add_node("source", "10")?
+    g.add_node("derived", "20")?
+    g.connect("source", "derived")?
+    let ver = g.update("source", "15")?
+    assert ver == 2u64
+    assert g.dirty_count() == 1u64
+}
+
+test "aiko directory and wasm backend guard" {
+    let dir = kloks_blood.aiko.AikoDirectory.new()
+    dir.register_agent(kloks_blood.aiko.AgentProfile {
+        agent_id: "aiko-1", role: "planner", model: "gemini", max_steps: 10u64, active: true
+    })?
+    dir.register_flow(kloks_blood.aiko.FlowDefinition {
+        flow_id: "flow-1", agent_id: "aiko-1", step_count: 4u64, semantic_tag: "hydrive"
+    })?
+    assert dir.count_by_tag("hydrive") == 1u64
+
+    let m = kloks_blood.wasm_backend.WasmModuleManifest {
+        module_id: "wasm-dsp", max_memory_pages: 64u64, allow_network: false, allow_fs: false
+    }
+    kloks_blood.wasm_backend.validate_wasm_manifest(m, 128u64)?
+    let guard = kloks_blood.wasm_backend.LuthGuardPolicy { require_verified_token: true, allowed_tenant: "dinil" }
+    kloks_blood.wasm_backend.check_luth_guard(guard, true, "dinil")?
+    let q = kloks_blood.wasm_backend.ExecutionQueue.new(2u64)
+    q.enqueue(kloks_blood.wasm_backend.ExecutionJob { job_id: "j1", kind: "karma", priority: 1u64 })?
+    assert q.jobs.len() == 1u64
+}
