@@ -1,0 +1,660 @@
+namespace kloks_blood.ferna_tests
+
+// Deterministic test suite for Kloks Ferna Independent Coding & Development Service.
+// Covers:
+//   - Project creation, discovery, config, stack detection, structure, dependencies
+//   - Repository attachment, GitHub & GitLab integration via Pandora + provider services
+//   - Branch, commit, file read/write, PR/MR, and sync operations
+//   - Development environment (Furnace) lifecycle & Terra persistent boundary handoff
+//   - Code modification, conflict-safe changesets, static code analysis
+//   - Build, test, lint & composed pipeline execution delegated through KarmaEngine
+//   - Build/test failures, structured debugging, error classification & re-execution
+//   - Packaging, Hydra storage refs & SHA-256 artifact verification
+//   - Cancellation, safe retry limits, authorization failures & cross-owner isolation
+//   - Secret redaction, durable snapshot persistence & recovery, Supabase REST client
+//   - Techne workflow node validation & execution boundary
+//   - std.Tape property tests for state-machine and secret-redaction invariants
+
+fn make_test_ferna() -> kloks_blood.ferna_service.FernaService<
+    kloks_blood.ferna_storage.InMemoryFernaStore,
+    kloks_blood.ferna_backends.MockKarmaGateway,
+    kloks_blood.ferna_backends.MockRepoGateway,
+    kloks_blood.ferna_backends.MockEnvironmentBackend,
+> {
+    let mut svc = kloks_blood.ferna_service.FernaService.new(
+        kloks_blood.ferna_storage.InMemoryFernaStore.new(),
+        kloks_blood.ferna_backends.MockKarmaGateway.new(),
+        kloks_blood.ferna_backends.MockRepoGateway.new(),
+        kloks_blood.ferna_backends.MockEnvironmentBackend.new(),
+    )
+    let owners_a: Vec<str> = Vec.new()
+    owners_a.push("owner-alice")
+    let _ = try {
+        svc.register_caller("ext-cli", "tok-alice-123", move owners_a, true, true)?
+    } catch { _ => {} }
+
+    let owners_b: Vec<str> = Vec.new()
+    owners_b.push("owner-bob")
+    let _ = try {
+        svc.register_caller("ext-bob", "tok-bob-456", move owners_b, false, false)?
+    } catch { _ => {} }
+    svc
+}
+
+fn alice_auth() -> kloks_blood.ferna_contract.FernaCallerAuth {
+    kloks_blood.ferna_contract.FernaCallerAuth {
+        service_id: "ext-cli"
+        owner_id: "owner-alice"
+        auth_token: "tok-alice-123"
+    }
+}
+
+fn bob_auth() -> kloks_blood.ferna_contract.FernaCallerAuth {
+    kloks_blood.ferna_contract.FernaCallerAuth {
+        service_id: "ext-bob"
+        owner_id: "owner-bob"
+        auth_token: "tok-bob-456"
+    }
+}
+
+fn sample_blood_project_req(name: str) -> kloks_blood.ferna_contract.CreateProjectRequest {
+    let files: Vec<kloks_blood.ferna_contract.ProjectFileEntry> = Vec.new()
+    files.push(kloks_blood.ferna_contract.ProjectFileEntry {
+        path: "package.blood"
+        sha256_hex: ""
+        size_bytes: 0u64
+        content: "Package { name: \"sample\" version: \"0.1.0\" }"
+    })
+    files.push(kloks_blood.ferna_contract.ProjectFileEntry {
+        path: "src/main.blood"
+        sha256_hex: ""
+        size_bytes: 0u64
+        content: "namespace sample.main\n// TODO: add greeting\npub fn hello() -> str { \"hi\" }\n"
+    })
+    let cfg: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    cfg.push(kloks_blood.ferna_contract.ProjectConfigEntry { key: "target", value: "vm" })
+    kloks_blood.ferna_contract.CreateProjectRequest {
+        auth: alice_auth()
+        name: name.clone()
+        description: "Independent Blood service project"
+        root_path: "/workspace/sample"
+        stack_profile: .None
+        language: .None
+        framework: .None
+        initial_config: move cfg
+        initial_metadata: Vec.new()
+        initial_dependencies: Vec.new()
+        initial_files: move files
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Project Management Tests
+// ---------------------------------------------------------------------------
+
+test "ferna project creation discovery config stack and dependencies" {
+    let mut svc = make_test_ferna()
+    let proj = try {
+        svc.create_project(sample_blood_project_req("kloks-demo"), 1000u64)?
+    } catch { _ => panic("create_project failed") }
+
+    assert proj.language == .Blood
+    assert proj.framework == .KloksBlood
+    assert proj.stack_profile == "blood"
+    assert proj.files.len() == 2u64
+
+    // Discovery
+    let found = try {
+        svc.discover_projects(kloks_blood.ferna_contract.ProjectDiscoveryQuery {
+            auth: alice_auth()
+            name_contains: .Some("kloks")
+            language: .Some(.Blood)
+            stack_profile: .None
+        })?
+    } catch { _ => panic("discover_projects failed") }
+    assert found.len() == 1u64
+    assert found[0u64].project_id == proj.project_id
+
+    // Config update & read
+    let updates: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    updates.push(kloks_blood.ferna_contract.ProjectConfigEntry { key: "opt_level", value: "2" })
+    let _updated = try {
+        svc.update_project_config(
+            kloks_blood.ferna_contract.UpdateProjectConfigRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                description: .Some("Updated description")
+                stack_profile: .None
+                config_updates: move updates
+                metadata_updates: Vec.new()
+            },
+            1100u64,
+        )?
+    } catch { _ => panic("update_project_config failed") }
+
+    let cfg = try {
+        svc.read_project_config(alice_auth(), proj.project_id.clone())?
+    } catch { _ => panic("read_project_config failed") }
+    assert cfg.len() == 2u64
+
+    // Stack identification & structure inspection
+    let stack = try {
+        svc.identify_project_stack(alice_auth(), proj.project_id.clone())?
+    } catch { _ => panic("identify_project_stack failed") }
+    assert stack.language == .Blood
+    assert stack.detected_signals.len() == 2u64
+
+    let structure = try {
+        svc.inspect_project_structure(alice_auth(), proj.project_id.clone())?
+    } catch { _ => panic("inspect_project_structure failed") }
+    assert structure.file_count == 2u64
+
+    // Dependencies add & remove
+    let with_dep = try {
+        svc.manage_dependency(
+            kloks_blood.ferna_contract.ManageDependencyRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                action: .AddOrUpdate
+                dependency: kloks_blood.ferna_contract.ProjectDependency {
+                    name: "kloks_blood"
+                    version_spec: "^0.3.0"
+                    dev_only: false
+                    source: "registry"
+                }
+            },
+            1200u64,
+        )?
+    } catch { _ => panic("add dependency failed") }
+    assert with_dep.dependencies.len() == 1u64
+
+    let without_dep = try {
+        svc.manage_dependency(
+            kloks_blood.ferna_contract.ManageDependencyRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                action: .Remove
+                dependency: kloks_blood.ferna_contract.ProjectDependency {
+                    name: "kloks_blood"
+                    version_spec: "^0.3.0"
+                    dev_only: false
+                    source: "registry"
+                }
+            },
+            1300u64,
+        )?
+    } catch { _ => panic("remove dependency failed") }
+    assert without_dep.dependencies.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. Repository Management (GitHub & GitLab) + Real Pandora/Provider Tests
+// ---------------------------------------------------------------------------
+
+test "ferna repository attach branch commit file pr and sync across github and gitlab" {
+    let mut svc = make_test_ferna()
+    let proj = try {
+        svc.create_project(sample_blood_project_req("repo-proj"), 2000u64)?
+    } catch { _ => panic("create_project failed") }
+
+    let discovered_gh = try {
+        svc.discover_repositories(
+            kloks_blood.ferna_contract.DiscoverRepositoriesRequest {
+                auth: alice_auth()
+                provider: .GitHub
+                account_alias: "DINILMUSICK"
+                page: 1u64
+                per_page: 20u64
+            },
+            2010u64,
+        )?
+    } catch { _ => panic("discover gh failed") }
+    assert discovered_gh.len() == 1u64
+
+    let discovered_gl = try {
+        svc.discover_repositories(
+            kloks_blood.ferna_contract.DiscoverRepositoriesRequest {
+                auth: alice_auth()
+                provider: .GitLab
+                account_alias: "TODADJP"
+                page: 1u64
+                per_page: 20u64
+            },
+            2020u64,
+        )?
+    } catch { _ => panic("discover gl failed") }
+    assert discovered_gl.len() == 1u64
+
+    let repo = try {
+        svc.attach_repository(
+            kloks_blood.ferna_contract.AttachRepositoryRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                provider: .GitHub
+                account_alias: "DINILMUSICK"
+                repo_owner: "DINILMUSICK"
+                repo_name: "KloksBLOOD"
+                project_path_or_id: "DINILMUSICK/KloksBLOOD"
+                branch: .Some("main")
+            },
+            2030u64,
+        )?
+    } catch { _ => panic("attach_repository failed") }
+    assert repo.checked_out_branch == "main"
+
+    let br = try {
+        svc.create_branch(alice_auth(), proj.project_id.clone(), "feat/ferna", "main", 2040u64)?
+    } catch { _ => panic("create_branch failed") }
+    assert br.name == "feat/ferna"
+
+    let checked = try {
+        svc.checkout_branch(alice_auth(), proj.project_id.clone(), "feat/ferna", 2050u64)?
+    } catch { _ => panic("checkout_branch failed") }
+    assert checked.checked_out_branch == "feat/ferna"
+
+    let commit = try {
+        svc.write_repo_file(
+            kloks_blood.ferna_contract.RepoFileWriteRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                file_path: "src/ferna.blood"
+                content: "namespace ferna\npub fn ok() -> bool { true }\n"
+                commit_message: "feat: add ferna module"
+                branch: .Some("feat/ferna")
+                expected_sha: .None
+            },
+            2060u64,
+        )?
+    } catch { _ => panic("write_repo_file failed") }
+    assert commit.sha.len() > 0u64
+
+    let snap = try {
+        svc.read_repo_file(
+            kloks_blood.ferna_contract.RepoFileReadRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                file_path: "src/ferna.blood"
+                git_ref: .Some("feat/ferna")
+            },
+            2070u64,
+        )?
+    } catch { _ => panic("read_repo_file failed") }
+    assert snap.content.contains("namespace ferna")
+
+    let pr = try {
+        svc.create_pull_request(
+            kloks_blood.ferna_contract.CreatePullRequestRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                title: "feat(ferna): implement coding service"
+                body: "Adds independent Ferna service"
+                head_branch: "feat/ferna"
+                base_branch: "main"
+            },
+            2080u64,
+        )?
+    } catch { _ => panic("create_pull_request failed") }
+    assert pr.number == 1u64
+
+    let sync = try {
+        svc.sync_repository(alice_auth(), proj.project_id.clone(), 2090u64)?
+    } catch { _ => panic("sync_repository failed") }
+    assert sync.branch_count >= 2u64
+    assert svc.repo_gateway.github_calls > 0u64
+    assert svc.repo_gateway.gitlab_calls > 0u64
+}
+
+test "ferna uses real PandoraService and GitHubService plus GitLabService provider services" {
+    let mut pandora = kloks_blood.pandora_service.PandoraService.new(
+        kloks_blood.pandora_storage.InMemoryPandoraStore.new(),
+        kloks_blood.pandora_service.NoopProviderVerifier {},
+        kloks_blood.pandora_storage.DeterministicKms.new("ferna-kms-key"),
+        kloks_blood.pandora_storage.DeterministicRandom.new(77u64),
+    )
+
+    let ferna_scopes: Vec<str> = Vec.new()
+    ferna_scopes.push("repo")
+    ferna_scopes.push("read_repository")
+    let ferna_provs: Vec<str> = Vec.new()
+    ferna_provs.push("github")
+    ferna_provs.push("gitlab")
+    let ferna_owners: Vec<str> = Vec.new()
+    ferna_owners.push("owner-alice")
+    let _ = try {
+        pandora.register_service(
+            kloks_blood.pandora_contract.RegisterServiceRequest {
+                service_id: "ferna-svc"
+                display_name: "Ferna Service"
+                raw_auth_token: "ferna-pandora-secret"
+                allowed_providers: move ferna_provs
+                allowed_scopes: move ferna_scopes
+                allowed_owners: move ferna_owners
+                max_grant_ttl_ms: 300000u64
+            },
+            100u64,
+        )?
+    } catch { _ => panic("register_service failed") }
+
+    // Register GitHub account & credential
+    let gh_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    gh_cats.push(.SourceControl)
+    let gh_acc = try {
+        pandora.register_account(
+            kloks_blood.pandora_contract.RegisterAccountRequest {
+                owner_id: "owner-alice"
+                provider_id: "github"
+                account_alias: "DINILMUSICK"
+                display_name: "DINILMUSICK GitHub"
+                external_account_id: .Some("gh-1")
+                categories: move gh_cats
+                metadata: Vec.new()
+                is_default: true
+            },
+            110u64,
+        )?
+    } catch { _ => panic("register gh account failed") }
+    let gh_scopes: Vec<str> = Vec.new()
+    gh_scopes.push("repo")
+    let _ = try {
+        pandora.register_credential(
+            kloks_blood.pandora_contract.RegisterCredentialRequest {
+                owner_id: "owner-alice"
+                account_id: gh_acc.account_id.clone()
+                auth_scheme: .Bearer
+                raw_secret: "ghp_mockValidToken0000000000000000"
+                scopes: move gh_scopes
+                expires_at_ms: .Some(9999999u64)
+            },
+            120u64,
+        )?
+    } catch { _ => panic("register gh cred failed") }
+
+    // Register GitLab account & credential
+    let gl_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    gl_cats.push(.SourceControl)
+    let gl_acc = try {
+        pandora.register_account(
+            kloks_blood.pandora_contract.RegisterAccountRequest {
+                owner_id: "owner-alice"
+                provider_id: "gitlab"
+                account_alias: "TODADJP"
+                display_name: "TODADJP GitLab"
+                external_account_id: .Some("gl-1")
+                categories: move gl_cats
+                metadata: Vec.new()
+                is_default: true
+            },
+            130u64,
+        )?
+    } catch { _ => panic("register gl account failed") }
+    let gl_scopes: Vec<str> = Vec.new()
+    gl_scopes.push("read_repository")
+    let _ = try {
+        pandora.register_credential(
+            kloks_blood.pandora_contract.RegisterCredentialRequest {
+                owner_id: "owner-alice"
+                account_id: gl_acc.account_id.clone()
+                auth_scheme: .PrivateToken
+                raw_secret: "glpat-mockValidToken00000000000"
+                scopes: move gl_scopes
+                expires_at_ms: .Some(9999999u64)
+            },
+            140u64,
+        )?
+    } catch { _ => panic("register gl cred failed") }
+
+    let p_auth = kloks_blood.pandora_contract.ServiceAuthContext {
+        service_id: "ferna-svc"
+        owner_id: "owner-alice"
+        auth_token: "ferna-pandora-secret"
+    }
+
+    // Call real GitHubService via Pandora grant
+    let mut gh_http = kloks_blood.provider_http.MockHttpTransport.new()
+    gh_http.enqueue_response(kloks_blood.provider_http.HttpResponse {
+        status: 200u64
+        headers: Vec.new()
+        body: "[{\"name\":\"main\",\"commit\":{\"sha\":\"abc123\",\"url\":\"https://api.github.com/c/abc123\"},\"protected\":true}]"
+    })
+    let gh_repo = kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: "repo-gh-1"
+        project_id: "proj-1"
+        owner_id: "owner-alice"
+        provider: .GitHub
+        account_alias: "DINILMUSICK"
+        repo_owner: "DINILMUSICK"
+        repo_name: "KloksBLOOD"
+        project_path_or_id: "DINILMUSICK/KloksBLOOD"
+        clone_url: "https://github.com/DINILMUSICK/KloksBLOOD.git"
+        default_branch: "main"
+        checked_out_branch: "main"
+        last_commit_sha: .None
+        synced_at_ms: 150u64
+    }
+    let gh_branches = try {
+        kloks_blood.ferna_backends.list_github_branches_via_pandora(
+            mut pandora,
+            move gh_http,
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: p_auth.service_id.clone()
+                owner_id: p_auth.owner_id.clone()
+                auth_token: p_auth.auth_token.clone()
+            },
+            move gh_repo,
+            200u64,
+        )?
+    } catch { _ => panic("list_github_branches_via_pandora failed") }
+    assert gh_branches.len() == 1u64
+    assert gh_branches[0u64].name == "main"
+
+    // Call real GitLabService via Pandora grant
+    let mut gl_http = kloks_blood.provider_http.MockHttpTransport.new()
+    gl_http.enqueue_response(kloks_blood.provider_http.HttpResponse {
+        status: 200u64
+        headers: Vec.new()
+        body: "[{\"name\":\"main\",\"protected\":true,\"default\":true,\"commit\":{\"id\":\"def456\",\"title\":\"init\"}}]"
+    })
+    let gl_repo = kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: "repo-gl-1"
+        project_id: "proj-1"
+        owner_id: "owner-alice"
+        provider: .GitLab
+        account_alias: "TODADJP"
+        repo_owner: "TODADJP"
+        repo_name: "KloksBLOOD"
+        project_path_or_id: "TODADJP/KloksBLOOD"
+        clone_url: "https://gitlab.com/TODADJP/KloksBLOOD.git"
+        default_branch: "main"
+        checked_out_branch: "main"
+        last_commit_sha: .None
+        synced_at_ms: 210u64
+    }
+    let gl_branches = try {
+        kloks_blood.ferna_backends.list_gitlab_branches_via_pandora(
+            mut pandora,
+            move gl_http,
+            move p_auth,
+            move gl_repo,
+            220u64,
+        )?
+    } catch { _ => panic("list_gitlab_branches_via_pandora failed") }
+    assert gl_branches.len() == 1u64
+    assert gl_branches[0u64].commit_sha == "def456"
+}
+
+// ---------------------------------------------------------------------------
+// 3. Development Environment (Furnace) Lifecycle & Terra Boundary
+// ---------------------------------------------------------------------------
+
+test "ferna environment lifecycle and persistent terra boundary handoff" {
+    let mut svc = make_test_ferna()
+    let proj = try {
+        svc.create_project(sample_blood_project_req("env-proj"), 3000u64)?
+    } catch { _ => panic("create_project failed") }
+    let _repo = try {
+        svc.attach_repository(
+            kloks_blood.ferna_contract.AttachRepositoryRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                provider: .GitHub
+                account_alias: "DINILMUSICK"
+                repo_owner: "DINILMUSICK"
+                repo_name: "KloksBLOOD"
+                project_path_or_id: "DINILMUSICK/KloksBLOOD"
+                branch: .Some("main")
+            },
+            3010u64,
+        )?
+    } catch { _ => panic("attach_repository failed") }
+
+    // Ephemeral Daytona environment
+    let env = try {
+        svc.create_environment(
+            kloks_blood.ferna_contract.CreateEnvironmentRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                name: "dev-daytona"
+                backend: .Daytona
+                persistence_mode: .Ephemeral
+                stack_profile: .Some("blood")
+                toolchain: kloks_blood.ferna_contract.ToolchainSpec {
+                    runtime: "blood"
+                    version: "0.0.26"
+                    packages: Vec.new()
+                }
+                workspace_path: .None
+            },
+            3020u64,
+        )?
+    } catch { _ => panic("create_environment failed") }
+    assert env.state == .Provisioning
+    assert env.terra_boundary is .None
+
+    let ready = try {
+        svc.initialize_environment(alice_auth(), env.env_id.clone(), 3030u64)?
+    } catch { _ => panic("initialize_environment failed") }
+    assert ready.state == .Ready
+
+    let with_repo = try {
+        svc.attach_repo_to_environment(alice_auth(), env.env_id.clone(), 3040u64)?
+    } catch { _ => panic("attach_repo_to_environment failed") }
+    assert with_repo.attached_repo_id is .Some(_)
+
+    let reset = try {
+        svc.reset_environment(alice_auth(), env.env_id.clone(), 3050u64)?
+    } catch { _ => panic("reset_environment failed") }
+    assert reset.state == .Ready
+
+    let term = try {
+        svc.terminate_environment(alice_auth(), env.env_id.clone(), 3060u64)?
+    } catch { _ => panic("terminate_environment failed") }
+    assert term.state == .Terminated
+
+    // Persistent environment establishes clean Terra boundary handoff
+    let persist_env = try {
+        svc.create_environment(
+            kloks_blood.ferna_contract.CreateEnvironmentRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                name: "persistent-furnace"
+                backend: .PersistentTerra
+                persistence_mode: .Persistent
+                stack_profile: .Some("blood")
+                toolchain: kloks_blood.ferna_contract.ToolchainSpec {
+                    runtime: "blood"
+                    version: "0.0.26"
+                    packages: Vec.new()
+                }
+                workspace_path: .None
+            },
+            3070u64,
+        )?
+    } catch { _ => panic("create persistent env failed") }
+    match persist_env.terra_boundary {
+        .Some(tb) => assert tb.requires_terra_lifecycle
+        .None => panic("expected Terra boundary handoff for persistent environment")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Coding Operations, Changesets & Conflict Protection
+// ---------------------------------------------------------------------------
+
+test "ferna changeset propose apply conflict detection and code analysis" {
+    let mut svc = make_test_ferna()
+    let proj = try {
+        svc.create_project(sample_blood_project_req("code-proj"), 4000u64)?
+    } catch { _ => panic("create_project failed") }
+
+    // Static code analysis detects TODO marker
+    let report = try {
+        svc.analyze_code(alice_auth(), proj.project_id.clone())?
+    } catch { _ => panic("analyze_code failed") }
+    assert report.files_scanned == 2u64
+    assert report.findings.len() == 1u64
+
+    // Propose two changesets against the same base file SHA
+    let ch1: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    ch1.push(kloks_blood.ferna_contract.FileChange {
+        path: "src/main.blood"
+        kind: .Modify
+        base_sha256: .None
+        new_sha256: .None
+        new_content: .Some("namespace sample.main\npub fn hello() -> str { \"hello v2\" }\n")
+        diff_summary: "Update greeting to v2"
+    })
+    let cs1 = try {
+        svc.propose_changeset(
+            kloks_blood.ferna_contract.ProposeChangesetRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                operation_kind: .ModifyCode
+                summary: "Update greeting"
+                changes: move ch1
+            },
+            4010u64,
+        )?
+    } catch { _ => panic("propose cs1 failed") }
+
+    let ch2: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    ch2.push(kloks_blood.ferna_contract.FileChange {
+        path: "src/main.blood"
+        kind: .Modify
+        base_sha256: .None
+        new_sha256: .None
+        new_content: .Some("namespace sample.main\npub fn hello() -> str { \"stale overwrite\" }\n")
+        diff_summary: "Stale edit"
+    })
+    let cs2 = try {
+        svc.propose_changeset(
+            kloks_blood.ferna_contract.ProposeChangesetRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                operation_kind: .ModifyCode
+                summary: "Stale edit"
+                changes: move ch2
+            },
+            4020u64,
+        )?
+    } catch { _ => panic("propose cs2 failed") }
+
+    // Applying cs1 succeeds
+    let applied = try {
+        svc.apply_changeset(alice_auth(), cs1.changeset_id.clone(), 4030u64)?
+    } catch { _ => panic("apply cs1 failed") }
+    assert applied.status == .Applied
+
+    // Applying stale cs2 MUST fail with ChangesetConflict (never silently overwrite!)
+    let conflict_code = try {
+        let _ = svc.apply_changeset(alice_auth(), cs2.changeset_id.clone(), 4040u64)?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert conflict_code == .ChangesetConflict
+}
+
+// ---------------------------------------------------------------------------
+// 5. Real KarmaEngine Delegation Verification
+// ---------------------------------------------------------------------------
+// __FERNA_TESTS_PART2__
