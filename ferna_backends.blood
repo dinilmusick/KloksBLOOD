@@ -892,7 +892,7 @@ fn revoke_repo_grant<
     let _ = try {
         let _ = gw.pandora.revoke_grant(owner_id, grant_id, now_ms)?
     } catch {
-        _ => { let _ = false }
+        kloks_blood.pandora_contract.PandoraError { .. } => { let _ = false }
     }
 }
 
@@ -1325,13 +1325,13 @@ pub fn list_github_branches_via_pandora<
         pe => {
             let _ = try {
                 let _ = pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
-            } catch { _ => { let _ = false } }
+            } catch { kloks_blood.pandora_contract.PandoraError { .. } => { let _ = false } }
             fail map_provider_err("github", pe)
         }
     }
     let _ = try {
         let _ = pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
-    } catch { _ => { let _ = false } }
+    } catch { kloks_blood.pandora_contract.PandoraError { .. } => { let _ = false } }
     let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
     for i in 0u64..resp.data.len() {
         out.push(kloks_blood.ferna_contract.BranchInfo {
@@ -1414,13 +1414,13 @@ pub fn list_gitlab_branches_via_pandora<
         pe => {
             let _ = try {
                 let _ = pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
-            } catch { _ => { let _ = false } }
+            } catch { kloks_blood.pandora_contract.PandoraError { .. } => { let _ = false } }
             fail map_provider_err("gitlab", pe)
         }
     }
     let _ = try {
         let _ = pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
-    } catch { _ => { let _ = false } }
+    } catch { kloks_blood.pandora_contract.PandoraError { .. } => { let _ = false } }
     let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
     for i in 0u64..resp.data.len() {
         out.push(kloks_blood.ferna_contract.BranchInfo {
