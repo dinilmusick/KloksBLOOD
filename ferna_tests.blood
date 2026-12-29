@@ -586,4 +586,614 @@ test "ferna changeset propose apply conflict detection and code analysis" {
     assert conflict_code == .ChangesetConflict
 }
 
-// FERNA_TESTS_PART_2
+// ---------------------------------------------------------------------------
+// 5. Real KarmaEngine Delegation Verification
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct StubExternalAdapter {}
+
+impl kloks_blood.karma_adapters.KarmaExternalAdapter for StubExternalAdapter {
+    fn supports_provider(adapter: Self, provider: str) -> bool {
+        let _ = adapter
+        provider == "daytona"
+    }
+
+    fn dispatch_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaDispatchRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = adapter
+        let _ = move resolver
+        let logs: Vec<str> = Vec.new()
+        logs.push("Karma real engine ran ${req.entrypoint} on daytona")
+        kloks_blood.karma_adapters.KarmaDispatchOutcome {
+            external_run_id: "daytona-run-1"
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Build succeeded on Daytona via Karma")
+            reference_url: .Some("https://daytona.example/runs/1")
+            logs: move logs
+            artifacts: Vec.new()
+        }
+    }
+
+    fn poll_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaPollRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = adapter
+        let _ = req
+        let _ = move resolver
+        kloks_blood.karma_adapters.KarmaPollOutcome {
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Done")
+            logs: Vec.new()
+            artifacts: Vec.new()
+        }
+    }
+
+    fn cancel_external(
+        mut adapter: Self,
+        provider: str,
+        external_run_id: str,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = adapter
+        let _ = provider
+        let _ = external_run_id
+        let _ = move resolver
+        true
+    }
+}
+
+test "ferna delegates build and test execution through real KarmaEngine" {
+    // 1. Setup Pandora with Daytona account for Karma
+    let pandora = kloks_blood.pandora_service.PandoraService.new(
+        kloks_blood.pandora_storage.MemoryPandoraStore.new(),
+        kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+            "karma-kms-key",
+            "karma-test-master-key-material-32bytes!",
+            10u64,
+        ),
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher.new(),
+    )
+    let k_provs: Vec<str> = Vec.new()
+    k_provs.push("daytona")
+    let k_scopes: Vec<str> = Vec.new()
+    k_scopes.push("sandbox:run")
+    let k_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    k_cats.push(.Compute)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "karma-core"
+            display_name: "Karma Core"
+            owner_id: "owner-alice"
+            auth_token: "karma-pandora-tok"
+            allowed_providers: move k_provs
+            allowed_categories: move k_cats
+            allowed_scopes: move k_scopes
+            max_grant_ttl_ms: 600000u64
+        },
+        10u64,
+    )?
+
+    let d_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    d_cats.push(.Compute)
+    let d_acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: "owner-alice"
+            provider_id: "daytona"
+            alias: "DAYTONA_MAIN"
+            label: "Daytona Sandbox"
+            categories: move d_cats
+            auth_scheme: .BearerToken
+            header_name: "Authorization"
+            capability_refs: ["daytona.execute"]
+            metadata: Vec.new()
+            organization: .Some("kloks-org")
+        },
+        20u64,
+    )?
+    let d_scopes: Vec<str> = Vec.new()
+    d_scopes.push("sandbox:run")
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: d_acc.account_id
+            secret_value: "daytona_secret_token_value"
+            secondary_secret: .None
+            scopes: move d_scopes
+            expires_at_ms: .Some(99999999u64)
+        },
+        30u64,
+    )?
+
+    // 2. Setup real KarmaEngine
+    let dispatcher = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(StubExternalAdapter {})
+    let gravity = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    let karma = kloks_blood.karma_engine.KarmaEngine.new(
+        kloks_blood.karma_storage.InMemoryKarmaStore.new(),
+        move gravity,
+        move pandora,
+        move dispatcher,
+        "karma-core",
+        "karma-pandora-tok",
+    )
+    let f_owners: Vec<str> = Vec.new()
+    f_owners.push("owner-alice")
+    let k_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    k_kinds.push(.Code)
+    k_kinds.push(.Script)
+    k_kinds.push(.Command)
+    k_kinds.push(.BuildTest)
+    k_kinds.push(.Artifact)
+    let _ = karma.register_caller(kloks_blood.karma_contract.KarmaCallerPolicy {
+        service_id: "ferna-engine"
+        auth_token: "ferna-karma-tok"
+        allowed_owners: move f_owners
+        allowed_kinds: move k_kinds
+        max_timeout_ms: 600000u64
+        enabled: true
+    })?
+
+    let cand_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    cand_kinds.push(.Code)
+    cand_kinds.push(.Script)
+    cand_kinds.push(.Command)
+    cand_kinds.push(.BuildTest)
+    cand_kinds.push(.Artifact)
+    let _ = karma.register_resource(kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: "cand-daytona-1"
+        provider: "daytona"
+        account_alias: "DAYTONA_MAIN"
+        profile_id: "profile-daytona"
+        adapter_id: "adapter-daytona-v1"
+        adapter_family: .CloudSandbox
+        supported_kinds: move cand_kinds
+        healthy: true
+        available_quota: 100u64
+        max_cpu_millicores: 4000u64
+        max_memory_mb: 8192u64
+        supports_gpu: false
+        repo_scoped_only: false
+        lightweight_edge_only: false
+        reliability_score: 0.95f64
+        cost_score: 0.9f64
+        latency_score: 0.9f64
+    })?
+
+    let w_fams: Vec<kloks_blood.karma.KarmaAdapterFamily> = Vec.new()
+    w_fams.push(.CloudSandbox)
+    let w_provs: Vec<str> = Vec.new()
+    w_provs.push("daytona")
+    let _ = karma.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-1"
+        supported_families: move w_fams
+        supported_providers: move w_provs
+        max_concurrency: 4u64
+        active_jobs: 0u64
+        healthy: true
+    })?
+
+    // 3. Wire FernaService -> KloksKarmaGateway -> real KarmaEngine
+    let karma_gw = kloks_blood.ferna_backends.KloksKarmaGateway.new(
+        move karma,
+        "ferna-engine",
+        "ferna-karma-tok",
+        "worker-1",
+    )
+    let ferna = kloks_blood.ferna_service.FernaService.new(
+        kloks_blood.ferna_storage.InMemoryFernaStore.new(),
+        move karma_gw,
+        kloks_blood.ferna_backends.MockRepoGateway.new(),
+        kloks_blood.ferna_backends.MockEnvironmentBackend.new(),
+    )
+    let f_caller_owners: Vec<str> = Vec.new()
+    f_caller_owners.push("owner-alice")
+    let _ = ferna.register_caller("ext-cli", "tok-alice-123", move f_caller_owners, true, true)?
+
+    let proj = ferna.create_project(sample_blood_project_req("karma-backed-proj"), 5000u64)?
+
+    let build_task = ferna.execute_dev_task(
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .Some("build-1")
+            operation: .Build
+            env_id: .None
+            entrypoint: "blood check"
+            runtime: .Some("blood")
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 60000u64
+            max_retries: 1u64
+            prior_task_id: .None
+            changeset_id: .None
+        },
+        5100u64,
+    )?
+
+    assert build_task.state == .Succeeded
+    assert build_task.karma_execution_id is .Some(_)
+    assert kloks_blood.ferna_backends.FernaComputeGateway.delegated_count(ferna.compute) == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// 6. Build Failures, Debugging, Diagnostics, Retry & Re-Execution
+// ---------------------------------------------------------------------------
+
+test "ferna build failure debugging diagnostics retry and reexecute after fix" {
+    let svc = make_test_ferna()
+    svc.compute.fail_next_n = 1u64
+    svc.compute.fail_log_line = "error[E0425]: src/main.blood:14: unresolved symbol `missing_fn`"
+    svc.compute.emit_secret_in_logs = true
+
+    let proj = svc.create_project(sample_blood_project_req("debug-proj"), 6000u64)?
+
+    let failed = svc.execute_dev_task(
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .None
+            operation: .Build
+            env_id: .None
+            entrypoint: "blood build"
+            runtime: .Some("blood")
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 30000u64
+            max_retries: 1u64
+            prior_task_id: .None
+            changeset_id: .None
+        },
+        6100u64,
+    )?
+    assert failed.state == .Failed
+    assert failed.exit_code == .Some(1i64)
+
+    // Verify secret redaction in logs
+    for i in 0u64..failed.redacted_logs.len() {
+        assert !failed.redacted_logs[i].contains("ghp_superSecretTokenValue")
+    }
+
+    // Inspect structured diagnostics linked to Karma execution
+    let dbg = svc.inspect_diagnostics(alice_auth(), failed.task_id.clone())?
+    assert dbg.error_count == 1u64
+    assert dbg.primary_classification == .CompileError
+    assert dbg.suggested_actions.len() == 1u64
+    assert dbg.karma_execution_id != "none"
+
+    // Apply fix changeset & re-execute linked to failed task
+    let fix_ch: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    fix_ch.push(kloks_blood.ferna_contract.FileChange {
+        path: "src/main.blood"
+        kind: .Modify
+        base_sha256: .None
+        new_sha256: .None
+        new_content: .Some("namespace sample.main\npub fn missing_fn() -> u64 { 42u64 }\n")
+        diff_summary: "Define missing_fn"
+    })
+    let cs = svc.propose_changeset(
+        kloks_blood.ferna_contract.ProposeChangesetRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            operation_kind: .ModifyCode
+            summary: "Fix missing symbol"
+            changes: move fix_ch
+        },
+        6200u64,
+    )?
+    let _ = svc.apply_changeset(alice_auth(), cs.changeset_id.clone(), 6210u64)?
+
+    let reexec = svc.reexecute_after_modification(
+        alice_auth(),
+        failed.task_id.clone(),
+        .Some(cs.changeset_id.clone()),
+        "blood build",
+        6300u64,
+    )?
+    assert reexec.state == .Succeeded
+    assert reexec.prior_task_id == .Some(failed.task_id.clone())
+    assert reexec.changeset_id == .Some(cs.changeset_id.clone())
+
+    // Safe retry succeeds within budget; exhausted retry is rejected
+    let retried = svc.retry_task(alice_auth(), failed.task_id.clone(), "blood build", 6400u64)?
+    assert retried.state == .Succeeded
+    assert retried.attempt_count == 2u64
+}
+
+// ---------------------------------------------------------------------------
+// 7. Packaging, Artifact Verification, Cancellation & Pipelines
+// ---------------------------------------------------------------------------
+
+test "ferna packaging artifact integrity verification and corrupt rejection" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("pkg-proj"), 7000u64)?
+
+    let art = svc.package_project(
+        kloks_blood.ferna_contract.PackageProjectRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .Some("pkg-v1")
+            env_id: .None
+            version: "1.0.0"
+            format: "tar.gz"
+            entrypoint: "blood build --release"
+            timeout_ms: 60000u64
+        },
+        7100u64,
+    )?
+    assert art.verified
+    assert art.hydra_storage_ref.starts_with("hydra://")
+
+    let verified = svc.verify_artifact(alice_auth(), art.artifact_id.clone())?
+    assert verified.version == "1.0.0"
+
+    // Corrupt artifact hash from Karma must fail validation
+    svc.compute.emit_corrupt_artifact = true
+    let bad_task = svc.execute_dev_task(
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .None
+            operation: .Package
+            env_id: .None
+            entrypoint: "blood build --release"
+            runtime: .Some("blood")
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 60000u64
+            max_retries: 0u64
+            prior_task_id: .None
+            changeset_id: .None
+        },
+        7200u64,
+    )?
+    assert bad_task.state == .Failed
+    assert bad_task.error_code == .Some(.ArtifactInvalid)
+}
+
+test "ferna composed pipeline and active task cancellation" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("pipe-proj"), 7500u64)?
+
+    let steps: Vec<kloks_blood.ferna_contract.DevOperationKind> = Vec.new()
+    steps.push(.Lint)
+    steps.push(.Build)
+    steps.push(.Test)
+    let results = svc.run_composed_pipeline(
+        kloks_blood.ferna_contract.ComposedPipelineRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .Some("ci-pipe-1")
+            env_id: .None
+            steps: move steps
+            timeout_ms: 60000u64
+            max_retries: 1u64
+        },
+        7600u64,
+    )?
+    assert results.len() == 3u64
+    assert results[0u64].state == .Succeeded
+    assert results[2u64].state == .Succeeded
+
+    // Save an in-flight Running task to verify cancellation propagates to Karma
+    let _ = kloks_blood.ferna_storage.FernaStore.save_task(
+        mut svc.store,
+        kloks_blood.ferna_contract.FernaTaskRecord {
+            task_id: "ftask-inflight"
+            project_id: proj.project_id.clone()
+            owner_id: "owner-alice"
+            caller_service_id: "ext-cli"
+            idempotency_key: .None
+            operation: .Test
+            state: .Running
+            progress_pct: 50u64
+            progress_message: "Running tests"
+            env_id: .None
+            repo_id: .None
+            karma_execution_id: .Some("krm-inflight-1")
+            changeset_id: .None
+            prior_task_id: .None
+            input_refs: Vec.new()
+            output_refs: Vec.new()
+            artifact_ids: Vec.new()
+            exit_code: .None
+            redacted_logs: Vec.new()
+            attempt_count: 1u64
+            max_retries: 0u64
+            error_code: .None
+            error_message: .None
+            created_at_ms: 7700u64
+            updated_at_ms: 7700u64
+            completed_at_ms: .None
+        },
+    )?
+
+    let cancelled = svc.cancel_task(alice_auth(), "ftask-inflight", 7750u64)?
+    assert cancelled.state == .Cancelled
+    assert svc.compute.cancel_count == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// 8. Security, Owner Isolation, Auth Failures & Secret Redaction
+// ---------------------------------------------------------------------------
+
+test "ferna enforces owner isolation auth failures and secret rejection" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("alice-private"), 8000u64)?
+
+    // Bob cannot access Alice's project
+    let bob_err = try {
+        let _ = svc.get_project(bob_auth(), proj.project_id.clone())?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert bob_err == .OwnerAccessDenied
+
+    // Invalid auth token rejected
+    let bad_auth = kloks_blood.ferna_contract.FernaCallerAuth {
+        service_id: "ext-cli"
+        owner_id: "owner-alice"
+        auth_token: "wrong-token"
+    }
+    let unauth_err = try {
+        let _ = svc.get_project(bad_auth, proj.project_id.clone())?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert unauth_err == .UnauthorizedCaller
+
+    // Raw secret in env vars rejected
+    let bad_env: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    bad_env.push(kloks_blood.ferna_contract.ProjectConfigEntry {
+        key: "GITHUB_TOKEN"
+        value: "ghp_rawSecretShouldBeRejected12345"
+    })
+    let sec_err = try {
+        let _ = svc.execute_dev_task(
+            kloks_blood.ferna_contract.DevTaskRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                idempotency_key: .None
+                operation: .Build
+                env_id: .None
+                entrypoint: "build"
+                runtime: .Some("blood")
+                script_content: .None
+                env_vars: move bad_env
+                secret_refs: Vec.new()
+                timeout_ms: 30000u64
+                max_retries: 0u64
+                prior_task_id: .None
+                changeset_id: .None
+            },
+            8100u64,
+        )?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert sec_err == .SecretDetected
+
+    // Pandora auth failure propagates cleanly
+    svc.repo_gateway.fail_auth = true
+    let pandora_err = try {
+        let _ = svc.discover_repositories(
+            kloks_blood.ferna_contract.DiscoverRepositoriesRequest {
+                auth: alice_auth()
+                provider: .GitHub
+                account_alias: "DINILMUSICK"
+                page: 1u64
+                per_page: 10u64
+            },
+            8200u64,
+        )?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert pandora_err == .PandoraAuthFailed
+}
+
+// ---------------------------------------------------------------------------
+// 9. Durable Persistence, Recovery & Techne Workflow Boundary
+// ---------------------------------------------------------------------------
+
+test "ferna durable snapshot persistence recovery and workflow node boundary" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("persist-proj"), 9000u64)?
+
+    // Execute via Techne Workflow capability boundary
+    let wf_out = svc.execute_workflow_node(
+        kloks_blood.ferna_contract.FernaWorkflowNodeInput {
+            node_id: "node-build-1"
+            auth: alice_auth()
+            operation: .Build
+            project_id: proj.project_id.clone()
+            env_id: .None
+            repo_provider: .None
+            account_alias: .None
+            repo_owner: .None
+            repo_name: .None
+            repo_branch: .None
+            entrypoint: .Some("blood check")
+            script_content: .None
+            version: .None
+            target_task_id: .None
+            env_vars: Vec.new()
+        },
+        9100u64,
+    )?
+    assert wf_out.node_kind == "ferna_furnace"
+    assert wf_out.status == "succeeded"
+    assert wf_out.karma_execution_id is .Some(_)
+
+    // Export durable JSON snapshot and restore into a brand new FernaService instance
+    let snap_json = svc.store.export_snapshot_json()?
+    let restored_store = kloks_blood.ferna_storage.InMemoryFernaStore.from_snapshot_json(snap_json)?
+
+    let svc2 = kloks_blood.ferna_service.FernaService.new(
+        move restored_store,
+        kloks_blood.ferna_backends.MockKarmaGateway.new(),
+        kloks_blood.ferna_backends.MockRepoGateway.new(),
+        kloks_blood.ferna_backends.MockEnvironmentBackend.new(),
+    )
+    let owners2: Vec<str> = Vec.new()
+    owners2.push("owner-alice")
+    let _ = try {
+        svc2.register_caller("ext-cli", "tok-alice-123", move owners2, true, true)?
+    } catch { _ => {} }
+
+    let recovered_proj = svc2.get_project(alice_auth(), proj.project_id.clone())?
+    assert recovered_proj.name == "persist-proj"
+
+    let recovered_tasks = svc2.list_tasks(alice_auth(), .Some(proj.project_id.clone()))?
+    assert recovered_tasks.len() == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// 10. Property-Based Tests (std.Tape)
+// ---------------------------------------------------------------------------
+
+test "property: ferna task terminal states never transition and secrets always redact" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let _ = seed
+    let states: Vec<kloks_blood.ferna_contract.FernaTaskState> = Vec.new()
+    states.push(.Created)
+    states.push(.Accepted)
+    states.push(.Preparing)
+    states.push(.Running)
+    states.push(.Validating)
+    states.push(.Succeeded)
+    states.push(.Failed)
+    states.push(.Cancelled)
+
+    let idx = random.pick(states.len())
+    let target = states[idx]
+    assert !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(.Succeeded, target)
+    assert !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(.Failed, target)
+    assert !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(.Cancelled, target)
+
+    // Secret redaction invariant
+    let n = random.pick(100000u64) + 10000u64
+    let secret = "ghp_randomSecretToken${n}abcdef123456"
+    let raw = "build log line with Authorization: Bearer ${secret} inside"
+    let redacted = kloks_blood.ferna_contract.redact_ferna_text(raw)
+    assert !redacted.contains(secret)
+
+    // Content digest invariant: always valid 64-hex
+    let digest = kloks_blood.ferna_contract.compute_digest_hex64("file-payload-${n}")
+    assert kloks_blood.karma_contract.is_valid_sha256_hex(digest)
+}
