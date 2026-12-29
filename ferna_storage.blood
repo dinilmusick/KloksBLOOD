@@ -673,7 +673,7 @@ impl FernaStore for InMemoryFernaStore {
             fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
         }
         let next: Vec<kloks_blood.ferna_contract.ProjectRecord> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..store.projects.len() {
             if store.projects[i].project_id == project.project_id {
                 next.push(clone_project(project))
@@ -734,7 +734,7 @@ impl FernaStore for InMemoryFernaStore {
             fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
         }
         let next: Vec<kloks_blood.ferna_contract.RepositoryRef> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..store.repositories.len() {
             if store.repositories[i].repo_id == repo.repo_id {
                 next.push(clone_repository(repo))
@@ -788,7 +788,7 @@ impl FernaStore for InMemoryFernaStore {
             fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
         }
         let next: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..store.environments.len() {
             if store.environments[i].env_id == env.env_id {
                 next.push(clone_environment(env))
@@ -865,7 +865,7 @@ impl FernaStore for InMemoryFernaStore {
             fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
         }
         let next: Vec<kloks_blood.ferna_contract.ChangesetRecord> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..store.changesets.len() {
             if store.changesets[i].changeset_id == cs.changeset_id {
                 next.push(clone_changeset(cs))
@@ -919,7 +919,7 @@ impl FernaStore for InMemoryFernaStore {
             fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
         }
         let next: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..store.tasks.len() {
             if store.tasks[i].task_id == task.task_id {
                 next.push(clone_task(task))
@@ -1045,7 +1045,7 @@ impl FernaStore for InMemoryFernaStore {
             fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
         }
         let next: Vec<kloks_blood.ferna_contract.PackageArtifactRecord> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..store.artifacts.len() {
             if store.artifacts[i].artifact_id == artifact.artifact_id {
                 next.push(clone_artifact(artifact))
