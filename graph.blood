@@ -52,12 +52,12 @@ pub fn Dag.topological_sort(g: Dag) -> Vec<str> fails { GraphError } {
         let progressed = false
         for n in g.nodes {
             if done.contains(n) { continue }
-            let blocked = false
-            for e in g.edges {
+            let blocked = for e in g.edges {
                 if e.to == n && !done.contains(e.from) {
-                    blocked = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             if !blocked {
                 let _ = done.insert(n.clone())
