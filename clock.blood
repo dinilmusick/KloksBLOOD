@@ -29,7 +29,7 @@ pub struct ClockPosition {
     pub beat_in_bar: u64
 }
 
-@derive(Copy, Show)
+@derive(Show)
 pub struct ClockService {
     pub tempo_bpm: f64
     pub ppq: u64
