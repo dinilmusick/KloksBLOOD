@@ -1312,7 +1312,6 @@ pub fn list_github_branches_via_pandora<
     let gh = kloks_blood.github.GitHubService.new(
         move transport,
         move resolver,
-        kloks_blood.provider_contract.RetryPolicy.no_retry(),
     )
     let resp = try {
         gh.list_branches(
@@ -1403,7 +1402,6 @@ pub fn list_gitlab_branches_via_pandora<
     let gl = kloks_blood.gitlab.GitLabService.new(
         move transport,
         move resolver,
-        kloks_blood.provider_contract.RetryPolicy.no_retry(),
     )
     let resp = try {
         gl.list_branches(
