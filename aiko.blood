@@ -1,0 +1,87 @@
+namespace kloks_blood.aiko
+
+// Aiko agent directory, flow store, and semantic execution runtime
+// Parity with Kloks packages/aiko and packages/semantic-runtime.
+
+@derive(Copy, Eq, Show)
+pub enum AikoError {
+    EmptyId
+    DuplicateAgent
+    AgentNotFound
+    FlowNotFound
+    BudgetExceeded
+}
+
+@derive(Show)
+pub struct AgentProfile {
+    pub agent_id: str
+    pub role: str
+    pub model: str
+    pub max_steps: u64
+    pub active: bool
+}
+
+@derive(Show)
+pub struct FlowDefinition {
+    pub flow_id: str
+    pub agent_id: str
+    pub step_count: u64
+    pub semantic_tag: str
+}
+
+pub struct AikoDirectory {
+    pub agents: Vec<AgentProfile>
+    pub flows: Vec<FlowDefinition>
+}
+
+pub fn AikoDirectory.new() -> AikoDirectory {
+    AikoDirectory {
+        agents: Vec.new()
+        flows: Vec.new()
+    }
+}
+
+pub fn AikoDirectory.register_agent(mut dir: AikoDirectory, move agent: AgentProfile) -> () fails { AikoError } {
+    if agent.agent_id.is_empty() {
+        fail .EmptyId
+    }
+    for i in 0..dir.agents.len() {
+        if dir.agents[i].agent_id == agent.agent_id {
+            fail .DuplicateAgent
+        }
+    }
+    dir.agents.push(move agent)
+    ()
+}
+
+pub fn AikoDirectory.register_flow(mut dir: AikoDirectory, move flow: FlowDefinition) -> () fails { AikoError } {
+    if flow.flow_id.is_empty() {
+        fail .EmptyId
+    }
+    let found_agent = false
+    let max_steps = 0u64
+    for i in 0..dir.agents.len() {
+        if dir.agents[i].agent_id == flow.agent_id && dir.agents[i].active {
+            found_agent = true
+            max_steps = dir.agents[i].max_steps
+        }
+    }
+    if !found_agent {
+        fail .AgentNotFound
+    }
+    if flow.step_count > max_steps {
+        fail .BudgetExceeded
+    }
+    dir.flows.push(move flow)
+    ()
+}
+
+pub fn AikoDirectory.count_by_tag(dir: AikoDirectory, semantic_tag: str) -> u64 {
+    let total = 0u64
+    for i in 0..dir.flows.len() {
+        if dir.flows[i].semantic_tag == semantic_tag {
+            total = total + 1u64
+        }
+    }
+    total
+}
