@@ -1,0 +1,608 @@
+namespace kloks_blood.pandora_service
+
+// Pandora — Standalone Account and Credential Management Service Implementation
+// Composes three logically separate subsystems behind a single stable service contract:
+//   A. Account Registry      (provider accounts, multi-account isolation, metadata, discovery)
+//   B. Secure Credential Vault (AAD-bound encrypted storage, rotation, expiry, revocation)
+//   C. Account Access Broker  (service auth, least-privilege scoped grants, auditing)
+// Plus clean integration with all six KloksBLOOD provider services via ProviderService
+// and PandoraCredentialResolver without depending on Karma, Gravity, or ATAX.
+
+// --- Internal Encrypted Secret Payload (Serialized Before Encryption Only) ---
+
+@derive(std.Json)
+priv struct VaultSecretPayload {
+    pub primary: str
+    pub secondary: Option<str>
+}
+
+// --- Scope & Authorization Helpers ---
+
+priv fn normalize_vec(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        let n = kloks_blood.pandora_contract.normalize_id(item)
+        if !n.is_empty() {
+            out.push(move n)
+        }
+    }
+    move out
+}
+
+priv fn list_contains_or_wildcard(allowed: Vec<str>, target: str) -> bool {
+    let norm_target = kloks_blood.pandora_contract.normalize_id(target)
+    for item in allowed {
+        let norm_item = kloks_blood.pandora_contract.normalize_id(item)
+        if norm_item == "*" || norm_item == norm_target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn scopes_subset_of(requested: Vec<str>, allowed: Vec<str>) -> bool {
+    for req in requested {
+        if !req.trim().is_empty() {
+            if !list_contains_or_wildcard(allowed, req) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn category_allowed(
+    allowed: Vec<kloks_blood.pandora_contract.ServiceCategory>,
+    required: Option<kloks_blood.pandora_contract.ServiceCategory>,
+) -> bool {
+    if allowed.is_empty() {
+        return true
+    }
+    match required {
+        .None => true
+        .Some(req_cat) => {
+            for c in allowed {
+                if c == req_cat || c == .General {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+priv struct CredentialAadInput {
+    pub owner_id: str
+    pub account_id: str
+    pub provider_id: str
+    pub credential_id: str
+    pub version: u64
+}
+
+priv fn build_credential_aad(a: CredentialAadInput) -> str {
+    "pandora:v1|${a.owner_id}|${a.account_id}|${a.provider_id}|${a.credential_id}|${a.version}"
+}
+
+priv fn opt_str_clone(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+priv fn sanitize_error_with_secrets(
+    err: kloks_blood.pandora_contract.PandoraError,
+    secrets: Vec<str>,
+) -> kloks_blood.pandora_contract.PandoraError {
+    kloks_blood.pandora_contract.PandoraError.sanitized(err.kind, err.message, secrets)
+}
+
+// --- Narrow Single-Grant Resolver for Provider Services ---
+
+/// Implements kloks_blood.provider_contract.PandoraCredentialResolver for a SINGLE
+/// scoped grant issued by Pandora. Consumers pass this to GitHubService, GitLabService,
+/// BackblazeService, CloudflareService, NeonService, or SupabaseService without ever
+/// gaining access to the rest of Pandora's vault.
+pub struct PandoraSingleGrantResolver {
+    pub grant: kloks_blood.provider_contract.PandoraCredentialGrant
+}
+
+pub fn PandoraSingleGrantResolver.new(
+    move grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+) -> PandoraSingleGrantResolver {
+    PandoraSingleGrantResolver { grant: move grant }
+}
+
+impl kloks_blood.provider_contract.PandoraCredentialResolver for PandoraSingleGrantResolver {
+    fn resolve_grant(
+        resolver: PandoraSingleGrantResolver,
+        cred_ref: kloks_blood.provider_contract.PandoraCredentialRef,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.PandoraCredentialGrant fails { kloks_blood.provider_contract.ProviderError } {
+        let req_provider = kloks_blood.pandora_contract.normalize_id(cred_ref.provider_id)
+        let grant_provider = kloks_blood.pandora_contract.normalize_id(resolver.grant.provider_id)
+        if req_provider != grant_provider || cred_ref.account_alias != resolver.grant.account_alias {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .AccountNotFound,
+                cred_ref.provider_id,
+                "Scoped Pandora grant does not authorize account ${cred_ref.account_alias}",
+            )
+        }
+        if resolver.grant.revoked {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .CredentialRevoked,
+                cred_ref.provider_id,
+                "Scoped Pandora grant ${resolver.grant.grant_id} has been revoked",
+            )
+        }
+        if resolver.grant.is_expired(now_ms) {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .AuthExpired,
+                cred_ref.provider_id,
+                "Scoped Pandora grant ${resolver.grant.grant_id} has expired",
+            )
+        }
+        if !resolver.grant.has_all_scopes(cred_ref.requested_scopes) {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .PermissionDenied,
+                cred_ref.provider_id,
+                "Scoped Pandora grant ${resolver.grant.grant_id} lacks required scopes",
+            )
+        }
+        kloks_blood.provider_contract.PandoraCredentialGrant {
+            grant_id: resolver.grant.grant_id.clone()
+            provider_id: resolver.grant.provider_id.clone()
+            account_alias: resolver.grant.account_alias.clone()
+            account_id: resolver.grant.account_id.clone()
+            scheme: resolver.grant.scheme
+            header_name: resolver.grant.header_name.clone()
+            secret_value: resolver.grant.secret_value.clone()
+            secondary_secret: opt_str_clone(resolver.grant.secondary_secret)
+            granted_scopes: resolver.grant.granted_scopes.clone()
+            issued_at_ms: resolver.grant.issued_at_ms
+            expires_at_ms: resolver.grant.expires_at_ms
+            revoked: resolver.grant.revoked
+        }
+    }
+
+    fn list_account_aliases(
+        resolver: PandoraSingleGrantResolver,
+        provider_id: str,
+    ) -> Vec<str> {
+        let out: Vec<str> = Vec.new()
+        let req_p = kloks_blood.pandora_contract.normalize_id(provider_id)
+        let grant_p = kloks_blood.pandora_contract.normalize_id(resolver.grant.provider_id)
+        if req_p == grant_p && !resolver.grant.revoked {
+            out.push(resolver.grant.account_alias.clone())
+        }
+        move out
+    }
+}
+
+// --- Provider Verification Integration Boundary ---
+
+/// Clean verification boundary delegating account checks to existing KloksBLOOD provider
+/// services without duplicating their API logic or coupling Pandora to unavailable providers.
+pub trait ProviderVerifier {
+    fn supported_providers(verifier: Self) -> Vec<str>
+    fn supports_provider(verifier: Self, provider_id: str) -> bool
+    fn verify_with_grant(
+        mut verifier: Self,
+        move grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError }
+}
+
+/// Standard verifier integrating all six KloksBLOOD provider services:
+/// github.blood, gitlab.blood, backblaze.blood, cloudflare.blood, neon.blood, supabase.blood.
+/// Uses a transport factory or single transport passed by the host/test harness.
+pub struct KloksProviderVerifier<T: kloks_blood.provider_http.HttpTransport + std.Storable> {
+    pub transport: Option<T>
+    pub enabled_providers: Vec<str>
+}
+
+pub fn KloksProviderVerifier.new<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    move transport: T,
+) -> KloksProviderVerifier<T> {
+    KloksProviderVerifier {
+        transport: .Some(move transport)
+        enabled_providers: [
+            "github",
+            "gitlab",
+            "backblaze",
+            "cloudflare",
+            "neon",
+            "supabase",
+        ]
+    }
+}
+
+pub fn KloksProviderVerifier.with_providers<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    move transport: T,
+    enabled_providers: Vec<str>,
+) -> KloksProviderVerifier<T> {
+    KloksProviderVerifier {
+        transport: .Some(move transport)
+        enabled_providers: normalize_vec(enabled_providers)
+    }
+}
+
+impl<T: kloks_blood.provider_http.HttpTransport + std.Storable> ProviderVerifier for KloksProviderVerifier<T> {
+    fn supported_providers(verifier: KloksProviderVerifier<T>) -> Vec<str> {
+        verifier.enabled_providers.clone()
+    }
+
+    fn supports_provider(verifier: KloksProviderVerifier<T>, provider_id: str) -> bool {
+        let p = kloks_blood.pandora_contract.normalize_id(provider_id)
+        for ep in verifier.enabled_providers {
+            if kloks_blood.pandora_contract.normalize_id(ep) == p {
+                return true
+            }
+        }
+        false
+    }
+
+    fn verify_with_grant(
+        mut verifier: KloksProviderVerifier<T>,
+        move grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+        let provider_id = kloks_blood.pandora_contract.normalize_id(grant.provider_id)
+        let alias = grant.account_alias.clone()
+        if !verifier.supports_provider(provider_id) {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .UnsupportedOperation,
+                provider_id,
+                "Provider verifier is not available for ${provider_id}",
+            )
+        }
+        let transport_opt = std.mem.replace(mut verifier.transport, .None)
+        let transport = match transport_opt {
+            .Some(t) => move t
+            .None => fail kloks_blood.provider_contract.ProviderError.new(
+                .ProviderUnavailable,
+                provider_id,
+                "HTTP transport unavailable for provider verification",
+            )
+        }
+        let resolver = PandoraSingleGrantResolver.new(move grant)
+
+        if provider_id == "github" {
+            let svc = kloks_blood.github.GitHubService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "gitlab" {
+            let svc = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "backblaze" {
+            let svc = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "cloudflare" {
+            let svc = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "neon" {
+            let svc = kloks_blood.neon.NeonService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "supabase" {
+            let svc = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+
+        verifier.transport = .Some(move transport)
+        fail kloks_blood.provider_contract.ProviderError.new(
+            .UnsupportedOperation,
+            provider_id,
+            "No provider verification integration registered for ${provider_id}",
+        )
+    }
+}
+
+// --- Pandora Standalone Service ---
+
+pub struct PandoraService<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+> {
+    pub store: S
+    pub kms: K
+    pub cipher: C
+    pub sequence: u64
+}
+
+pub fn PandoraService.new<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    move store: S,
+    move kms: K,
+    move cipher: C,
+) -> PandoraService<S, K, C> {
+    PandoraService {
+        store: move store
+        kms: move kms
+        cipher: move cipher
+        sequence: 0u64
+    }
+}
+
+priv fn PandoraService.next_id<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    prefix: str,
+    now_ms: u64,
+) -> str {
+    svc.sequence = svc.sequence + 1u64
+    "${prefix}-${now_ms}-${svc.sequence}"
+}
+
+priv struct AuditWriteInput {
+    pub timestamp_ms: u64
+    pub actor_service_id: str
+    pub owner_id: str
+    pub action: kloks_blood.pandora_contract.AuditAction
+    pub outcome: kloks_blood.pandora_contract.AuditOutcome
+    pub provider_id: Option<str>
+    pub account_id: Option<str>
+    pub credential_id: Option<str>
+    pub grant_id: Option<str>
+    pub detail: str
+}
+
+priv fn PandoraService.record_audit<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    input: AuditWriteInput,
+    known_secrets: Vec<str>,
+) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+    let audit_id = svc.next_id("aud", input.timestamp_ms)
+    let clean_detail = kloks_blood.pandora_contract.redact_diagnostic_message(
+        input.detail,
+        known_secrets,
+    )
+    let rec = kloks_blood.pandora_contract.AuditRecord {
+        audit_id: audit_id.clone()
+        timestamp_ms: input.timestamp_ms
+        actor_service_id: input.actor_service_id.clone()
+        owner_id: input.owner_id.clone()
+        action: input.action
+        outcome: input.outcome
+        provider_id: opt_str_clone(input.provider_id)
+        account_id: opt_str_clone(input.account_id)
+        credential_id: opt_str_clone(input.credential_id)
+        grant_id: opt_str_clone(input.grant_id)
+        detail: clean_detail
+    }
+    svc.store.append_audit(rec)?
+    audit_id
+}
+
+// ============================================================================
+// SUBSYSTEM A: ACCOUNT REGISTRY
+// ============================================================================
+
+pub fn PandoraService.register_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.RegisterAccountRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    let owner_id = req.owner_id.trim()
+    let provider_id = kloks_blood.pandora_contract.normalize_id(req.provider_id)
+    let alias = req.alias.trim()
+    if owner_id.is_empty() || provider_id.is_empty() || alias.is_empty() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .InvalidRequest,
+            "owner_id, provider_id, and alias are required to register an account",
+        )
+    }
+
+    // Enforce uniqueness per (owner_id, provider_id, alias) while allowing multiple accounts per provider
+    let existing = svc.store.list_accounts_by_owner(owner_id)?
+    for acc in existing {
+        if acc.provider_id == provider_id && acc.alias == alias {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .AccountAlreadyExists,
+                "Account alias ${alias} already registered for provider ${provider_id}",
+            )
+        }
+    }
+
+    let account_id = svc.next_id("acc", now_ms)
+    let label = if req.label.trim().is_empty() { alias.clone() } else { req.label.trim() }
+    let header_name = if req.header_name.trim().is_empty() {
+        "Authorization"
+    } else {
+        req.header_name.trim()
+    }
+    let record = kloks_blood.pandora_contract.ProviderAccountRecord {
+        account_id: account_id.clone()
+        owner_id: owner_id.clone()
+        provider_id: provider_id.clone()
+        alias: alias.clone()
+        label: label
+        status: .Active
+        connection_status: .Unverified
+        categories: req.categories.clone()
+        auth_scheme: kloks_blood.pandora_contract.auth_scheme_to_str(req.auth_scheme)
+        header_name: header_name
+        capability_refs: req.capability_refs.clone()
+        metadata: req.metadata.clone()
+        external_account_id: .None
+        organization: opt_str_clone(req.organization)
+        active_credential_id: .None
+        verified_at_ms: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+
+    svc.store.save_account(record.clone())?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: owner_id
+            action: .AccountRegistered
+            outcome: .Allowed
+            provider_id: .Some(provider_id)
+            account_id: .Some(account_id)
+            credential_id: .None
+            grant_id: .None
+            detail: "Registered provider account alias ${alias}"
+        },
+        Vec.new(),
+    )?
+    record
+}
+
+pub fn PandoraService.get_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    let found = svc.store.get_account(account_id)?
+    match found {
+        .Some(acc) => {
+            if acc.owner_id != owner_id.trim() {
+                fail kloks_blood.pandora_contract.PandoraError.new(
+                    .OwnerAccessDenied,
+                    "Owner isolation violation for account ${account_id}",
+                )
+            }
+            acc
+        }
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .AccountNotFound,
+            "Provider account ${account_id} not found",
+        )
+    }
+}
+
+pub fn PandoraService.update_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.UpdateAccountRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(req.owner_id, req.account_id)?
+    if req.label is .Some(lbl) {
+        if !lbl.trim().is_empty() {
+            acc.label = lbl.trim()
+        }
+    }
+    if req.status is .Some(st) {
+        acc.status = st
+    }
+    if req.categories is .Some(cats) {
+        acc.categories = cats.clone()
+    }
+    if req.capability_refs is .Some(refs) {
+        acc.capability_refs = refs.clone()
+    }
+    if req.metadata is .Some(meta) {
+        acc.metadata = meta.clone()
+    }
+    if req.organization is .Some(org) {
+        acc.organization = .Some(org.clone())
+    }
+    acc.updated_at_ms = now_ms
+
+    svc.store.save_account(acc.clone())?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .AccountUpdated
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .None
+            grant_id: .None
+            detail: "Updated provider account ${acc.alias}"
+        },
+        Vec.new(),
+    )?
+    acc
+}
+
+pub fn PandoraService.remove_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(owner_id, account_id)?
+
+    // Revoke all active grants and delete stored encrypted credentials for this account
+    let grants = svc.store.list_grants_for_account(acc.account_id)?
+    for g in grants {
+        if g.status != .Revoked {
+            let updated_g = g.clone()
+            updated_g.status = .Revoked
+            updated_g.revoked_at_ms = .Some(now_ms)
+            svc.store.save_grant(updated_g)?
+        }
+    }
+    let creds = svc.store.list_credentials_for_account(acc.account_id)?
+    for c in creds {
+        let _ = svc.store.delete_credential(c.credential_id)?
+    }
+
+    let removed = svc.store.delete_account(acc.account_id)?
+// __PANDORA_SERVICE_PART_2__
