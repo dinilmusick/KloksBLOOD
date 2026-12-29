@@ -1469,7 +1469,7 @@ pub fn FernaService.apply_changeset<
             .Create => {
                 if cur is .Some(_) {
                     cs.status = .Conflict
-                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, move cs)?
+                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
                     fail kloks_blood.ferna_contract.FernaError.new(
                         .ChangesetConflict,
                         "Cannot create ${ch.path}: file already exists",
@@ -1481,7 +1481,7 @@ pub fn FernaService.apply_changeset<
                 match cur {
                     .None => {
                         cs.status = .Conflict
-                        kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, move cs)?
+                        kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
                         fail kloks_blood.ferna_contract.FernaError.new(
                             .ChangesetConflict,
                             "Cannot modify ${ch.path}: file does not exist",
@@ -1493,7 +1493,7 @@ pub fn FernaService.apply_changeset<
                             .Some(expected_base) => {
                                 if ef.sha256_hex != expected_base {
                                     cs.status = .Conflict
-                                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, move cs)?
+                                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
                                     fail kloks_blood.ferna_contract.FernaError.new(
                                         .ChangesetConflict,
                                         "Conflict on ${ch.path}: file modified since changeset was proposed",
@@ -1510,7 +1510,7 @@ pub fn FernaService.apply_changeset<
                 match cur {
                     .None => {
                         cs.status = .Conflict
-                        kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, move cs)?
+                        kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
                         fail kloks_blood.ferna_contract.FernaError.new(
                             .ChangesetConflict,
                             "Cannot delete ${ch.path}: file does not exist",
@@ -1522,7 +1522,7 @@ pub fn FernaService.apply_changeset<
                             .Some(expected_base) => {
                                 if ef.sha256_hex != expected_base {
                                     cs.status = .Conflict
-                                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, move cs)?
+                                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
                                     fail kloks_blood.ferna_contract.FernaError.new(
                                         .ChangesetConflict,
                                         "Conflict on delete ${ch.path}: file modified since changeset was proposed",
@@ -1580,7 +1580,7 @@ pub fn FernaService.apply_changeset<
     }
 
     proj.updated_at_ms = now_ms
-    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, move proj)?
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, proj)?
     cs.status = .Applied
     cs.applied_at_ms = .Some(now_ms)
     kloks_blood.ferna_storage.FernaStore.save_changeset(
@@ -1727,7 +1727,7 @@ fn classify_log_line(line: str) -> (kloks_blood.ferna_contract.ErrorClassificati
 }
 
 fn transition_task(
-    mut task: kloks_blood.ferna_contract.FernaTaskRecord,
+    move task: kloks_blood.ferna_contract.FernaTaskRecord,
     next: kloks_blood.ferna_contract.FernaTaskState,
     progress_pct: u64,
     message: str,
@@ -1886,7 +1886,7 @@ pub fn FernaService.execute_dev_task<
     }
 
     let compute_res = try {
-        kloks_blood.ferna_backends.FernaComputeGateway.execute_workload(mut svc.compute, move ksub)?
+        kloks_blood.ferna_backends.FernaComputeGateway.execute_workload(mut svc.compute, ksub)?
     } catch {
         fe => {
             task.error_code = .Some(fe.code)
@@ -2000,7 +2000,7 @@ pub fn FernaService.execute_dev_task<
         if verify_ok {
             out_refs.push(pkg_art.hydra_storage_ref.clone())
             art_ids.push(pkg_art.artifact_id.clone())
-            kloks_blood.ferna_storage.FernaStore.save_artifact(mut svc.store, move pkg_art)?
+            kloks_blood.ferna_storage.FernaStore.save_artifact(mut svc.store, pkg_art)?
         }
     }
     task.output_refs = move out_refs
@@ -2348,7 +2348,7 @@ pub fn FernaService.list_artifacts<
 ) -> Vec<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
     let _ = require_owned_project(svc, project_id, auth.owner_id)?
-    kloks_blood.ferna_storage.FernaStore.list_artifacts_by_project(svc.store, project_id)
+    kloks_blood.ferna_storage.FernaStore.list_artifacts_by_project(svc.store, project_id)?
 }
 
 // ---------------------------------------------------------------------------
@@ -2392,9 +2392,9 @@ pub fn FernaService.list_tasks<
     match project_id {
         .Some(pid) => {
             let _ = require_owned_project(svc, pid, auth.owner_id)?
-            kloks_blood.ferna_storage.FernaStore.list_tasks_by_project(svc.store, pid)
+            kloks_blood.ferna_storage.FernaStore.list_tasks_by_project(svc.store, pid)?
         }
-        .None => kloks_blood.ferna_storage.FernaStore.list_tasks_by_owner(svc.store, auth.owner_id)
+        .None => kloks_blood.ferna_storage.FernaStore.list_tasks_by_owner(svc.store, auth.owner_id)?
     }
 }
 pub fn FernaService.retry_task<
@@ -2516,7 +2516,7 @@ pub fn FernaService.list_audit_logs<
     auth: kloks_blood.ferna_contract.FernaCallerAuth,
 ) -> Vec<kloks_blood.ferna_contract.FernaAuditEntry> fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    kloks_blood.ferna_storage.FernaStore.list_audit_by_owner(svc.store, auth.owner_id)
+    kloks_blood.ferna_storage.FernaStore.list_audit_by_owner(svc.store, auth.owner_id)?
 }
 
 pub fn FernaService.health<
@@ -2584,7 +2584,7 @@ pub fn FernaService.execute_workflow_node<
         .AttachRepo => {
             let provider = match input.repo_provider {
                 .Some(p) => p
-                .None => .GitHub
+                .None => kloks_blood.ferna_contract.RepoProvider.GitHub
             }
             let repo = FernaService.attach_repository(
                 mut svc,
