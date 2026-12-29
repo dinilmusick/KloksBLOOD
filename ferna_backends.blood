@@ -370,12 +370,11 @@ pub fn dev_op_to_karma_kind(
 pub struct KloksKarmaGateway<
     S: kloks_blood.karma_storage.KarmaStore + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
     D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
 > {
-    pub engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PV, D, K, R>
+    pub engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PK, PC, D>
     pub ferna_service_id: str
     pub ferna_karma_token: str
     pub worker_id: str
@@ -385,17 +384,16 @@ pub struct KloksKarmaGateway<
 pub fn KloksKarmaGateway.new<
     S: kloks_blood.karma_storage.KarmaStore + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
     D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
 >(
-    move engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PV, D, K, R>,
+    move engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PK, PC, D>,
     ferna_service_id: str,
     ferna_karma_token: str,
     worker_id: str,
-) -> KloksKarmaGateway<S, PS, PV, D, K, R> {
-    KloksKarmaGateway<S, PS, PV, D, K, R> {
+) -> KloksKarmaGateway<S, PS, PK, PC, D> {
+    KloksKarmaGateway<S, PS, PK, PC, D> {
         engine: move engine
         ferna_service_id: ferna_service_id.clone()
         ferna_karma_token: ferna_karma_token.clone()
@@ -407,11 +405,10 @@ pub fn KloksKarmaGateway.new<
 impl<
     S: kloks_blood.karma_storage.KarmaStore + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
     D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
-> FernaComputeGateway for KloksKarmaGateway<S, PS, PV, D, K, R> {
+> FernaComputeGateway for KloksKarmaGateway<S, PS, PK, PC, D> {
     fn execute_workload(
         mut gw: Self,
         sub: FernaComputeSubmission,
@@ -427,7 +424,7 @@ impl<
         for i in 0u64..sub.secret_refs.len() {
             sec_refs.push(kloks_blood.karma_contract.KarmaSecretRef {
                 env_name: "FERNA_SECRET_${i}"
-                account_alias: sub.secret_refs[i].clone()
+                credential_alias: sub.secret_refs[i].clone()
                 required_scope: .None
             })
         }
@@ -437,6 +434,7 @@ impl<
                 expected_arts.push(kloks_blood.karma_contract.KarmaArtifactExpectation {
                     name: aname.clone()
                     media_type: "application/gzip"
+                    max_bytes: 104857600u64
                     required: true
                 })
             }
@@ -789,11 +787,10 @@ fn map_provider_err(
 pub struct KloksProviderRepoGateway<
     T: kloks_blood.provider_http.HttpTransport + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
 > {
-    pub pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>
+    pub pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>
     pub transport: T
     pub ferna_service_id: str
     pub ferna_pandora_token: str
@@ -803,16 +800,15 @@ pub struct KloksProviderRepoGateway<
 pub fn KloksProviderRepoGateway.new<
     T: kloks_blood.provider_http.HttpTransport + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
 >(
-    move pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>,
+    move pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>,
     move transport: T,
     ferna_service_id: str,
     ferna_pandora_token: str,
-) -> KloksProviderRepoGateway<T, PS, PV, K, R> {
-    KloksProviderRepoGateway<T, PS, PV, K, R> {
+) -> KloksProviderRepoGateway<T, PS, PK, PC> {
+    KloksProviderRepoGateway<T, PS, PK, PC> {
         pandora: move pandora
         transport: move transport
         ferna_service_id: ferna_service_id.clone()
@@ -824,11 +820,10 @@ pub fn KloksProviderRepoGateway.new<
 fn acquire_repo_grant<
     T: kloks_blood.provider_http.HttpTransport + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
 >(
-    mut gw: KloksProviderRepoGateway<T, PS, PV, K, R>,
+    mut gw: KloksProviderRepoGateway<T, PS, PK, PC>,
     owner_id: str,
     provider_id: str,
     account_alias: str,
@@ -878,11 +873,10 @@ fn acquire_repo_grant<
 fn revoke_repo_grant<
     T: kloks_blood.provider_http.HttpTransport + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
 >(
-    mut gw: KloksProviderRepoGateway<T, PS, PV, K, R>,
+    mut gw: KloksProviderRepoGateway<T, PS, PK, PC>,
     owner_id: str,
     grant_id: str,
     now_ms: u64,
@@ -1263,11 +1257,10 @@ impl FernaRepoGateway for MockRepoGateway {
 pub fn list_github_branches_via_pandora<
     T: kloks_blood.provider_http.HttpTransport + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
 >(
-    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>,
+    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>,
     move transport: T,
     auth: kloks_blood.pandora_contract.ServiceAuthContext,
     repo: kloks_blood.ferna_contract.RepositoryRef,
@@ -1365,11 +1358,10 @@ pub fn list_github_branches_via_pandora<
 pub fn list_gitlab_branches_via_pandora<
     T: kloks_blood.provider_http.HttpTransport + std.Storable,
     PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
-    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
-    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
-    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
 >(
-    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>,
+    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>,
     move transport: T,
     auth: kloks_blood.pandora_contract.ServiceAuthContext,
     repo: kloks_blood.ferna_contract.RepositoryRef,
