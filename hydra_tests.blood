@@ -1,0 +1,431 @@
+namespace kloks_blood.hydra_tests
+
+// Full verification suite for the Folder -> Head -> Shard architecture in KloksBLOOD.
+// Covers all 15 required acceptance scenarios.
+
+priv fn make_shard(id: str, family: str, account: str, ns: str, label: str) -> kloks_blood.hydra.HydraShard {
+    kloks_blood.hydra.HydraShard {
+        shard_id: id.clone()
+        provider_family: family.clone()
+        account_ref: account.clone()
+        namespace_ref: ns.clone()
+        label: label.clone()
+        storage_class: "standard"
+        verified_total_bytes: .Some(1000000u64)
+        verified_used_bytes: .Some(10000u64)
+    }
+}
+
+priv fn make_asset(id: str, path: str, size: u64, cs: str) -> kloks_blood.hydra.HydraAsset {
+    kloks_blood.hydra.HydraAsset {
+        asset_id: id.clone()
+        logical_path: path.clone()
+        size_bytes: size
+        content_checksum: cs.clone()
+        updated_ms: 100u64
+    }
+}
+
+// 1. Folder creation and identity
+test "hydra 01 folder creation identity and owner isolation" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    let root = store.create_folder("fld-atax", "owner-1", "ATAX", .None, .GitRepository, 1000u64)?
+    assert root.folder_id == "fld-atax"
+    assert root.name == "ATAX"
+    assert root.main_head_id == .None
+    assert root.version == 0u64
+
+    let child = store.create_folder("fld-photos", "owner-1", "Photography", .Some("fld-atax"), .Photography, 1001u64)?
+    assert child.parent_folder_id == .Some("fld-atax")
+
+    // Owner isolation enforced
+    let denied = try {
+        let _ = store.get_folder("fld-atax", "owner-2")?
+        false
+    } catch {
+        kloks_blood.hydra.HydraError.OwnerAccessDenied => true
+        _ => ?
+    }
+    assert denied
+
+    // Folder creation does NOT provision any Heads automatically
+    let heads = store.list_heads("fld-atax", "owner-1")?
+    assert heads.len() == 0u64
+}
+
+// 2. Multiple Heads per Folder
+test "hydra 02 multiple heads per folder" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    store.register_shard(make_shard("sh-a", "provider-alpha", "ACC_ALPHA_1", "ns/atax", "Alpha Shard"))?
+    store.register_shard(make_shard("sh-b", "provider-beta", "ACC_BETA_1", "bucket/atax", "Beta Shard"))?
+    store.register_shard(make_shard("sh-c", "provider-gamma", "ACC_GAMMA_1", "repo/atax", "Gamma Shard"))?
+    let _ = store.create_folder("fld-1", "owner-1", "ATAX", .None, .SoftwareProject, 1000u64)?
+
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-a")
+    let h1 = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-1", owner_id: "owner-1", head_id: "head-a", label: "Alpha Head", shard_ids: move s1, make_main: true, now_ms: 1010u64
+    })?
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-b")
+    let h2 = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-1", owner_id: "owner-1", head_id: "head-b", label: "Beta Head", shard_ids: move s2, make_main: false, now_ms: 1020u64
+    })?
+    let s3: Vec<str> = Vec.new()
+    s3.push("sh-c")
+    let h3 = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-1", owner_id: "owner-1", head_id: "head-c", label: "Gamma Head", shard_ids: move s3, make_main: false, now_ms: 1030u64
+    })?
+
+    assert h1.role == .Main
+    assert h2.role == .Secondary
+    assert h3.role == .Secondary
+    assert store.list_heads("fld-1", "owner-1")?.len() == 3u64
+}
+
+// 3. Main Head uniqueness
+test "hydra 03 main head uniqueness invariant" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    store.register_shard(make_shard("sh-1", "prov-one", "ACC_1", "ns-1", "S1"))?
+    store.register_shard(make_shard("sh-2", "prov-two", "ACC_2", "ns-2", "S2"))?
+    let _ = store.create_folder("fld-u", "owner-1", "Docs", .None, .Documents, 1000u64)?
+
+    // First head becomes Main even if make_main is false
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-1")
+    let first = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-u", owner_id: "owner-1", head_id: "h-1", label: "H1", shard_ids: move s1, make_main: false, now_ms: 1001u64
+    })?
+    assert first.role == .Main
+
+    // Adding a second head with make_main: true demotes the first head so exactly 1 Main Head exists
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-2")
+    let second = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-u", owner_id: "owner-1", head_id: "h-2", label: "H2", shard_ids: move s2, make_main: true, now_ms: 1002u64
+    })?
+    assert second.role == .Main
+
+    let all = store.list_heads("fld-u", "owner-1")?
+    let main_count = 0u64
+    for h in all {
+        if h.role == .Main { main_count = main_count + 1u64 }
+    }
+    assert main_count == 1u64
+    assert store.get_main_head("fld-u", "owner-1")?.head_id == "h-2"
+}
+
+// 4. Main Head selection and explicit reassignment
+test "hydra 04 main head selection explicit reassignment and stale promotion guard" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    let adapter = kloks_blood.hydra_adapter.MemoryHeadStorageAdapter.new("mem")
+    store.register_shard(make_shard("sh-1", "prov-one", "ACC_1", "ns-1", "S1"))?
+    store.register_shard(make_shard("sh-2", "prov-two", "ACC_2", "ns-2", "S2"))?
+    let _ = store.create_folder("fld-r", "owner-1", "Repo", .None, .GitRepository, 1000u64)?
+
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-r", owner_id: "owner-1", head_id: "h-main", label: "Main", shard_ids: move s1, make_main: true, now_ms: 1001u64
+    })?
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-2")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-r", owner_id: "owner-1", head_id: "h-sec", label: "Secondary", shard_ids: move s2, make_main: false, now_ms: 1002u64
+    })?
+
+    // Write to Main Head -> Secondary becomes Stale
+    let _ = store.write_asset_to_main_head("fld-r", "owner-1", make_asset("a1", "/README.md", 120u64, "sha:aaa"), 1010u64)?
+
+    // Reassigning Main Head to stale Secondary without allow_stale_promotion is blocked
+    let blocked = try {
+        let _ = store.reassign_main_head("fld-r", "owner-1", "h-sec", false, 1020u64)?
+        false
+    } catch {
+        kloks_blood.hydra.HydraError.StaleMainHeadPromotionBlocked => true
+        _ => ?
+    }
+    assert blocked
+
+    // Sync Main -> Secondary, then explicit reassignment succeeds cleanly
+    let report = kloks_blood.hydra_engines.execute_sync(mut store, mut adapter, "fld-r", "owner-1", .OnDemand, 1030u64)?
+    assert report.all_succeeded
+    let promoted = store.reassign_main_head("fld-r", "owner-1", "h-sec", false, 1040u64)?
+    assert promoted.head_id == "h-sec"
+    assert promoted.role == .Main
+    assert store.read_from_main_head("fld-r", "owner-1")?.main_head_id == "h-sec"
+}
+
+// 5. Multiple Shards per Head
+test "hydra 05 multiple shards per head and non-empty shard invariant" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    store.register_shard(make_shard("sh-hot", "prov-obj", "ACC_OBJ_1", "bucket/hot", "Hot"))?
+    store.register_shard(make_shard("sh-cold", "prov-obj", "ACC_OBJ_1", "bucket/cold", "Cold"))?
+    let _ = store.create_folder("fld-m", "owner-1", "Media", .None, .Photography, 1000u64)?
+
+    // Empty shard list rejected
+    let empty_shards: Vec<str> = Vec.new()
+    let rejected = try {
+        let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+            folder_id: "fld-m", owner_id: "owner-1", head_id: "h-empty", label: "Bad", shard_ids: move empty_shards, make_main: true, now_ms: 1001u64
+        })?
+        false
+    } catch {
+        kloks_blood.hydra.HydraError.HeadRequiresAtLeastOneShard => true
+        _ => ?
+    }
+    assert rejected
+
+    // Multi-shard Head succeeds
+    let multi: Vec<str> = Vec.new()
+    multi.push("sh-hot")
+    multi.push("sh-cold")
+    let head = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-m", owner_id: "owner-1", head_id: "h-multi", label: "Tiered Object Head", shard_ids: move multi, make_main: true, now_ms: 1002u64
+    })?
+    assert head.shard_ids.len() == 2u64
+}
+
+// 6 & 7. Diversification warnings & same-provider-family detection (including different accounts)
+test "hydra 06 07 diversification warnings and same provider family different accounts" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    // Two different accounts in the SAME provider family (case-insensitive normalization)
+    store.register_shard(make_shard("sh-a1", "ObjectCloud", "ACC_PERSONAL", "ns-1", "Personal"))?
+    store.register_shard(make_shard("sh-a2", "objectcloud", "ACC_WORK", "ns-2", "Work"))?
+    store.register_shard(make_shard("sh-b1", "VaultStore", "ACC_VAULT", "ns-3", "Independent"))?
+    let _ = store.create_folder("fld-d", "owner-1", "Archive", .None, .GeneralFiles, 1000u64)?
+
+    // Single Head -> warning (SingleHeadNoRedundancy)
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-a1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-d", owner_id: "owner-1", head_id: "h-1", label: "H1", shard_ids: move s1, make_main: true, now_ms: 1001u64
+    })?
+    let assess1 = kloks_blood.hydra_engines.assess_folder_diversification(store, "fld-d", "owner-1")?
+    assert !assess1.is_diversified
+    assert assess1.warnings.len() == 1u64
+    assert assess1.warnings[0u64].kind == .SingleHeadNoRedundancy
+
+    // Second Head on SAME provider family with DIFFERENT account -> does NOT count as independent diversification!
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-a2")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-d", owner_id: "owner-1", head_id: "h-2", label: "H2", shard_ids: move s2, make_main: false, now_ms: 1002u64
+    })?
+    let assess2 = kloks_blood.hydra_engines.assess_folder_diversification(store, "fld-d", "owner-1")?
+    assert !assess2.is_diversified
+    assert assess2.distinct_provider_families.len() == 1u64
+    assert assess2.warnings.len() == 1u64
+    assert assess2.warnings[0u64].kind == .SameProviderFamilyDifferentAccounts
+
+    // Independent folder with two distinct provider families -> fully diversified, 0 warnings
+    let _ = store.create_folder("fld-ok", "owner-1", "Diversified", .None, .GeneralFiles, 1003u64)?
+    let sa: Vec<str> = Vec.new()
+    sa.push("sh-a1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-ok", owner_id: "owner-1", head_id: "h-ok-1", label: "A", shard_ids: move sa, make_main: true, now_ms: 1004u64
+    })?
+    let sb: Vec<str> = Vec.new()
+    sb.push("sh-b1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-ok", owner_id: "owner-1", head_id: "h-ok-2", label: "B", shard_ids: move sb, make_main: false, now_ms: 1005u64
+    })?
+    let assess_ok = kloks_blood.hydra_engines.assess_folder_diversification(store, "fld-ok", "owner-1")?
+    assert assess_ok.is_diversified
+    assert assess_ok.warnings.is_empty()
+}
+
+// 8 & 14. New-provider recommendations and NO unauthorized automatic Head creation
+test "hydra 08 14 new provider recommendations require explicit owner approval" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    let advisor = kloks_blood.hydra_engines.DiversificationAdvisor.new()
+    store.register_shard(make_shard("sh-1", "prov-one", "ACC_1", "ns-1", "One"))?
+    let _ = store.create_folder("fld-1", "owner-1", "Project A", .None, .SoftwareProject, 1000u64)?
+    let _ = store.create_folder("fld-2", "owner-1", "Project B", .None, .Documents, 1001u64)?
+
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-1", owner_id: "owner-1", head_id: "h-1", label: "Main 1", shard_ids: move s1, make_main: true, now_ms: 1002u64
+    })?
+
+    // New independent provider Shard becomes available
+    store.register_shard(make_shard("sh-new", "prov-two", "ACC_2", "ns-2", "Two"))?
+    let recs = advisor.evaluate_new_provider(store, "owner-1", "sh-new", 1010u64)?
+    assert recs.len() == 2u64
+    assert recs[0u64].status == .Pending
+    assert recs[1u64].status == .Pending
+
+    // CRITICAL: Neither folder has had any Head automatically created!
+    assert store.list_heads("fld-1", "owner-1")?.len() == 1u64
+    assert store.list_heads("fld-2", "owner-1")?.len() == 0u64
+
+    // Owner explicitly approves recommendation 0 -> Head created ONLY for fld-1
+    let created_head = advisor.approve_recommendation(mut store, kloks_blood.hydra_engines.ApproveRecommendationInput {
+        recommendation_id: recs[0u64].recommendation_id.clone()
+        owner_id: "owner-1"
+        new_head_id: "h-1-sec"
+        new_head_label: "Prov Two Secondary"
+        now_ms: 1020u64
+    })?
+    assert created_head.head_id == "h-1-sec"
+    assert created_head.role == .Secondary
+    assert store.list_heads("fld-1", "owner-1")?.len() == 2u64
+
+    // Owner rejects recommendation 1 -> fld-2 remains untouched
+    advisor.reject_recommendation(recs[1u64].recommendation_id, "owner-1", "not needed yet", 1025u64)?
+    assert store.list_heads("fld-2", "owner-1")?.len() == 0u64
+}
+
+// 9 & 10. Main-to-secondary synchronization (on-demand & scheduled) + Stale Head detection
+test "hydra 09 10 main to secondary sync and stale head detection" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    let adapter = kloks_blood.hydra_adapter.MemoryHeadStorageAdapter.new("mem")
+    store.register_shard(make_shard("sh-1", "prov-git", "ACC_G", "org/atax", "Git"))?
+    store.register_shard(make_shard("sh-2", "prov-obj", "ACC_O", "bkt/atax", "Obj"))?
+    let _ = store.create_folder("fld-sync", "owner-1", "ATAX", .None, .GitRepository, 1000u64)?
+
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-sync", owner_id: "owner-1", head_id: "h-main", label: "Main", shard_ids: move s1, make_main: true, now_ms: 1001u64
+    })?
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-2")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-sync", owner_id: "owner-1", head_id: "h-sec", label: "Secondary", shard_ids: move s2, make_main: false, now_ms: 1002u64
+    })?
+
+    // Write to Main Head -> Secondary is detected as stale
+    let _ = store.write_asset_to_main_head("fld-sync", "owner-1", make_asset("a1", "/src/main.blood", 512u64, "sha:111"), 1010u64)?
+    let cmp_before = kloks_blood.hydra_engines.compare_head_versions(store, "fld-sync", "owner-1")?
+    assert cmp_before.main_version == 1u64
+    assert store.list_stale_or_failed_heads("fld-sync", "owner-1")?.len() == 1u64
+
+    // Plan is strictly MAIN -> SECONDARY
+    let plan = kloks_blood.hydra_engines.plan_sync(store, "fld-sync", "owner-1", .Scheduled)?
+    assert plan.steps.len() == 1u64
+    assert plan.steps[0u64].source_head_id == "h-main"
+    assert plan.steps[0u64].target_head_id == "h-sec"
+
+    // Execute scheduled sync
+    let rep = kloks_blood.hydra_engines.execute_sync(mut store, mut adapter, "fld-sync", "owner-1", .Scheduled, 1020u64)?
+    assert rep.all_succeeded
+    assert rep.outcomes.len() == 1u64
+    assert rep.outcomes[0u64].sync_state == .Synced
+    assert rep.outcomes[0u64].synced_version == 1u64
+    assert store.list_stale_or_failed_heads("fld-sync", "owner-1")?.len() == 0u64
+}
+
+// 11 & 12. Failed synchronization handling & Checksum verification
+test "hydra 11 12 failed sync isolation and checksum verification" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    let adapter = kloks_blood.hydra_adapter.MemoryHeadStorageAdapter.new("mem")
+    store.register_shard(make_shard("sh-1", "prov-a", "ACC_A", "ns-a", "A"))?
+    store.register_shard(make_shard("sh-2", "prov-b", "ACC_B", "ns-b", "B"))?
+    store.register_shard(make_shard("sh-3", "prov-c", "ACC_C", "ns-c", "C"))?
+    let _ = store.create_folder("fld-f", "owner-1", "Critical", .None, .Documents, 1000u64)?
+
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-f", owner_id: "owner-1", head_id: "h-main", label: "Main", shard_ids: move s1, make_main: true, now_ms: 1001u64
+    })?
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-2")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-f", owner_id: "owner-1", head_id: "h-sec-ok", label: "Sec OK", shard_ids: move s2, make_main: false, now_ms: 1002u64
+    })?
+    let s3: Vec<str> = Vec.new()
+    s3.push("sh-3")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-f", owner_id: "owner-1", head_id: "h-sec-fail", label: "Sec Fail", shard_ids: move s3, make_main: false, now_ms: 1003u64
+    })?
+
+    let _ = store.write_asset_to_main_head("fld-f", "owner-1", make_asset("doc-1", "/spec.md", 1024u64, "sha:spec1"), 1010u64)?
+
+    // Inject transient failure on h-sec-fail only
+    adapter.inject_fail_next_sync("h-sec-fail", "provider timeout")
+    let rep = kloks_blood.hydra_engines.execute_sync(mut store, mut adapter, "fld-f", "owner-1", .OnDemand, 1020u64)?
+    assert !rep.all_succeeded
+
+    // h-sec-ok succeeded while h-sec-fail is Failed; Main Head remains authoritative & healthy
+    let stale_or_failed = store.list_stale_or_failed_heads("fld-f", "owner-1")?
+    assert stale_or_failed.len() == 1u64
+    assert stale_or_failed[0u64].head_id == "h-sec-fail"
+    assert stale_or_failed[0u64].sync_state == .Failed
+
+    // Verify checksum on h-sec-ok passes
+    let ok_check = kloks_blood.hydra_engines.verify_head_integrity(mut store, adapter, "fld-f", "owner-1", "h-sec-ok", 1030u64)?
+    assert ok_check.verified
+
+    // Corrupt stored checksum on h-sec-ok -> integrity verification detects mismatch and marks Failed
+    assert adapter.corrupt_stored_checksum("h-sec-ok", "fnv1a64:0000000000000000")
+    let bad_check = kloks_blood.hydra_engines.verify_head_integrity(mut store, adapter, "fld-f", "owner-1", "h-sec-ok", 1040u64)?
+    assert !bad_check.verified
+}
+
+// 13. Recovery after interrupted synchronization
+test "hydra 13 recovery after interrupted synchronization" {
+    let store = kloks_blood.hydra.HydraStore.new()
+    let adapter = kloks_blood.hydra_adapter.MemoryHeadStorageAdapter.new("mem")
+    store.register_shard(make_shard("sh-1", "prov-a", "ACC_A", "ns-a", "A"))?
+    store.register_shard(make_shard("sh-2", "prov-b", "ACC_B", "ns-b", "B"))?
+    let _ = store.create_folder("fld-rec", "owner-1", "Photos", .None, .Photography, 1000u64)?
+
+    let s1: Vec<str> = Vec.new()
+    s1.push("sh-1")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-rec", owner_id: "owner-1", head_id: "h-main", label: "Main", shard_ids: move s1, make_main: true, now_ms: 1001u64
+    })?
+    let s2: Vec<str> = Vec.new()
+    s2.push("sh-2")
+    let _ = store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-rec", owner_id: "owner-1", head_id: "h-sec", label: "Secondary", shard_ids: move s2, make_main: false, now_ms: 1002u64
+    })?
+
+    let _ = store.write_asset_to_main_head("fld-rec", "owner-1", make_asset("p1", "/1.raw", 100u64, "sha:1"), 1010u64)?
+    let _ = store.write_asset_to_main_head("fld-rec", "owner-1", make_asset("p2", "/2.raw", 200u64, "sha:2"), 1011u64)?
+    let _ = store.write_asset_to_main_head("fld-rec", "owner-1", make_asset("p3", "/3.raw", 300u64, "sha:3"), 1012u64)?
+
+    // Interrupt after 1 asset transferred
+    adapter.inject_interrupt_after("h-sec", 1u64)
+    let rep1 = kloks_blood.hydra_engines.execute_sync(mut store, mut adapter, "fld-rec", "owner-1", .OnDemand, 1020u64)?
+    assert !rep1.all_succeeded
+    assert rep1.outcomes[0u64].sync_state == .Interrupted
+    assert rep1.outcomes[0u64].transferred_assets == 1u64
+
+    // Next sync plan detects checkpoint and schedules ResumeCheckpoint from index 1
+    let resume_plan = kloks_blood.hydra_engines.plan_sync(store, "fld-rec", "owner-1", .OnDemand)?
+    assert resume_plan.steps[0u64].action == .ResumeCheckpoint
+    assert resume_plan.steps[0u64].resume_from_index == 1u64
+
+    // Resume from checkpoint -> completes cleanly with verified checksum
+    let recovered = kloks_blood.hydra_engines.resume_interrupted_sync(mut store, mut adapter, "fld-rec", "owner-1", "h-sec", 1030u64)?
+    assert recovered.sync_state == .Synced
+    assert recovered.resumed_from_checkpoint
+    assert recovered.transferred_assets == 3u64
+    let check = kloks_blood.hydra_engines.verify_head_integrity(mut store, adapter, "fld-rec", "owner-1", "h-sec", 1040u64)?
+    assert check.verified
+}
+
+// 15. Cross-library parity determinism & credential safety
+test "hydra 15 deterministic manifest checksum and credential guard parity" {
+    let assets: Vec<kloks_blood.hydra.HydraAsset> = Vec.new()
+    assets.push(make_asset("a1", "/a.txt", 10u64, "sha256:abc"))
+    assets.push(make_asset("a2", "/b.txt", 20u64, "sha256:def"))
+    let cs1 = kloks_blood.hydra.compute_manifest_checksum(assets)
+    let cs2 = kloks_blood.hydra.compute_manifest_checksum(assets)
+    assert cs1 == cs2
+    assert cs1.starts_with("fnv1a64:")
+
+    let store = kloks_blood.hydra.HydraStore.new()
+    let secret_blocked = try {
+        store.register_shard(make_shard("sh-bad", "prov-db", "postgres://user:pass@host/db", "ns", "Bad"))?
+        false
+    } catch {
+        kloks_blood.hydra.HydraError.ForbiddenCredentials => true
+        _ => ?
+    }
+    assert secret_blocked
+}

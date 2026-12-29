@@ -431,120 +431,31 @@ test "karma service lifecycle idempotency redaction and policy boundaries" {
     assert secret_rejected
 }
 
-test "hydrive service catalogue isolation folders h1 independence and capacity" {
-    let svc = kloks_blood.hydrive.HydriveService.new()
-    svc.register_drive("drive-a", "owner-1", "Primary Hydrive")?
-    svc.register_drive("drive-b", "owner-1", "Secondary Hydrive")?
-
-    // Reject raw connection strings in catalogue binding
-    let cred_blocked = try {
-        let _ = svc.bind_catalogue(
-            "bind-bad",
-            "drive-a",
-            "owner-1",
-            .SupabaseDb,
-            "postgres://user:pass@host/db",
-            .None,
-        )?
-        false
-    } catch {
-        kloks_blood.hydrive.HydriveError.ForbiddenCredentials => true
-        _ => ?
-    }
-    assert cred_blocked
-
-    // Bind and verify Drive A catalogue
-    let st_a = svc.bind_catalogue("bind-a", "drive-a", "owner-1", .SupabaseDb, "SUPA_HYDRA_A", .None)?
-    assert st_a == .AwaitingDatabase
-    let conn_a = svc.verify_catalogue("drive-a", "owner-1", "proj-hydra-a")?
-    assert conn_a == .Connected
-
-    // Drive B cannot silently share Drive A's external database target
-    let shared_blocked = try {
-        let _ = svc.bind_catalogue(
-            "bind-b",
-            "drive-b",
-            "owner-1",
-            .SupabaseDb,
-            "SUPA_HYDRA_A",
-            .Some("proj-hydra-a"),
-        )?
-        false
-    } catch {
-        kloks_blood.hydrive.HydriveError.SharedCatalogueTargetForbidden => true
-        _ => ?
-    }
-    assert shared_blocked
-
-    // Bind Drive B to its own Neon database cleanly, then mark degraded (preserving record)
-    let st_b = svc.bind_catalogue("bind-b", "drive-b", "owner-1", .Neon, "NEON_HYDRA_B", .Some("ep-hydra-b"))?
-    assert st_b == .AwaitingDatabase
-    let deg_b = svc.mark_catalogue_degraded("drive-b", "owner-1")?
-    assert deg_b == .Degraded
-
-    // Folder-first explorer with database category support
-    svc.create_folder("fld-root", "drive-a", "owner-1", .None, "Projects", .Some(.Database), 1u64)?
-    svc.create_folder("fld-child", "drive-a", "owner-1", .Some("fld-root"), "Backups", .Some(.Bucket), 1u64)?
-    let folders = svc.list_folders("drive-a", "owner-1")?
-    assert folders.len() == 2u64
-
-    // H1 Provider Independence: primary=github + mirror=gitlab passes; mirror=github fails
-    svc.add_shard(kloks_blood.hydrive.HydraShard {
-        shard_id: "sh-prim"
-        drive_id: "drive-a"
-        role: .Primary
-        category: .Git
-        provider_family: "github"
-        total_bytes: .Some(1000u64)
-        used_bytes: .Some(250u64)
+test "hydrive compatibility adapter delegates to canonical hydra store" {
+    assert kloks_blood.hydrive.COMPAT_REMOVAL_VERSION == "0.4.0"
+    let compat = kloks_blood.hydrive.HydriveCompatAdapter.new()
+    compat.register_shard(kloks_blood.hydra.HydraShard {
+        shard_id: "sh-compat-1"
+        provider_family: "object-store"
+        account_ref: "ACC_COMPAT_1"
+        namespace_ref: "bucket/compat"
+        label: "Compat Shard"
+        storage_class: "standard"
+        verified_total_bytes: .Some(1000u64)
+        verified_used_bytes: .Some(100u64)
     })?
-    let same_provider_blocked = try {
-        svc.add_shard(kloks_blood.hydrive.HydraShard {
-            shard_id: "sh-bad-mirror"
-            drive_id: "drive-a"
-            role: .Mirror
-            category: .Git
-            provider_family: "github"
-            total_bytes: .None
-            used_bytes: .None
-        })?
-        false
-    } catch {
-        kloks_blood.hydrive.HydriveError.ProviderIndependenceViolation => true
-        _ => ?
-    }
-    assert same_provider_blocked
-
-    svc.add_shard(kloks_blood.hydrive.HydraShard {
-        shard_id: "sh-mirror"
-        drive_id: "drive-a"
-        role: .Mirror
-        category: .Bucket
-        provider_family: "backblaze"
-        total_bytes: .None
-        used_bytes: .None
+    let fld = compat.create_folder("fld-compat", "owner-1", "Migrated", .None, 100u64)?
+    assert fld.folder_id == "fld-compat"
+    let sids: Vec<str> = Vec.new()
+    sids.push("sh-compat-1")
+    let head = compat.attach_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-compat"
+        owner_id: "owner-1"
+        head_id: "head-compat-main"
+        label: "Main"
+        shard_ids: move sids
+        make_main: true
+        now_ms: 101u64
     })?
-
-    // Capacity summary preserves unknown shard count without zeroing unknown capacity
-    let cap = svc.capacity_summary("drive-a")
-    assert cap.verified_shard_count == 1u64
-    assert cap.unknown_shard_count == 1u64
-    assert cap.total_bytes == .Some(1000u64)
-    assert cap.used_bytes == .Some(250u64)
-    assert cap.available_bytes == .Some(750u64)
-
-    // Explicit desired vs verified replica tracking
-    svc.place_asset(kloks_blood.hydrive.HydraPlaceAssetInput {
-        asset_id: "ast-1"
-        drive_id: "drive-a"
-        folder_id: "fld-child"
-        owner_subject: "owner-1"
-        logical_path: "/Projects/Backups/kloks.tar.zst"
-        classification: .Bucket
-        primary_shard_id: "sh-prim"
-    })?
-    assert !svc.is_asset_protected("ast-1", "owner-1")?
-    let rep_count = svc.record_verified_replica("ast-1", "owner-1", "sh-mirror")?
-    assert rep_count == 1u64
-    assert svc.is_asset_protected("ast-1", "owner-1")?
+    assert head.role == .Main
 }

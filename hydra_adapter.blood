@@ -1,0 +1,328 @@
+namespace kloks_blood.hydra_adapter
+
+// Provider-agnostic Storage Adapter contract for Hydra Heads & Shards.
+// Concrete provider implementations (e.g. Git, Object Storage, S3-compatible, local FS)
+// implement HeadStorageAdapter behind this boundary without leaking provider names into the domain.
+
+@derive(Copy, Eq, Show)
+pub enum AdapterFault {
+    TransientFailure
+    InterruptedTransfer
+    IntegrityCorruption
+    NotFound
+    Unauthorized
+}
+
+@derive(Show)
+pub struct HeadSnapshot {
+    pub head_id: str
+    pub version: u64
+    pub checksum: str
+    pub assets: Vec<kloks_blood.hydra.HydraAsset>
+}
+
+@derive(Show)
+pub struct TransferBatchResult {
+    pub transferred_count: u64
+    pub total_count: u64
+    pub completed: bool
+    pub last_asset_id: Option<str>
+    pub written_checksum: Option<str>
+    pub error_message: Option<str>
+}
+
+pub trait HeadStorageAdapter {
+    fn adapter_name(adapter: Self) -> str
+    fn write_head_snapshot(
+        mut adapter: Self,
+        head_id: str,
+        shard_ids: Vec<str>,
+        snapshot: HeadSnapshot,
+    ) -> () fails { AdapterFault }
+    fn read_head_snapshot(adapter: Self, head_id: str) -> HeadSnapshot fails { AdapterFault }
+    fn sync_head_from_snapshot(
+        mut adapter: Self,
+        target_head_id: str,
+        target_shard_ids: Vec<str>,
+        source_snapshot: HeadSnapshot,
+        resume_from_index: u64,
+    ) -> TransferBatchResult fails { AdapterFault }
+    fn read_head_checksum(adapter: Self, head_id: str) -> Option<str>
+}
+
+// --- Deterministic In-Memory Reference Adapter (supports fault injection for verification) ---
+
+@derive(Show)
+pub struct StoredHeadReplica {
+    pub head_id: str
+    pub shard_ids: Vec<str>
+    pub version: u64
+    pub checksum: str
+    pub assets: Vec<kloks_blood.hydra.HydraAsset>
+}
+
+@derive(Show)
+pub struct InterruptRule {
+    pub head_id: str
+    pub stop_after_count: u64
+    pub consumed: bool
+}
+
+@derive(Show)
+pub struct FailOnceRule {
+    pub head_id: str
+    pub reason: str
+    pub consumed: bool
+}
+
+@derive(Show)
+pub struct MemoryHeadStorageAdapter {
+    pub name: str
+    pub replicas: Vec<StoredHeadReplica>
+    pub fail_once_rules: Vec<FailOnceRule>
+    pub interrupt_rules: Vec<InterruptRule>
+}
+
+pub fn MemoryHeadStorageAdapter.new(name: str) -> MemoryHeadStorageAdapter {
+    MemoryHeadStorageAdapter {
+        name: name.clone()
+        replicas: Vec.new()
+        fail_once_rules: Vec.new()
+        interrupt_rules: Vec.new()
+    }
+}
+
+pub fn MemoryHeadStorageAdapter.inject_fail_next_sync(
+    mut adapter: MemoryHeadStorageAdapter,
+    head_id: str,
+    reason: str,
+) -> () {
+    adapter.fail_once_rules.push(FailOnceRule {
+        head_id: head_id.clone()
+        reason: reason.clone()
+        consumed: false
+    })
+    ()
+}
+
+pub fn MemoryHeadStorageAdapter.inject_interrupt_after(
+    mut adapter: MemoryHeadStorageAdapter,
+    head_id: str,
+    stop_after_count: u64,
+) -> () {
+    adapter.interrupt_rules.push(InterruptRule {
+        head_id: head_id.clone()
+        stop_after_count: stop_after_count
+        consumed: false
+    })
+    ()
+}
+
+pub fn MemoryHeadStorageAdapter.corrupt_stored_checksum(
+    mut adapter: MemoryHeadStorageAdapter,
+    head_id: str,
+    corrupted_checksum: str,
+) -> bool {
+    for r in mut adapter.replicas {
+        if r.head_id == head_id {
+            r.checksum = corrupted_checksum.clone()
+            return true
+        }
+    }
+    false
+}
+
+priv fn MemoryHeadStorageAdapter.find_replica_idx(
+    adapter: MemoryHeadStorageAdapter,
+    head_id: str,
+) -> Option<u64> {
+    for i in 0..adapter.replicas.len() {
+        if adapter.replicas[i].head_id == head_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+impl HeadStorageAdapter for MemoryHeadStorageAdapter {
+    fn adapter_name(adapter: MemoryHeadStorageAdapter) -> str {
+        adapter.name.clone()
+    }
+
+    fn write_head_snapshot(
+        mut adapter: MemoryHeadStorageAdapter,
+        head_id: str,
+        shard_ids: Vec<str>,
+        snapshot: HeadSnapshot,
+    ) -> () fails { AdapterFault } {
+        if shard_ids.is_empty() {
+            fail .TransientFailure
+        }
+        match adapter.find_replica_idx(head_id) {
+            .Some(idx) => {
+                adapter.replicas[idx].shard_ids = shard_ids.clone()
+                adapter.replicas[idx].version = snapshot.version
+                adapter.replicas[idx].checksum = snapshot.checksum.clone()
+                adapter.replicas[idx].assets = snapshot.assets.clone()
+            }
+            .None => {
+                adapter.replicas.push(StoredHeadReplica {
+                    head_id: head_id.clone()
+                    shard_ids: shard_ids.clone()
+                    version: snapshot.version
+                    checksum: snapshot.checksum.clone()
+                    assets: snapshot.assets.clone()
+                })
+            }
+        }
+        ()
+    }
+
+    fn read_head_snapshot(
+        adapter: MemoryHeadStorageAdapter,
+        head_id: str,
+    ) -> HeadSnapshot fails { AdapterFault } {
+        let idx = match adapter.find_replica_idx(head_id) {
+            .Some(i) => i
+            .None => fail .NotFound
+        }
+        HeadSnapshot {
+            head_id: adapter.replicas[idx].head_id.clone()
+            version: adapter.replicas[idx].version
+            checksum: adapter.replicas[idx].checksum.clone()
+            assets: adapter.replicas[idx].assets.clone()
+        }
+    }
+
+    fn sync_head_from_snapshot(
+        mut adapter: MemoryHeadStorageAdapter,
+        target_head_id: str,
+        target_shard_ids: Vec<str>,
+        source_snapshot: HeadSnapshot,
+        resume_from_index: u64,
+    ) -> TransferBatchResult fails { AdapterFault } {
+        if target_shard_ids.is_empty() {
+            fail .TransientFailure
+        }
+
+        // Check one-shot failure injection
+        for rule in mut adapter.fail_once_rules {
+            if !rule.consumed && rule.head_id == target_head_id {
+                rule.consumed = true
+                fail .TransientFailure
+            }
+        }
+
+        let total = source_snapshot.assets.len()
+        let start = if resume_from_index > total { total } else { resume_from_index }
+
+        // Check one-shot interruption injection
+        let interrupt_at: Option<u64> = .None
+        for ir in mut adapter.interrupt_rules {
+            if !ir.consumed && ir.head_id == target_head_id {
+                ir.consumed = true
+                interrupt_at = .Some(ir.stop_after_count)
+            }
+        }
+
+        // Start from existing partial assets if resuming, else fresh list
+        let copied: Vec<kloks_blood.hydra.HydraAsset> = Vec.new()
+        if start > 0u64 {
+            if adapter.find_replica_idx(target_head_id) is .Some(ridx) {
+                let keep = if start > adapter.replicas[ridx].assets.len() {
+                    adapter.replicas[ridx].assets.len()
+                } else {
+                    start
+                }
+                for i in 0..keep {
+                    copied.push(adapter.replicas[ridx].assets[i].clone())
+                }
+            } else {
+                for i in 0..start {
+                    copied.push(source_snapshot.assets[i].clone())
+                }
+            }
+        }
+
+        let last_id: Option<str> = if copied.len() > 0u64 {
+            .Some(copied[copied.len() - 1u64].asset_id.clone())
+        } else {
+            .None
+        }
+
+        let transferred_this_batch = 0u64
+        for i in start..total {
+            if interrupt_at is .Some(limit) {
+                if transferred_this_batch >= limit {
+                    // Save partial progress and return interrupted result
+                    let partial_cs = kloks_blood.hydra.compute_manifest_checksum(copied)
+                    let count_now = copied.len()
+                    match adapter.find_replica_idx(target_head_id) {
+                        .Some(idx) => {
+                            adapter.replicas[idx].shard_ids = target_shard_ids.clone()
+                            adapter.replicas[idx].checksum = partial_cs
+                            adapter.replicas[idx].assets = move copied
+                        }
+                        .None => {
+                            adapter.replicas.push(StoredHeadReplica {
+                                head_id: target_head_id.clone()
+                                shard_ids: target_shard_ids.clone()
+                                version: 0u64
+                                checksum: partial_cs
+                                assets: move copied
+                            })
+                        }
+                    }
+                    return TransferBatchResult {
+                        transferred_count: count_now
+                        total_count: total
+                        completed: false
+                        last_asset_id: last_id
+                        written_checksum: .None
+                        error_message: .Some("transfer interrupted mid-sync")
+                    }
+                }
+            }
+            let a = source_snapshot.assets[i].clone()
+            last_id = .Some(a.asset_id.clone())
+            copied.push(move a)
+            transferred_this_batch = transferred_this_batch + 1u64
+        }
+
+        let final_cs = kloks_blood.hydra.compute_manifest_checksum(copied)
+        let final_count = copied.len()
+        match adapter.find_replica_idx(target_head_id) {
+            .Some(idx) => {
+                adapter.replicas[idx].shard_ids = target_shard_ids.clone()
+                adapter.replicas[idx].version = source_snapshot.version
+                adapter.replicas[idx].checksum = final_cs.clone()
+                adapter.replicas[idx].assets = move copied
+            }
+            .None => {
+                adapter.replicas.push(StoredHeadReplica {
+                    head_id: target_head_id.clone()
+                    shard_ids: target_shard_ids.clone()
+                    version: source_snapshot.version
+                    checksum: final_cs.clone()
+                    assets: move copied
+                })
+            }
+        }
+
+        TransferBatchResult {
+            transferred_count: final_count
+            total_count: total
+            completed: true
+            last_asset_id: last_id
+            written_checksum: .Some(final_cs)
+            error_message: .None
+        }
+    }
+
+    fn read_head_checksum(adapter: MemoryHeadStorageAdapter, head_id: str) -> Option<str> {
+        match adapter.find_replica_idx(head_id) {
+            .Some(idx) => .Some(adapter.replicas[idx].checksum.clone())
+            .None => .None
+        }
+    }
+}
