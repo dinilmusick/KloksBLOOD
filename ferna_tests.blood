@@ -30,14 +30,16 @@ fn make_test_ferna() -> kloks_blood.ferna_service.FernaService<
     let owners_a: Vec<str> = Vec.new()
     owners_a.push("owner-alice")
     let _ = try {
-        svc.register_caller("ext-cli", "tok-alice-123", owners_a, true, true)?
-    } catch { kloks_blood.ferna_contract.FernaError { .. } => { let _ = false } }
+        let _ = svc.register_caller("ext-cli", "tok-alice-123", owners_a, true, true)?
+        true
+    } catch { kloks_blood.ferna_contract.FernaError { .. } => false }
 
     let owners_b: Vec<str> = Vec.new()
     owners_b.push("owner-bob")
     let _ = try {
-        svc.register_caller("ext-bob", "tok-bob-456", owners_b, false, false)?
-    } catch { kloks_blood.ferna_contract.FernaError { .. } => { let _ = false } }
+        let _ = svc.register_caller("ext-bob", "tok-bob-456", owners_b, false, false)?
+        true
+    } catch { kloks_blood.ferna_contract.FernaError { .. } => false }
     svc
 }
 
