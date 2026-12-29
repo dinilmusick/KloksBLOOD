@@ -112,7 +112,7 @@ fn authorize_caller<
     for i in 0u64..svc.caller_policies.len() {
         let pol = svc.caller_policies[i]
         if pol.service_id == auth.service_id && pol.auth_token_hash == expected {
-            let mut owner_ok = false
+            let owner_ok = false
             for j in 0u64..pol.allowed_owners.len() {
                 if pol.allowed_owners[j] == auth.owner_id || pol.allowed_owners[j] == "*" {
                     owner_ok = true
@@ -236,11 +236,11 @@ fn detect_stack_from_files(
     files: Vec<kloks_blood.ferna_contract.ProjectFileEntry>,
 ) -> (kloks_blood.ferna_contract.ProjectLanguage, kloks_blood.ferna_contract.ProjectFramework, str, Vec<str>) {
     let signals: Vec<str> = Vec.new()
-    let mut has_blood = false
-    let mut has_ts = false
-    let mut has_py = false
-    let mut has_rs = false
-    let mut has_go = false
+    let has_blood = false
+    let has_ts = false
+    let has_py = false
+    let has_rs = false
+    let has_go = false
 
     for i in 0u64..files.len() {
         let p = files[i].path
@@ -284,11 +284,11 @@ fn upsert_config_entries(
     existing: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>,
     updates: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>,
 ) -> Vec<kloks_blood.ferna_contract.ProjectConfigEntry> {
-    let mut result = kloks_blood.ferna_storage.clone_config_vec(existing)
+    let result = kloks_blood.ferna_storage.clone_config_vec(existing)
     for u in 0u64..updates.len() {
         let upd = updates[u]
         let next: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
-        let mut replaced = false
+        let replaced = false
         for i in 0u64..result.len() {
             if result[i].key == upd.key {
                 next.push(kloks_blood.ferna_storage.clone_config_entry(upd))
@@ -423,7 +423,7 @@ pub fn FernaService.discover_projects<
     let out: Vec<kloks_blood.ferna_contract.ProjectRecord> = Vec.new()
     for i in 0u64..all.len() {
         let p = all[i]
-        let mut keep = true
+        let keep = true
         match query.name_contains {
             .Some(substr) => {
                 if !p.name.contains(substr) {
@@ -483,7 +483,7 @@ pub fn FernaService.update_project_config<
     let _pol = authorize_caller(svc, req.auth)?
     kloks_blood.ferna_contract.validate_env_vars_clean(req.config_updates)?
     kloks_blood.ferna_contract.validate_env_vars_clean(req.metadata_updates)?
-    let mut proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
     match req.description {
         .Some(d) => { proj.description = d.clone() }
         .None => {}
@@ -544,7 +544,7 @@ pub fn FernaService.inspect_project_structure<
     let _pol = authorize_caller(svc, auth)?
     let proj = require_owned_project(svc, project_id, auth.owner_id)?
     let paths: Vec<str> = Vec.new()
-    let mut total_bytes = 0u64
+    let total_bytes = 0u64
     for i in 0u64..proj.files.len() {
         paths.push(proj.files[i].path.clone())
         total_bytes = total_bytes + proj.files[i].size_bytes
@@ -573,9 +573,9 @@ pub fn FernaService.manage_dependency<
     if req.dependency.name.len() == 0u64 {
         fail kloks_blood.ferna_contract.FernaError.new(.InvalidRequest, "Dependency name is required", false)
     }
-    let mut proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
     let next: Vec<kloks_blood.ferna_contract.ProjectDependency> = Vec.new()
-    let mut replaced = false
+    let replaced = false
     for i in 0u64..proj.dependencies.len() {
         let cur = proj.dependencies[i]
         if cur.name == req.dependency.name {
@@ -691,7 +691,7 @@ pub fn FernaService.attach_repository<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.RepositoryRef fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, req.auth)?
-    let mut proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
     if req.account_alias.len() == 0u64 || req.repo_owner.len() == 0u64 || req.repo_name.len() == 0u64 {
         fail kloks_blood.ferna_contract.FernaError.new(
             .InvalidRequest,
@@ -847,7 +847,7 @@ pub fn FernaService.checkout_branch<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.RepositoryRef fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
     repo.checked_out_branch = branch_name.clone()
     repo.synced_at_ms = now_ms
     kloks_blood.ferna_storage.FernaStore.save_repository(
@@ -917,7 +917,7 @@ pub fn FernaService.write_repo_file<
             false,
         )
     }
-    let mut repo = require_attached_repo(svc, req.project_id, req.auth.owner_id)?
+    let repo = require_attached_repo(svc, req.project_id, req.auth.owner_id)?
     let commit = kloks_blood.ferna_backends.FernaRepoGateway.write_file(
         mut svc.repo_gateway,
         kloks_blood.ferna_storage.clone_repository(repo),
@@ -983,7 +983,7 @@ pub fn FernaService.sync_repository<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.RepoSyncResult fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
     let branches = kloks_blood.ferna_backends.FernaRepoGateway.list_branches(
         mut svc.repo_gateway,
         kloks_blood.ferna_storage.clone_repository(repo),
@@ -1030,7 +1030,7 @@ pub fn FernaService.create_environment<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, req.auth)?
-    let mut proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
     if !kloks_blood.ferna_backends.EnvironmentBackend.supports_backend(svc.env_backend, req.backend) {
         fail kloks_blood.ferna_contract.FernaError.new(
             .UnsupportedBackend,
@@ -1131,7 +1131,7 @@ pub fn FernaService.configure_environment<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, req.auth)?
-    let mut env = require_owned_environment(svc, req.env_id, req.auth.owner_id)?
+    let env = require_owned_environment(svc, req.env_id, req.auth.owner_id)?
     if env.state == .Terminated {
         fail kloks_blood.ferna_contract.FernaError.new(
             .EnvironmentNotReady,
