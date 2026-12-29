@@ -642,4 +642,334 @@ impl PandoraStore for MemoryPandoraStore {
             if a.account_id == account_id {
                 removed = true
             } else {
-// __PANDORA_STORAGE_PART_2__
+                next.push(a.clone())
+            }
+        }
+        store.accounts = move next
+        removed
+    }
+
+    fn count_accounts(store: MemoryPandoraStore) -> u64 {
+        store.accounts.len()
+    }
+
+    fn save_credential(
+        mut store: MemoryPandoraStore,
+        record: kloks_blood.pandora_contract.StoredCredentialRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.credentials.len() {
+            if store.credentials[i].credential_id == record.credential_id {
+                store.credentials[i] = record.clone()
+                return ()
+            }
+        }
+        store.credentials.push(record.clone())
+        ()
+    }
+
+    fn get_credential(
+        store: MemoryPandoraStore,
+        credential_id: str,
+    ) -> Option<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for c in store.credentials {
+            if c.credential_id == credential_id {
+                return .Some(c.clone())
+            }
+        }
+        .None
+    }
+
+    fn list_credentials_for_account(
+        store: MemoryPandoraStore,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.StoredCredentialRecord> = Vec.new()
+        for c in store.credentials {
+            if c.account_id == account_id {
+                out.push(c.clone())
+            }
+        }
+        move out
+    }
+
+    fn delete_credential(
+        mut store: MemoryPandoraStore,
+        credential_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        let next: Vec<kloks_blood.pandora_contract.StoredCredentialRecord> = Vec.new()
+        let removed = false
+        for c in store.credentials {
+            if c.credential_id == credential_id {
+                removed = true
+            } else {
+                next.push(c.clone())
+            }
+        }
+        store.credentials = move next
+        removed
+    }
+
+    fn count_active_credentials(store: MemoryPandoraStore) -> u64 {
+        let count = 0u64
+        for c in store.credentials {
+            if c.status == .Active {
+                count = count + 1u64
+            }
+        }
+        count
+    }
+
+    fn save_grant(
+        mut store: MemoryPandoraStore,
+        grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.grants.len() {
+            if store.grants[i].grant_id == grant.grant_id {
+                store.grants[i] = grant.clone()
+                return ()
+            }
+        }
+        store.grants.push(grant.clone())
+        ()
+    }
+
+    fn get_grant(
+        store: MemoryPandoraStore,
+        grant_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for g in store.grants {
+            if g.grant_id == grant_id {
+                return .Some(g.clone())
+            }
+        }
+        .None
+    }
+
+    fn find_grant_by_idempotency(
+        store: MemoryPandoraStore,
+        service_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for g in store.grants {
+            if g.service_id == service_id {
+                if g.idempotency_key is .Some(ik) {
+                    if ik == idempotency_key {
+                        return .Some(g.clone())
+                    }
+                }
+            }
+        }
+        .None
+    }
+
+    fn list_grants_for_account(
+        store: MemoryPandoraStore,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.ScopedAccessGrant> = Vec.new()
+        for g in store.grants {
+            if g.account_id == account_id {
+                out.push(g.clone())
+            }
+        }
+        move out
+    }
+
+    fn count_active_grants(store: MemoryPandoraStore, now_ms: u64) -> u64 {
+        let count = 0u64
+        for g in store.grants {
+            if g.effective_status(now_ms) == .Active {
+                count = count + 1u64
+            }
+        }
+        count
+    }
+
+    fn save_service(
+        mut store: MemoryPandoraStore,
+        principal: kloks_blood.pandora_contract.ServicePrincipal,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.services.len() {
+            if store.services[i].service_id == principal.service_id {
+                store.services[i] = principal.clone()
+                return ()
+            }
+        }
+        store.services.push(principal.clone())
+        ()
+    }
+
+    fn get_service(
+        store: MemoryPandoraStore,
+        service_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ServicePrincipal> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for s in store.services {
+            if s.service_id == service_id {
+                return .Some(s.clone())
+            }
+        }
+        .None
+    }
+
+    fn append_audit(
+        mut store: MemoryPandoraStore,
+        record: kloks_blood.pandora_contract.AuditRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        store.audits.push(record.clone())
+        ()
+    }
+
+    fn list_audits_by_owner(
+        store: MemoryPandoraStore,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.AuditRecord> = Vec.new()
+        for a in store.audits {
+            if a.owner_id == owner_id {
+                out.push(a.clone())
+            }
+        }
+        move out
+    }
+
+    fn count_audits(store: MemoryPandoraStore) -> u64 {
+        store.audits.len()
+    }
+
+    fn export_snapshot_json(
+        store: MemoryPandoraStore,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let snap = PandoraStoreSnapshot {
+            version: 1u64
+            accounts: store.accounts.clone()
+            credentials: store.credentials.clone()
+            grants: store.grants.clone()
+            services: store.services.clone()
+            audits: store.audits.clone()
+        }
+        std.json.encode(snap)
+    }
+
+    fn import_snapshot_json(
+        mut store: MemoryPandoraStore,
+        json_payload: str,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        let parsed = try std.json.decode<PandoraStoreSnapshot>(json_payload)
+        match parsed {
+            .Ok(snap) => {
+                store.accounts = snap.accounts.clone()
+                store.credentials = snap.credentials.clone()
+                store.grants = snap.grants.clone()
+                store.services = snap.services.clone()
+                store.audits = snap.audits.clone()
+                ()
+            }
+            .Err(_) => fail kloks_blood.pandora_contract.PandoraError.new(
+                .StorageFailure,
+                "Failed to decode Pandora durable store snapshot JSON",
+            )
+        }
+    }
+}
+
+// --- Canonical Supabase / PostgreSQL Durable Schema Contract ---
+
+/// Canonical SQL DDL for deploying Pandora on Supabase/PostgreSQL.
+/// Enforces owner isolation via RLS and stores ONLY encrypted credential envelopes
+/// (never encryption key material).
+pub fn supabase_canonical_schema_ddl() -> str {
+    r#"CREATE TABLE IF NOT EXISTS public.pandora_accounts (
+    account_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    label TEXT NOT NULL,
+    status TEXT NOT NULL,
+    connection_status TEXT NOT NULL,
+    categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    auth_scheme TEXT NOT NULL,
+    header_name TEXT NOT NULL,
+    capability_refs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    external_account_id TEXT,
+    organization TEXT,
+    active_credential_id TEXT,
+    verified_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE (owner_id, provider_id, alias)
+);
+CREATE TABLE IF NOT EXISTS public.pandora_credentials (
+    credential_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES public.pandora_accounts(account_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    envelope_json JSONB NOT NULL,
+    expires_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    rotated_at_ms BIGINT,
+    revoked_at_ms BIGINT
+);
+CREATE TABLE IF NOT EXISTS public.pandora_service_principals (
+    service_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    allowed_providers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    max_grant_ttl_ms BIGINT NOT NULL,
+    active BOOLEAN NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS public.pandora_grants (
+    grant_id TEXT PRIMARY KEY,
+    credential_id TEXT NOT NULL REFERENCES public.pandora_credentials(credential_id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES public.pandora_accounts(account_id) ON DELETE CASCADE,
+    account_alias TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    service_id TEXT NOT NULL REFERENCES public.pandora_service_principals(service_id),
+    purpose TEXT NOT NULL,
+    granted_scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status TEXT NOT NULL,
+    issued_at_ms BIGINT NOT NULL,
+    expires_at_ms BIGINT NOT NULL,
+    revoked_at_ms BIGINT,
+    idempotency_key TEXT,
+    UNIQUE (service_id, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS public.pandora_audit_log (
+    audit_id TEXT PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    actor_service_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    provider_id TEXT,
+    account_id TEXT,
+    credential_id TEXT,
+    grant_id TEXT,
+    detail TEXT NOT NULL
+);
+ALTER TABLE public.pandora_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_audit_log ENABLE ROW LEVEL SECURITY;"#
+}
