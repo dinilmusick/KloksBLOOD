@@ -605,4 +605,621 @@ pub fn PandoraService.remove_account<
     }
 
     let removed = svc.store.delete_account(acc.account_id)?
-// __PANDORA_SERVICE_PART_2__
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .AccountRemoved
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .None
+            grant_id: .None
+            detail: "Removed provider account ${acc.alias} and purged associated credentials"
+        },
+        Vec.new(),
+    )?
+    removed
+}
+
+pub fn PandoraService.discover_accounts<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    query: kloks_blood.pandora_contract.AccountDiscoveryQuery,
+) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    let owner_accounts = svc.store.list_accounts_by_owner(query.owner_id.trim())?
+    let out: Vec<kloks_blood.pandora_contract.ProviderAccountRecord> = Vec.new()
+    for acc in owner_accounts {
+        let ok = true
+        if !query.include_disabled && acc.status != .Active {
+            ok = false
+        }
+        if ok {
+            if query.provider_id is .Some(pid) {
+                if acc.provider_id != kloks_blood.pandora_contract.normalize_id(pid) {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            if query.alias is .Some(a) {
+                if acc.alias != a.trim() {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            if query.label is .Some(lbl) {
+                if acc.label != lbl.trim() {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            if query.category is .Some(cat) {
+                if !acc.has_category(cat) {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            out.push(acc.clone())
+        }
+    }
+    move out
+}
+
+pub fn PandoraService.list_accounts<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    svc.store.list_accounts_by_owner(owner_id.trim())?
+}
+
+// ============================================================================
+// SUBSYSTEM B: SECURE CREDENTIAL VAULT
+// ============================================================================
+
+priv fn PandoraService.encrypt_secret_payload<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    aad: str,
+    nonce_hex: str,
+    primary: str,
+    secondary: Option<str>,
+) -> kloks_blood.pandora_contract.EncryptedEnvelope fails { kloks_blood.pandora_contract.PandoraError } {
+    let secrets: Vec<str> = [primary.clone()]
+    if secondary is .Some(sec2) {
+        secrets.push(sec2.clone())
+    }
+    let key_id_res = try svc.kms.active_key_id()
+    let key_id = match key_id_res {
+        .Ok(kid) => kid
+        .Err(e) => fail sanitize_error_with_secrets(e, secrets)
+    }
+    let key_mat_res = try svc.kms.get_key_material(key_id)
+    let key_material = match key_mat_res {
+        .Ok(km) => km
+        .Err(e) => fail sanitize_error_with_secrets(e, secrets)
+    }
+    let payload = VaultSecretPayload {
+        primary: primary.clone()
+        secondary: opt_str_clone(secondary)
+    }
+    let plaintext = std.json.encode(payload)
+    let enc_res = try svc.cipher.encrypt(kloks_blood.pandora_storage.CipherEncryptInput {
+        key_id: key_id
+        key_material: key_material
+        aad: aad.clone()
+        nonce_hex: nonce_hex.clone()
+        plaintext: plaintext
+    })
+    match enc_res {
+        .Ok(env) => env
+        .Err(e) => fail sanitize_error_with_secrets(e, secrets)
+    }
+}
+
+priv fn PandoraService.decrypt_credential_record<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    rec: kloks_blood.pandora_contract.StoredCredentialRecord,
+) -> VaultSecretPayload fails { kloks_blood.pandora_contract.PandoraError } {
+    let key_material = svc.kms.get_key_material(rec.envelope.key_id)?
+    let aad = build_credential_aad(CredentialAadInput {
+        owner_id: rec.owner_id.clone()
+        account_id: rec.account_id.clone()
+        provider_id: rec.provider_id.clone()
+        credential_id: rec.credential_id.clone()
+        version: rec.version
+    })
+    let plaintext = svc.cipher.decrypt(kloks_blood.pandora_storage.CipherDecryptInput {
+        key_material: key_material
+        aad: aad
+        envelope: rec.envelope.clone()
+    })?
+    let decoded = try std.json.decode<VaultSecretPayload>(plaintext)
+    match decoded {
+        .Ok(payload) => payload
+        .Err(_) => fail kloks_blood.pandora_contract.PandoraError.new(
+            .DecryptionFailed,
+            "Decrypted vault payload is malformed",
+        )
+    }
+}
+
+pub fn PandoraService.register_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.RegisterCredentialRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.CredentialRef fails { kloks_blood.pandora_contract.PandoraError } {
+    let secrets: Vec<str> = [req.secret_value.clone()]
+    if req.secondary_secret is .Some(s2) {
+        secrets.push(s2.clone())
+    }
+    if req.secret_value.trim().is_empty() {
+        fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .InvalidCredential,
+            "Credential secret value must not be empty",
+            secrets,
+        )
+    }
+    if req.expires_at_ms is .Some(exp) {
+        if exp <= now_ms {
+            fail kloks_blood.pandora_contract.PandoraError.sanitized(
+                .InvalidRequest,
+                "Credential expiry timestamp must be in the future",
+                secrets,
+            )
+        }
+    }
+
+    let acc = svc.get_account(req.owner_id, req.account_id)?
+    if acc.status != .Active {
+        fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .AccountDisabled,
+            "Cannot register credential for inactive account ${acc.account_id}",
+            secrets,
+        )
+    }
+
+    let existing_creds = svc.store.list_credentials_for_account(acc.account_id)?
+    let next_version = existing_creds.len() + 1u64
+    let credential_id = svc.next_id("cred", now_ms)
+    let nonce_hex = kloks_blood.pandora_contract.fnv1a64_hex(
+        "nonce|${credential_id}|${now_ms}|${next_version}",
+    )
+    let aad = build_credential_aad(CredentialAadInput {
+        owner_id: acc.owner_id.clone()
+        account_id: acc.account_id.clone()
+        provider_id: acc.provider_id.clone()
+        credential_id: credential_id.clone()
+        version: next_version
+    })
+    let envelope = svc.encrypt_secret_payload(
+        aad,
+        nonce_hex,
+        req.secret_value,
+        opt_str_clone(req.secondary_secret),
+    )?
+
+    // Mark any prior Active credential as Rotated
+    for old_c in existing_creds {
+        if old_c.status == .Active {
+            let rotated = old_c.clone()
+            rotated.status = .Rotated
+            rotated.rotated_at_ms = .Some(now_ms)
+            svc.store.save_credential(rotated)?
+        }
+    }
+
+    let scopes: Vec<str> = if req.scopes.is_empty() { ["*"] } else { req.scopes.clone() }
+    let record = kloks_blood.pandora_contract.StoredCredentialRecord {
+        credential_id: credential_id.clone()
+        account_id: acc.account_id.clone()
+        owner_id: acc.owner_id.clone()
+        provider_id: acc.provider_id.clone()
+        version: next_version
+        status: .Active
+        scopes: scopes
+        envelope: envelope
+        expires_at_ms: req.expires_at_ms
+        created_at_ms: now_ms
+        rotated_at_ms: .None
+        revoked_at_ms: .None
+    }
+
+    svc.store.save_credential(record.clone())?
+    acc.active_credential_id = .Some(credential_id.clone())
+    acc.updated_at_ms = now_ms
+    svc.store.save_account(acc.clone())?
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .CredentialRegistered
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .Some(credential_id)
+            grant_id: .None
+            detail: "Registered encrypted credential version ${next_version} for account ${acc.alias}"
+        },
+        secrets,
+    )?
+    record.to_ref()
+}
+
+pub fn PandoraService.rotate_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.RotateCredentialRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.CredentialRef fails { kloks_blood.pandora_contract.PandoraError } {
+    let secrets: Vec<str> = [req.new_secret_value.clone()]
+    if req.new_secondary_secret is .Some(s2) {
+        secrets.push(s2.clone())
+    }
+    if req.new_secret_value.trim().is_empty() {
+        fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .InvalidCredential,
+            "Rotated credential secret must not be empty",
+            secrets,
+        )
+    }
+
+    let acc = svc.get_account(req.owner_id, req.account_id)?
+    let existing = svc.store.list_credentials_for_account(acc.account_id)?
+    if existing.is_empty() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "No existing credential found to rotate for account ${acc.account_id}",
+        )
+    }
+
+    // Inherit prior scopes unless explicitly overridden
+    let inherited_scopes: Vec<str> = ["*"]
+    for c in existing {
+        if c.status == .Active {
+            inherited_scopes = c.scopes.clone()
+        }
+    }
+    let next_scopes = match req.scopes {
+        .Some(sc) => sc.clone()
+        .None => inherited_scopes
+    }
+
+    if req.revoke_existing_grants {
+        let grants = svc.store.list_grants_for_account(acc.account_id)?
+        for g in grants {
+            if g.status == .Active {
+                let rev = g.clone()
+                rev.status = .Revoked
+                rev.revoked_at_ms = .Some(now_ms)
+                svc.store.save_grant(rev)?
+            }
+        }
+    }
+
+    let cred_ref = svc.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: req.owner_id.clone()
+            account_id: req.account_id.clone()
+            secret_value: req.new_secret_value.clone()
+            secondary_secret: opt_str_clone(req.new_secondary_secret)
+            scopes: next_scopes
+            expires_at_ms: req.expires_at_ms
+        },
+        now_ms,
+    )?
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .CredentialRotated
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .Some(cred_ref.credential_id.clone())
+            grant_id: .None
+            detail: "Rotated credential to version ${cred_ref.version} for account ${acc.alias}"
+        },
+        secrets,
+    )?
+    cred_ref
+}
+
+/// Re-encrypts an account's active credential under the current active KMS key
+/// (envelope key rotation without changing the underlying provider secret).
+pub fn PandoraService.reencrypt_active_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.CredentialRef fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(owner_id, account_id)?
+    let active_id = match acc.active_credential_id {
+        .Some(cid) => cid.clone()
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Account ${account_id} has no active credential",
+        )
+    }
+    let rec_opt = svc.store.get_credential(active_id)?
+    let rec = match rec_opt {
+        .Some(r) => r
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Active credential ${active_id} not found",
+        )
+    }
+    if rec.status != .Active {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialRevoked,
+            "Cannot re-encrypt non-active credential ${active_id}",
+        )
+    }
+
+    let payload = svc.decrypt_credential_record(rec.clone())?
+    let secrets: Vec<str> = [payload.primary.clone()]
+    if payload.secondary is .Some(s2) {
+        secrets.push(s2.clone())
+    }
+    let aad = build_credential_aad(CredentialAadInput {
+        owner_id: rec.owner_id.clone()
+        account_id: rec.account_id.clone()
+        provider_id: rec.provider_id.clone()
+        credential_id: rec.credential_id.clone()
+        version: rec.version
+    })
+    let new_nonce = kloks_blood.pandora_contract.fnv1a64_hex(
+        "rekey|${rec.credential_id}|${now_ms}|${svc.sequence}",
+    )
+    let new_env = svc.encrypt_secret_payload(
+        aad,
+        new_nonce,
+        payload.primary,
+        opt_str_clone(payload.secondary),
+    )?
+    rec.envelope = new_env
+    rec.rotated_at_ms = .Some(now_ms)
+    svc.store.save_credential(rec.clone())?
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .KeyRotated
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .Some(rec.credential_id.clone())
+            grant_id: .None
+            detail: "Re-encrypted credential ${rec.credential_id} under KMS key ${rec.envelope.key_id}"
+        },
+        secrets,
+    )?
+    rec.to_ref()
+}
+
+pub fn PandoraService.revoke_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    credential_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.CredentialRef fails { kloks_blood.pandora_contract.PandoraError } {
+    let rec_opt = svc.store.get_credential(credential_id)?
+    let rec = match rec_opt {
+        .Some(r) => r
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Credential ${credential_id} not found",
+        )
+    }
+    if rec.owner_id != owner_id.trim() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .OwnerAccessDenied,
+            "Owner isolation violation for credential ${credential_id}",
+        )
+    }
+
+    rec.status = .Revoked
+    rec.revoked_at_ms = .Some(now_ms)
+    svc.store.save_credential(rec.clone())?
+
+    // Cascade revocation to all active grants backed by this credential
+    let grants = svc.store.list_grants_for_account(rec.account_id)?
+    for g in grants {
+        if g.credential_id == rec.credential_id && g.status != .Revoked {
+            let rev_g = g.clone()
+            rev_g.status = .Revoked
+            rev_g.revoked_at_ms = .Some(now_ms)
+            svc.store.save_grant(rev_g)?
+        }
+    }
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: rec.owner_id.clone()
+            action: .CredentialRevoked
+            outcome: .Allowed
+            provider_id: .Some(rec.provider_id.clone())
+            account_id: .Some(rec.account_id.clone())
+            credential_id: .Some(rec.credential_id.clone())
+            grant_id: .None
+            detail: "Revoked credential ${rec.credential_id} and dependent grants"
+        },
+        Vec.new(),
+    )?
+    rec.to_ref()
+}
+
+pub fn PandoraService.delete_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    credential_id: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+    let rec_opt = svc.store.get_credential(credential_id)?
+    let rec = match rec_opt {
+        .Some(r) => r
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Credential ${credential_id} not found",
+        )
+    }
+    if rec.owner_id != owner_id.trim() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .OwnerAccessDenied,
+            "Owner isolation violation for credential ${credential_id}",
+        )
+    }
+
+    let _ = svc.revoke_credential(owner_id, credential_id, now_ms)?
+    let deleted = svc.store.delete_credential(credential_id)?
+
+    // Clear active_credential_id on account if it pointed to this credential
+    let acc_opt = svc.store.get_account(rec.account_id)?
+    if acc_opt is .Some(acc) {
+        if acc.active_credential_id is .Some(aid) {
+            if aid == credential_id {
+                let updated = acc.clone()
+                updated.active_credential_id = .None
+                updated.updated_at_ms = now_ms
+                svc.store.save_account(updated)?
+            }
+        }
+    }
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: rec.owner_id.clone()
+            action: .CredentialDeleted
+            outcome: .Allowed
+            provider_id: .Some(rec.provider_id.clone())
+            account_id: .Some(rec.account_id.clone())
+            credential_id: .Some(rec.credential_id.clone())
+            grant_id: .None
+            detail: "Deleted encrypted credential record ${rec.credential_id}"
+        },
+        Vec.new(),
+    )?
+    deleted
+}
+
+/// Returns ONLY non-secret CredentialRef metadata — never exposes plaintext or raw vault.
+pub fn PandoraService.list_credential_refs<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+) -> Vec<kloks_blood.pandora_contract.CredentialRef> fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(owner_id, account_id)?
+    let creds = svc.store.list_credentials_for_account(acc.account_id)?
+    let refs: Vec<kloks_blood.pandora_contract.CredentialRef> = Vec.new()
+    for c in creds {
+        refs.push(c.to_ref())
+    }
+    move refs
+}
+
+// ============================================================================
+// SUBSYSTEM C: ACCOUNT ACCESS BROKER
+// ============================================================================
+
+pub fn PandoraService.register_service<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.RegisterServiceRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ServicePrincipal fails { kloks_blood.pandora_contract.PandoraError } {
+    let sid = kloks_blood.pandora_contract.normalize_id(req.service_id)
+    let owner_id = req.owner_id.trim()
+    if sid.is_empty() || owner_id.is_empty() || req.auth_token.len() < 8u64 {
+        fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .InvalidRequest,
+            "service_id, owner_id, and auth_token (>= 8 chars) are required",
+            [req.auth_token.clone()],
+        )
+    }
+    let max_ttl = if req.max_grant_ttl_ms == 0u64 {
+        kloks_blood.pandora_contract.PANDORA_DEFAULT_GRANT_TTL_MS
+    } else if req.max_grant_ttl_ms > kloks_blood.pandora_contract.PANDORA_MAX_GRANT_TTL_MS {
+        kloks_blood.pandora_contract.PANDORA_MAX_GRANT_TTL_MS
+    } else {
+        req.max_grant_ttl_ms
+    }
+
+    let principal = kloks_blood.pandora_contract.ServicePrincipal {
+        service_id: sid.clone()
+        display_name: if req.display_name.trim().is_empty() { sid.clone() } else { req.display_name.trim() }
+        owner_id: owner_id.clone()
+        token_hash: kloks_blood.pandora_contract.fnv1a64_hex("svc|${sid}|${req.auth_token}")
+        allowed_providers: normalize_vec(req.allowed_providers)
+        allowed_categories: req.allowed_categories.clone()
+        allowed_scopes: req.allowed_scopes.clone()
+        max_grant_ttl_ms: max_ttl
+        active: true
+    }
+
+    svc.store.save_service(principal.clone())?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: owner_id
+            action: .ServiceRegistered
+            outcome: .Allowed
+            provider_id: .None
+            account_id: .None
+            credential_id: .None
+            grant_id: .None
+// __PANDORA_SERVICE_PART_3__
