@@ -552,12 +552,12 @@ impl<
     }
 
     fn is_healthy(gw: Self) -> bool {
-        let h = try {
-            gw.engine.health()?
+        try {
+            let h = gw.engine.health()?
+            h.healthy
         } catch {
-            _ => return false
+            kloks_blood.karma_contract.KarmaEngineError { .. } => false
         }
-        h.healthy
     }
 
     fn delegated_count(gw: Self) -> u64 {
