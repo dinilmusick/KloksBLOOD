@@ -1,0 +1,461 @@
+namespace kloks_blood.karma_tests
+
+// Deterministic test suite for Kloks Karma Generalized Compute Execution Engine.
+// Covers:
+//   - Internal Gravity routing, compatibility, quotas, and no-fallback invariants
+//   - Pandora scoped grant acquisition, scope/auth/owner enforcement, grant revocation
+//   - Real KloksBLOOD provider service dispatch (GitHub, GitLab, Cloudflare, Supabase,
+//     plus explicit non-compute boundaries for Backblaze & Neon)
+//   - Contract tests for all 6 adapter families (ATAX Remote Native, Cloud Sandbox,
+//     Non-Repo CI, Repo CI, Edge Serverless, Persistent Hosting + FMRL gate)
+//   - Async dispatch, worker claiming, worker crash/lease recovery, retries,
+//     idempotency, cancellation, timeout, artifact verification, secret redaction,
+//     durable snapshot persistence, Supabase REST adapter, and fault injection
+//   - std.Tape property tests and exhaustive lifecycle FSM verification.
+
+// ---------------------------------------------------------------------------
+// 1. Deterministic External Adapter Mock (All Non-Core Adapter Families)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct MockExternalAdapter {
+    pub fail_first_n: u64
+    pub fail_retryable: bool
+    pub async_mode: bool
+    pub poll_step: u64
+    pub emit_secret_in_log: bool
+    pub emit_artifact: bool
+    pub emit_invalid_artifact_hash: bool
+    pub dispatch_count: u64
+    pub cancel_count: u64
+}
+
+fn MockExternalAdapter.new() -> MockExternalAdapter {
+    MockExternalAdapter {
+        fail_first_n: 0u64
+        fail_retryable: true
+        async_mode: false
+        poll_step: 0u64
+        emit_secret_in_log: false
+        emit_artifact: false
+        emit_invalid_artifact_hash: false
+        dispatch_count: 0u64
+        cancel_count: 0u64
+    }
+}
+
+impl kloks_blood.karma_adapters.KarmaExternalAdapter for MockExternalAdapter {
+    fn supports_provider(adapter: Self, provider: str) -> bool {
+        let _ = adapter
+        let p = kloks_blood.karma.normalize_provider_name(provider)
+        p == "atax_remote" || p == "local_worker" || p == "remote_native"
+            || p == "daytona" || p == "e2b" || p == "modal" || p == "blaxel"
+            || p == "circleci" || p == "semaphore" || p == "buildkite" || p == "appveyor"
+            || p == "gitea_actions"
+            || p == "render" || p == "fly" || p == "railway" || p == "fmrl"
+    }
+
+    fn dispatch_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaDispatchRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        // Verify PandoraSingleGrantResolver yields a valid scoped credential grant
+        let _grant = try {
+            kloks_blood.provider_contract.PandoraCredentialResolver.resolve_grant(
+                resolver,
+                kloks_blood.provider_contract.PandoraCredentialRef {
+                    provider_id: kloks_blood.karma_adapters.normalize_canonical_provider(req.provider)
+                    account_alias: req.account_alias.clone()
+                    account_id: .None
+                    requested_scopes: Vec.new()
+                },
+                req.now_ms,
+            )?
+        } catch {
+            pe => fail kloks_blood.karma_adapters.map_provider_error(req.provider, pe)
+        }
+
+        adapter.dispatch_count = adapter.dispatch_count + 1u64
+        if adapter.dispatch_count <= adapter.fail_first_n {
+            fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .ProviderUnavailable,
+                "Transient external provider error (ghp_leaked_diag_should_redact)",
+                adapter.fail_retryable,
+                req.provider,
+                "HTTP 503 with Bearer secret_token_xyz",
+            )
+        }
+
+        let logs: Vec<str> = Vec.new()
+        logs.push("Dispatched ${req.execution_id} to ${req.provider} (${req.adapter_family})")
+        if adapter.emit_secret_in_log {
+            logs.push("DEBUG Authorization: Bearer super_secret_token_999")
+        }
+
+        let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if adapter.emit_artifact && !adapter.async_mode {
+            arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "art-${req.execution_id}"
+                execution_id: req.execution_id.clone()
+                owner_id: req.owner_id.clone()
+                name: "build-output.tar.gz"
+                storage_ref: "hydra://artifacts/${req.execution_id}/build-output.tar.gz"
+                sha256_hex: if adapter.emit_invalid_artifact_hash {
+                    "not-a-valid-sha256"
+                } else {
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+                size_bytes: 4096u64
+                media_type: "application/gzip"
+                verified: true
+                created_at_ms: req.now_ms
+            })
+        }
+
+        let state = if adapter.async_mode {
+            kloks_blood.karma_contract.KarmaLifecycleState.Dispatched
+        } else {
+            kloks_blood.karma_contract.KarmaLifecycleState.Succeeded
+        }
+        kloks_blood.karma_adapters.KarmaDispatchOutcome {
+            external_run_id: "ext-${req.provider}-${adapter.dispatch_count}"
+            state: state
+            exit_code: if adapter.async_mode { .None } else { .Some(0i64) }
+            output_summary: .Some("Executed on ${req.provider}")
+            reference_url: .Some("https://${req.provider}.example/runs/${req.execution_id}")
+            logs: move logs
+            artifacts: move arts
+        }
+    }
+
+    fn poll_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaPollRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = move resolver
+        adapter.poll_step = adapter.poll_step + 1u64
+        let logs: Vec<str> = Vec.new()
+        let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if adapter.poll_step == 1u64 {
+            logs.push("Async workload ${req.external_run_id} running (50%)")
+            return kloks_blood.karma_adapters.KarmaPollOutcome {
+                state: .Running
+                exit_code: .None
+                output_summary: .Some("Running on ${req.provider}")
+                logs: move logs
+                artifacts: move arts
+            }
+        }
+        logs.push("Async workload ${req.external_run_id} finished")
+        if adapter.emit_artifact {
+            arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "art-async-${req.execution_id}"
+                execution_id: req.execution_id.clone()
+                owner_id: req.owner_id.clone()
+                name: "result.bin"
+                storage_ref: "hydra://artifacts/${req.execution_id}/result.bin"
+                sha256_hex: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                size_bytes: 2048u64
+                media_type: "application/octet-stream"
+                verified: true
+                created_at_ms: req.now_ms
+            })
+        }
+        kloks_blood.karma_adapters.KarmaPollOutcome {
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Completed on ${req.provider}")
+            logs: move logs
+            artifacts: move arts
+        }
+    }
+
+    fn cancel_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaCancelRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = req
+        let _ = move resolver
+        adapter.cancel_count = adapter.cancel_count + 1u64
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Test Fixture Builders (Pandora + Gravity + KarmaEngine)
+// ---------------------------------------------------------------------------
+
+fn register_pandora_provider_account(
+    mut pandora: kloks_blood.pandora_service.PandoraService<
+        kloks_blood.pandora_storage.MemoryPandoraStore,
+        kloks_blood.pandora_storage.InMemoryKms,
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+    >,
+    owner_id: str,
+    provider_id: str,
+    alias: str,
+    secret_val: str,
+    move scopes: Vec<str>,
+    now_ms: u64,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    let cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    cats.push(.Compute)
+    cats.push(.Deployment)
+    cats.push(.SourceControl)
+    cats.push(.ObjectStorage)
+    let acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: owner_id.clone()
+            provider_id: provider_id.clone()
+            alias: alias.clone()
+            label: "${provider_id}-${alias}"
+            categories: move cats
+            auth_scheme: .BearerToken
+            header_name: "Authorization"
+            capability_refs: ["${provider_id}.execute"]
+            metadata: Vec.new()
+            organization: .Some("kloks-org")
+        },
+        now_ms,
+    )?
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: owner_id.clone()
+            account_id: acc.account_id
+            secret_value: secret_val.clone()
+            secondary_secret: .None
+            scopes: move scopes
+            expires_at_ms: .Some(now_ms + 36000000u64)
+        },
+        now_ms,
+    )?
+    ()
+}
+
+fn setup_pandora_for_karma(
+    now_ms: u64,
+) -> kloks_blood.pandora_service.PandoraService<
+    kloks_blood.pandora_storage.MemoryPandoraStore,
+    kloks_blood.pandora_storage.InMemoryKms,
+    kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+> fails { kloks_blood.pandora_contract.PandoraError } {
+    let pstore = kloks_blood.pandora_storage.MemoryPandoraStore.new()
+    let kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+        "karma-kms-key-001",
+        "karma-test-master-key-material-32bytes!",
+        now_ms,
+    )
+    let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
+    let pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
+
+    // Register Karma as an authorized Pandora service consumer
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "karma-engine"
+            display_name: "Karma Compute Engine"
+            owner_id: "owner-1"
+            auth_token: "karma-pandora-tok"
+            allowed_providers: ["github", "gitlab", "cloudflare", "supabase", "backblaze", "neon", "daytona", "e2b", "atax_remote", "circleci", "gitea_actions", "render", "fmrl"]
+            allowed_categories: [.Compute, .Deployment, .SourceControl, .ObjectStorage]
+            allowed_scopes: ["actions:write", "actions:read", "repo:read", "api", "read_api", "workers:edit", "functions:write", "listBuckets", "readFiles", "db:read", "sandbox:run", "compute:exec", "ci:run", "host:deploy"]
+            max_grant_ttl_ms: 3600000u64
+        },
+        now_ms,
+    )?
+
+    // Register accounts for core providers + external compute providers under owner-1
+    let gh_scopes: Vec<str> = Vec.new()
+    gh_scopes.push("actions:write")
+    gh_scopes.push("actions:read")
+    gh_scopes.push("repo:read")
+    register_pandora_provider_account(mut pandora, "owner-1", "github", "GH_MAIN", "ghp_test_secret_token_111", move gh_scopes, now_ms)?
+
+    let gl_scopes: Vec<str> = Vec.new()
+    gl_scopes.push("api")
+    gl_scopes.push("read_api")
+    register_pandora_provider_account(mut pandora, "owner-1", "gitlab", "GL_MAIN", "glpat-test-secret-222", move gl_scopes, now_ms)?
+
+    let cf_scopes: Vec<str> = Vec.new()
+    cf_scopes.push("workers:edit")
+    register_pandora_provider_account(mut pandora, "owner-1", "cloudflare", "CF_MAIN", "cf_secret_token_333", move cf_scopes, now_ms)?
+
+    let sb_scopes: Vec<str> = Vec.new()
+    sb_scopes.push("functions:write")
+    register_pandora_provider_account(mut pandora, "owner-1", "supabase", "SB_MAIN", "sb_secret_token_444", move sb_scopes, now_ms)?
+
+    let b2_scopes: Vec<str> = Vec.new()
+    b2_scopes.push("listBuckets")
+    b2_scopes.push("readFiles")
+    register_pandora_provider_account(mut pandora, "owner-1", "backblaze", "B2_MAIN", "b2_secret_token_555", move b2_scopes, now_ms)?
+
+    let neon_scopes: Vec<str> = Vec.new()
+    neon_scopes.push("db:read")
+    register_pandora_provider_account(mut pandora, "owner-1", "neon", "NEON_MAIN", "neon_secret_token_666", move neon_scopes, now_ms)?
+
+    let day_scopes: Vec<str> = Vec.new()
+    day_scopes.push("sandbox:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "daytona", "DAYTONA_MAIN", "daytona_secret_777", move day_scopes, now_ms)?
+
+    let e2b_scopes: Vec<str> = Vec.new()
+    e2b_scopes.push("sandbox:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "e2b", "E2B_MAIN", "e2b_secret_888", move e2b_scopes, now_ms)?
+
+    let atax_scopes: Vec<str> = Vec.new()
+    atax_scopes.push("compute:exec")
+    register_pandora_provider_account(mut pandora, "owner-1", "atax_remote", "ATAX_NATIVE_1", "atax_secret_999", move atax_scopes, now_ms)?
+
+    let ci_scopes: Vec<str> = Vec.new()
+    ci_scopes.push("ci:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "circleci", "CIRCLE_MAIN", "circle_secret_101", move ci_scopes, now_ms)?
+
+    let gitea_scopes: Vec<str> = Vec.new()
+    gitea_scopes.push("ci:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "gitea_actions", "GITEA_MAIN", "gitea_secret_102", move gitea_scopes, now_ms)?
+
+    let render_scopes: Vec<str> = Vec.new()
+    render_scopes.push("host:deploy")
+    register_pandora_provider_account(mut pandora, "owner-1", "render", "RENDER_MAIN", "render_secret_103", move render_scopes, now_ms)?
+
+    let fmrl_scopes: Vec<str> = Vec.new()
+    fmrl_scopes.push("compute:exec")
+    register_pandora_provider_account(mut pandora, "owner-1", "fmrl", "FMRL_EXPLICIT_1", "fmrl_secret_104", move fmrl_scopes, now_ms)?
+
+    move pandora
+}
+
+fn all_kinds() -> Vec<kloks_blood.karma.KarmaWorkloadKind> {
+    let ks: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    ks.push(.Code)
+    ks.push(.Script)
+    ks.push(.Command)
+    ks.push(.BuildTest)
+    ks.push(.Artifact)
+    ks.push(.Deploy)
+    move ks
+}
+
+priv fn make_resource(
+    id: str,
+    provider: str,
+    alias: str,
+    family: kloks_blood.karma.KarmaAdapterFamily,
+    healthy: bool,
+    quota: u64,
+    reliability: f64,
+    repo_only: bool,
+    edge_only: bool,
+) -> kloks_blood.karma_contract.KarmaResourceCandidate {
+    kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: id.clone()
+        provider: provider.clone()
+        account_alias: alias.clone()
+        profile_id: "profile-${provider}"
+        adapter_id: "adapter-${provider}-v1"
+        adapter_family: family
+        supported_kinds: all_kinds()
+        healthy: healthy
+        available_quota: quota
+        max_cpu_millicores: 4000u64
+        max_memory_mb: 8192u64
+        supports_gpu: false
+        repo_scoped_only: repo_only
+        lightweight_edge_only: edge_only
+        reliability_score: reliability
+        cost_score: 0.8f64
+        latency_score: 0.8f64
+    }
+}
+
+fn setup_karma_engine(
+    move dispatcher: kloks_blood.karma_adapters.KloksScriptedDispatcher<MockExternalAdapter>,
+    now_ms: u64,
+) -> kloks_blood.karma_engine.KarmaEngine<
+    kloks_blood.karma_storage.InMemoryKarmaStore,
+    kloks_blood.pandora_storage.MemoryPandoraStore,
+    kloks_blood.pandora_storage.InMemoryKms,
+    kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+    kloks_blood.karma_adapters.KloksScriptedDispatcher<MockExternalAdapter>,
+> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let kstore = kloks_blood.karma_storage.InMemoryKarmaStore.new()
+    let gravity = try {
+        kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(.NoCompatibleResource, "gravity init failed", false)
+    }
+    let pandora = try {
+        setup_pandora_for_karma(now_ms)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(.UnauthorizedCaller, "pandora init failed", false)
+    }
+
+    let engine = kloks_blood.karma_engine.KarmaEngine.new(
+        move kstore,
+        move gravity,
+        move pandora,
+        move dispatcher,
+        "karma-engine",
+        "karma-pandora-tok",
+    )
+
+    // Register caller policy for consumer apps
+    let owners: Vec<str> = Vec.new()
+    owners.push("owner-1")
+    engine.register_caller(kloks_blood.karma_contract.KarmaCallerPolicy {
+        service_id: "techne-orchestrator"
+        auth_token: "techne-secret-tok"
+        allowed_owners: move owners
+        allowed_kinds: all_kinds()
+        max_timeout_ms: 600000u64
+        enabled: true
+    })?
+
+    // Register default execution workers
+    engine.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-primary"
+        supported_families: Vec.new()
+        supported_providers: Vec.new()
+        max_concurrency: 4u64
+        active_jobs: 0u64
+        healthy: true
+    })?
+    engine.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-backup"
+        supported_families: Vec.new()
+        supported_providers: Vec.new()
+        max_concurrency: 4u64
+        active_jobs: 0u64
+        healthy: true
+    })?
+
+    move engine
+}
+
+fn base_submission(owner_id: str) -> kloks_blood.karma_contract.WorkloadSubmission {
+    kloks_blood.karma_contract.WorkloadSubmission {
+        auth: kloks_blood.karma_contract.KarmaCallerAuth {
+            service_id: "techne-orchestrator"
+            owner_id: owner_id.clone()
+            auth_token: "techne-secret-tok"
+        }
+        idempotency_key: .None
+        workload_kind: .Code
+        runtime: "blood"
+        entrypoint: "main.blood"
+        source_code: .Some("fn main() { }")
+        input_refs: Vec.new()
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements.standard()
+        env_vars: Vec.new()
+        secret_refs: Vec.new()
+        required_provider_scopes: Vec.new()
+        expected_artifacts: Vec.new()
+        timeout_ms: 60000u64
+        async_preferred: false
+        max_retries: 2u64
+        routing: kloks_blood.karma_contract.KarmaRoutingConstraints.default()
+    }
+}
+
+// __KARMA_TESTS_PART2__
