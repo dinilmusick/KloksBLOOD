@@ -1,0 +1,640 @@
+namespace kloks_blood.hydrive
+
+// Kloks Hydrive Service — Folder-First Explorer & Per-Hydrive Catalogue Service
+// Consolidated from dinilmusick/ATAX PR #2092 as a reusable storage/catalogue service.
+
+pub const HYDRA_CATALOGUE_SCHEMA_VERSION: u64 = 1u64
+
+@derive(Copy, Eq, Show)
+pub enum HydriveError {
+    InvalidInput
+    ForbiddenCredentials
+    DriveNotFound
+    DuplicateDrive
+    DuplicateCatalogueBinding
+    SharedCatalogueTargetForbidden
+    InvalidLifecycleTransition
+    FolderNotFound
+    DuplicateFolder
+    FolderCycleDetected
+    OwnerAccessDenied
+    ProviderIndependenceViolation
+    AssetNotFound
+}
+
+@derive(Copy, Eq, Show)
+pub enum HydraCategory {
+    Git
+    Bucket
+    Database
+    Physical
+}
+
+@derive(Copy, Eq, Show)
+pub enum HydraLayoutRole {
+    Primary
+    Mirror
+    PhysicalMirror
+}
+
+@derive(Copy, Eq, Show)
+pub enum CatalogueProvider {
+    SupabaseDb
+    Neon
+}
+
+@derive(Copy, Eq, Show)
+pub enum CatalogueConnectionStatus {
+    AwaitingAccount
+    AwaitingDatabase
+    Connected
+    Degraded
+    Disabled
+}
+
+@derive(Show)
+pub struct HydraDrive {
+    pub drive_id: str
+    pub owner_subject: str
+    pub display_name: str
+}
+
+@derive(Show)
+pub struct HydraCatalogueBinding {
+    pub binding_id: str
+    pub drive_id: str
+    pub owner_subject: str
+    pub provider: CatalogueProvider
+    pub account_alias: str
+    pub external_database_ref: Option<str>
+    pub schema_version: u64
+    pub connection_status: CatalogueConnectionStatus
+    pub verified: bool
+}
+
+@derive(Show)
+pub struct HydraFolder {
+    pub folder_id: str
+    pub drive_id: str
+    pub owner_subject: str
+    pub parent_folder_id: Option<str>
+    pub name: str
+    pub default_category: Option<HydraCategory>
+    pub desired_replicas: u64
+}
+
+@derive(Show)
+pub struct HydraShard {
+    pub shard_id: str
+    pub drive_id: str
+    pub role: HydraLayoutRole
+    pub category: HydraCategory
+    pub provider_family: str
+    pub total_bytes: Option<u64>
+    pub used_bytes: Option<u64>
+}
+
+@derive(Show)
+pub struct HydraAssetPlacement {
+    pub asset_id: str
+    pub drive_id: str
+    pub folder_id: str
+    pub owner_subject: str
+    pub logical_path: str
+    pub classification: HydraCategory
+    pub primary_shard_id: str
+    pub verified_replica_shard_ids: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub struct HydraCapacitySummary {
+    pub verified_shard_count: u64
+    pub unknown_shard_count: u64
+    pub total_bytes: Option<u64>
+    pub used_bytes: Option<u64>
+    pub available_bytes: Option<u64>
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push_char(std.text.Char(c + 32u32))
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+priv fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+fn contains_ci(haystack: str, needle: str) -> bool {
+    ascii_lower(haystack).contains(ascii_lower(needle))
+}
+
+/// Guard ensuring no connection strings, passwords, API keys, or tokens
+/// are ever persisted in Hydrive catalogue bindings or metadata.
+pub fn has_forbidden_credential(value: str) -> bool {
+    if contains_ci(value, "postgres://")
+        || contains_ci(value, "postgresql://")
+        || contains_ci(value, "password=")
+        || contains_ci(value, "api_key=")
+        || contains_ci(value, "secret=")
+        || contains_ci(value, "token=")
+        || value.starts_with("ghp_")
+        || value.starts_with("sk-")
+        || value.starts_with("sbp_")
+    {
+        return true
+    }
+    false
+}
+
+pub fn catalogue_provider_key(p: CatalogueProvider) -> str {
+    match p {
+        .SupabaseDb => "supabase_db"
+        .Neon => "neon"
+    }
+}
+
+pub fn build_catalogue_target_key(
+    provider: CatalogueProvider,
+    account_alias: str,
+    external_database_ref: str,
+) -> str {
+    let p = catalogue_provider_key(provider)
+    let a = ascii_lower(account_alias.trim())
+    let d = ascii_lower(external_database_ref.trim())
+    "${p}:${a}:${d}"
+}
+
+/// H1 Provider-Independence invariant: primary and mirror shards must not
+/// share the same provider family (e.g. GitHub primary + GitHub mirror is forbidden).
+pub fn validate_provider_independence(shards: Vec<HydraShard>) -> () fails { HydriveError } {
+    for i in 0..shards.len() {
+        if shards[i].role == .Primary {
+            let pf = ascii_lower(shards[i].provider_family.trim())
+            for j in 0..shards.len() {
+                if shards[j].role != .Primary {
+                    let mf = ascii_lower(shards[j].provider_family.trim())
+                    if pf.len() > 0u64 && pf == mf {
+                        fail .ProviderIndependenceViolation
+                    }
+                }
+            }
+        }
+    }
+    ()
+}
+
+/// Compute capacity summary across shards while preserving unknown values as `None`
+/// (never collapsing unknown capacity to zero).
+pub fn compute_capacity_summary(shards: Vec<HydraShard>) -> HydraCapacitySummary {
+    let verified = 0u64
+    let unknown = 0u64
+    let sum_total = 0u64
+    let sum_used = 0u64
+
+    for i in 0..shards.len() {
+        match shards[i].total_bytes {
+            .Some(t) => match shards[i].used_bytes {
+                .Some(u) => {
+                    verified += 1u64
+                    sum_total = sum_total + t
+                    sum_used = sum_used + u
+                }
+                .None => {
+                    unknown += 1u64
+                }
+            }
+            .None => {
+                unknown += 1u64
+            }
+        }
+    }
+
+    if verified == 0u64 {
+        return HydraCapacitySummary {
+            verified_shard_count: 0u64
+            unknown_shard_count: unknown
+            total_bytes: .None
+            used_bytes: .None
+            available_bytes: .None
+        }
+    }
+
+    let avail = if sum_total >= sum_used { sum_total - sum_used } else { 0u64 }
+    HydraCapacitySummary {
+        verified_shard_count: verified
+        unknown_shard_count: unknown
+        total_bytes: .Some(sum_total)
+        used_bytes: .Some(sum_used)
+        available_bytes: .Some(avail)
+    }
+}
+
+/// Reusable Hydrive Service for folder-first storage exploration,
+/// per-Hydrive catalogue bindings, H1 provider-independence, and replica tracking.
+pub struct HydriveService {
+    pub drives: Vec<HydraDrive>
+    pub bindings: Vec<HydraCatalogueBinding>
+    pub folders: Vec<HydraFolder>
+    pub shards: Vec<HydraShard>
+    pub assets: Vec<HydraAssetPlacement>
+}
+
+pub fn HydriveService.new() -> HydriveService {
+    HydriveService {
+        drives: Vec.new()
+        bindings: Vec.new()
+        folders: Vec.new()
+        shards: Vec.new()
+        assets: Vec.new()
+    }
+}
+
+fn find_drive_idx(svc: HydriveService, drive_id: str) -> Option<u64> {
+    for i in 0..svc.drives.len() {
+        if svc.drives[i].drive_id == drive_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_binding_idx(svc: HydriveService, drive_id: str) -> Option<u64> {
+    for i in 0..svc.bindings.len() {
+        if svc.bindings[i].drive_id == drive_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_folder_idx(svc: HydriveService, folder_id: str) -> Option<u64> {
+    for i in 0..svc.folders.len() {
+        if svc.folders[i].folder_id == folder_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_asset_idx(svc: HydriveService, asset_id: str) -> Option<u64> {
+    for i in 0..svc.assets.len() {
+        if svc.assets[i].asset_id == asset_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn HydriveService.register_drive(
+    mut svc: HydriveService,
+    drive_id: str,
+    owner_subject: str,
+    display_name: str,
+) -> () fails { HydriveError } {
+    if drive_id.trim().len() == 0u64 || owner_subject.trim().len() == 0u64 {
+        fail .InvalidInput
+    }
+    if find_drive_idx(svc, drive_id) is .Some(_) {
+        fail .DuplicateDrive
+    }
+    svc.drives.push(HydraDrive {
+        drive_id: drive_id.clone()
+        owner_subject: owner_subject.clone()
+        display_name: display_name.clone()
+    })
+    ()
+}
+
+/// Bind one independent metadata catalogue account to a Hydrive.
+/// Enforces:
+/// - Unique binding per `drive_id`
+/// - No raw credentials in `account_alias` or `external_database_ref`
+/// - No two Hydrives silently sharing the same external catalogue target
+/// - Starts in `AwaitingDatabase` when account is selected (never auto-provisions)
+pub fn HydriveService.bind_catalogue(
+    mut svc: HydriveService,
+    binding_id: str,
+    drive_id: str,
+    owner_subject: str,
+    provider: CatalogueProvider,
+    account_alias: str,
+    external_database_ref: Option<str>,
+) -> CatalogueConnectionStatus fails { HydriveError } {
+    let didx = match find_drive_idx(svc, drive_id) {
+        .Some(i) => i
+        .None => fail .DriveNotFound
+    }
+    if svc.drives[didx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    if find_binding_idx(svc, drive_id) is .Some(_) {
+        fail .DuplicateCatalogueBinding
+    }
+    if binding_id.trim().len() == 0u64 || account_alias.trim().len() == 0u64 {
+        fail .InvalidInput
+    }
+    if has_forbidden_credential(account_alias) {
+        fail .ForbiddenCredentials
+    }
+    if external_database_ref is .Some(ref_str) {
+        if has_forbidden_credential(ref_str) {
+            fail .ForbiddenCredentials
+        }
+        let target_key = build_catalogue_target_key(provider, account_alias, ref_str)
+        for i in 0..svc.bindings.len() {
+            if svc.bindings[i].external_database_ref is .Some(other_ref) {
+                let other_key = build_catalogue_target_key(
+                    svc.bindings[i].provider,
+                    svc.bindings[i].account_alias,
+                    other_ref,
+                )
+                if other_key == target_key {
+                    fail .SharedCatalogueTargetForbidden
+                }
+            }
+        }
+    }
+
+    let initial_status: CatalogueConnectionStatus = .AwaitingDatabase
+    svc.bindings.push(HydraCatalogueBinding {
+        binding_id: binding_id.clone()
+        drive_id: drive_id.clone()
+        owner_subject: owner_subject.clone()
+        provider: provider
+        account_alias: account_alias.clone()
+        external_database_ref: clone_opt_str(external_database_ref)
+        schema_version: HYDRA_CATALOGUE_SCHEMA_VERSION
+        connection_status: initial_status
+        verified: false
+    })
+    initial_status
+}
+
+/// Explicitly verify and mark an external Hydrive catalogue binding as `Connected`.
+pub fn HydriveService.verify_catalogue(
+    mut svc: HydriveService,
+    drive_id: str,
+    owner_subject: str,
+    external_database_ref: str,
+) -> CatalogueConnectionStatus fails { HydriveError } {
+    let bidx = match find_binding_idx(svc, drive_id) {
+        .Some(i) => i
+        .None => fail .DriveNotFound
+    }
+    if svc.bindings[bidx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    if external_database_ref.trim().len() == 0u64 {
+        fail .InvalidInput
+    }
+    if has_forbidden_credential(external_database_ref) {
+        fail .ForbiddenCredentials
+    }
+    let target_key = build_catalogue_target_key(
+        svc.bindings[bidx].provider,
+        svc.bindings[bidx].account_alias,
+        external_database_ref,
+    )
+    for i in 0..svc.bindings.len() {
+        if i != bidx {
+            if svc.bindings[i].external_database_ref is .Some(other_ref) {
+                let other_key = build_catalogue_target_key(
+                    svc.bindings[i].provider,
+                    svc.bindings[i].account_alias,
+                    other_ref,
+                )
+                if other_key == target_key {
+                    fail .SharedCatalogueTargetForbidden
+                }
+            }
+        }
+    }
+    svc.bindings[bidx].external_database_ref = .Some(external_database_ref.clone())
+    svc.bindings[bidx].connection_status = .Connected
+    svc.bindings[bidx].verified = true
+    .Connected
+}
+
+/// Disconnect/degrade a catalogue binding without dropping the record (preserves recovery reference).
+pub fn HydriveService.mark_catalogue_degraded(
+    mut svc: HydriveService,
+    drive_id: str,
+    owner_subject: str,
+) -> CatalogueConnectionStatus fails { HydriveError } {
+    let bidx = match find_binding_idx(svc, drive_id) {
+        .Some(i) => i
+        .None => fail .DriveNotFound
+    }
+    if svc.bindings[bidx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    svc.bindings[bidx].connection_status = .Degraded
+    svc.bindings[bidx].verified = false
+    .Degraded
+}
+
+/// Create an owner-scoped logical folder inside a Hydrive.
+pub fn HydriveService.create_folder(
+    mut svc: HydriveService,
+    folder_id: str,
+    drive_id: str,
+    owner_subject: str,
+    parent_folder_id: Option<str>,
+    name: str,
+    default_category: Option<HydraCategory>,
+    desired_replicas: u64,
+) -> () fails { HydriveError } {
+    let didx = match find_drive_idx(svc, drive_id) {
+        .Some(i) => i
+        .None => fail .DriveNotFound
+    }
+    if svc.drives[didx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    if folder_id.trim().len() == 0u64 || name.trim().len() == 0u64 {
+        fail .InvalidInput
+    }
+    if find_folder_idx(svc, folder_id) is .Some(_) {
+        fail .DuplicateFolder
+    }
+    if parent_folder_id is .Some(pid) {
+        if pid == folder_id {
+            fail .FolderCycleDetected
+        }
+        let pidx = match find_folder_idx(svc, pid) {
+            .Some(i) => i
+            .None => fail .FolderNotFound
+        }
+        if svc.folders[pidx].drive_id != drive_id || svc.folders[pidx].owner_subject != owner_subject {
+            fail .OwnerAccessDenied
+        }
+    }
+    svc.folders.push(HydraFolder {
+        folder_id: folder_id.clone()
+        drive_id: drive_id.clone()
+        owner_subject: owner_subject.clone()
+        parent_folder_id: clone_opt_str(parent_folder_id)
+        name: name.clone()
+        default_category: default_category
+        desired_replicas: desired_replicas
+    })
+    ()
+}
+
+pub fn HydriveService.list_folders(
+    svc: HydriveService,
+    drive_id: str,
+    owner_subject: str,
+) -> Vec<str> fails { HydriveError } {
+    let didx = match find_drive_idx(svc, drive_id) {
+        .Some(i) => i
+        .None => fail .DriveNotFound
+    }
+    if svc.drives[didx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    let out: Vec<str> = Vec.new()
+    for i in 0..svc.folders.len() {
+        if svc.folders[i].drive_id == drive_id && svc.folders[i].owner_subject == owner_subject {
+            out.push(svc.folders[i].folder_id.clone())
+        }
+    }
+    move out
+}
+
+pub fn HydriveService.add_shard(
+    mut svc: HydriveService,
+    move shard: HydraShard,
+) -> () fails { HydriveError } {
+    if find_drive_idx(svc, shard.drive_id) is .None {
+        fail .DriveNotFound
+    }
+    let drive_shards: Vec<HydraShard> = Vec.new()
+    for i in 0..svc.shards.len() {
+        if svc.shards[i].drive_id == shard.drive_id {
+            drive_shards.push(HydraShard {
+                shard_id: svc.shards[i].shard_id.clone()
+                drive_id: svc.shards[i].drive_id.clone()
+                role: svc.shards[i].role
+                category: svc.shards[i].category
+                provider_family: svc.shards[i].provider_family.clone()
+                total_bytes: svc.shards[i].total_bytes
+                used_bytes: svc.shards[i].used_bytes
+            })
+        }
+    }
+    drive_shards.push(HydraShard {
+        shard_id: shard.shard_id.clone()
+        drive_id: shard.drive_id.clone()
+        role: shard.role
+        category: shard.category
+        provider_family: shard.provider_family.clone()
+        total_bytes: shard.total_bytes
+        used_bytes: shard.used_bytes
+    })
+    validate_provider_independence(drive_shards)?
+    svc.shards.push(move shard)
+    ()
+}
+
+@derive(Show)
+pub struct HydraPlaceAssetInput {
+    pub asset_id: str
+    pub drive_id: str
+    pub folder_id: str
+    pub owner_subject: str
+    pub logical_path: str
+    pub classification: HydraCategory
+    pub primary_shard_id: str
+}
+
+pub fn HydriveService.place_asset(
+    mut svc: HydriveService,
+    input: HydraPlaceAssetInput,
+) -> () fails { HydriveError } {
+    let fidx = match find_folder_idx(svc, input.folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if svc.folders[fidx].drive_id != input.drive_id || svc.folders[fidx].owner_subject != input.owner_subject {
+        fail .OwnerAccessDenied
+    }
+    let empty_replicas: Vec<str> = Vec.new()
+    svc.assets.push(HydraAssetPlacement {
+        asset_id: input.asset_id.clone()
+        drive_id: input.drive_id.clone()
+        folder_id: input.folder_id.clone()
+        owner_subject: input.owner_subject.clone()
+        logical_path: input.logical_path.clone()
+        classification: input.classification
+        primary_shard_id: input.primary_shard_id.clone()
+        verified_replica_shard_ids: move empty_replicas
+    })
+    ()
+}
+
+pub fn HydriveService.record_verified_replica(
+    mut svc: HydriveService,
+    asset_id: str,
+    owner_subject: str,
+    mirror_shard_id: str,
+) -> u64 fails { HydriveError } {
+    let aidx = match find_asset_idx(svc, asset_id) {
+        .Some(i) => i
+        .None => fail .AssetNotFound
+    }
+    if svc.assets[aidx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    svc.assets[aidx].verified_replica_shard_ids.push(mirror_shard_id.clone())
+    svc.assets[aidx].verified_replica_shard_ids.len()
+}
+
+/// Returns true only when an asset's actual verified replicas meet or exceed
+/// its folder's desired replica policy (never infers protection from policy alone).
+pub fn HydriveService.is_asset_protected(
+    svc: HydriveService,
+    asset_id: str,
+    owner_subject: str,
+) -> bool fails { HydriveError } {
+    let aidx = match find_asset_idx(svc, asset_id) {
+        .Some(i) => i
+        .None => fail .AssetNotFound
+    }
+    if svc.assets[aidx].owner_subject != owner_subject {
+        fail .OwnerAccessDenied
+    }
+    let fidx = match find_folder_idx(svc, svc.assets[aidx].folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    svc.assets[aidx].verified_replica_shard_ids.len() >= svc.folders[fidx].desired_replicas
+}
+
+pub fn HydriveService.capacity_summary(svc: HydriveService, drive_id: str) -> HydraCapacitySummary {
+    let drive_shards: Vec<HydraShard> = Vec.new()
+    for i in 0..svc.shards.len() {
+        if svc.shards[i].drive_id == drive_id {
+            drive_shards.push(HydraShard {
+                shard_id: svc.shards[i].shard_id.clone()
+                drive_id: svc.shards[i].drive_id.clone()
+                role: svc.shards[i].role
+                category: svc.shards[i].category
+                provider_family: svc.shards[i].provider_family.clone()
+                total_bytes: svc.shards[i].total_bytes
+                used_bytes: svc.shards[i].used_bytes
+            })
+        }
+    }
+    compute_capacity_summary(drive_shards)
+}
