@@ -903,23 +903,7 @@ fn revoke_repo_grant<
     }
 }
 
-// Helper for executing GitHub / GitLab operations with borrowed transport via MockHttpTransport
-// or any transport that supports `FernaTransportProvider` (for clean single-ownership).
-pub trait CloneableTransportProvider {
-    type Transport: kloks_blood.provider_http.HttpTransport + std.Storable
-    fn take_transport(mut prov: Self) -> Self.Transport
-    fn return_transport(mut prov: Self, move transport: Self.Transport) -> ()
-}
-
-pub struct BoxedTransportSlot<T: kloks_blood.provider_http.HttpTransport + std.Storable> {
-    pub inner: Option<T>
-}
-
-pub fn BoxedTransportSlot.new<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
-    move transport: T,
-) -> BoxedTransportSlot<T> {
-    BoxedTransportSlot<T> { inner: .Some(move transport) }
-}
+// Transport helpers removed (direct HttpTransport ownership used by Pandora helpers).
 
 // Deterministic Mock Repository Gateway (also supports simulated Pandora auth failures
 // and exercises GitHub, GitLab, and future External provider routing).
@@ -1207,7 +1191,7 @@ impl FernaRepoGateway for MockRepoGateway {
         }
         let new_sha = kloks_blood.pandora_contract.fnv1a64_hex("${req.file_path}:${req.content}")
         let next: Vec<kloks_blood.ferna_contract.RepoFileSnapshot> = Vec.new()
-        let mut updated = false
+        let updated = false
         for i in 0u64..gw.files.len() {
             if gw.files[i].path == req.file_path {
                 next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
@@ -1325,7 +1309,7 @@ pub fn list_github_branches_via_pandora<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let mut gh = kloks_blood.github.GitHubService.new(
+    let gh = kloks_blood.github.GitHubService.new(
         move transport,
         move resolver,
         kloks_blood.provider_contract.RetryPolicy.no_retry(),
@@ -1427,7 +1411,7 @@ pub fn list_gitlab_branches_via_pandora<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let mut gl = kloks_blood.gitlab.GitLabService.new(
+    let gl = kloks_blood.gitlab.GitLabService.new(
         move transport,
         move resolver,
         kloks_blood.provider_contract.RetryPolicy.no_retry(),
