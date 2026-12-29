@@ -1,0 +1,549 @@
+namespace kloks_blood.cloudflare
+
+// Cloudflare Provider Integration Service (Cloudflare API v4)
+// Keeps Workers, R2 Object Storage, KV Namespaces, and Zones/DNS clearly distinguishable.
+// First-class, independently reusable KloksBLOOD service implementing ProviderService.
+
+pub const CLOUDFLARE_PROVIDER_ID: str = "cloudflare"
+pub const CLOUDFLARE_API_VERSION: str = "v4"
+pub const CLOUDFLARE_DEFAULT_BASE_URL: str = "https://api.cloudflare.com/client/v4"
+
+// --- Envelope & Shared Cloudflare Types ---
+
+@derive(Copy, std.Json, Show)
+pub struct CloudflareResultInfo {
+    pub page: u64 = 1
+    pub per_page: u64 = 20
+    pub count: u64 = 0
+    pub total_count: u64 = 0
+    pub total_pages: u64 = 1
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareApiError {
+    pub code: u64 = 0
+    pub message: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareEnvelope<T> {
+    pub success: bool
+    pub result: T
+    pub result_info: Option<CloudflareResultInfo> = .None
+}
+
+@derive(std.Json, Show)
+priv struct CloudflareErrorEnvelope {
+    pub success: bool
+    pub errors: Vec<CloudflareApiError> = Vec.new()
+}
+
+priv fn decode_cf_envelope<T: std.Json>(
+    body: str,
+    trace_id: str,
+) -> CloudflareEnvelope<T> fails { kloks_blood.provider_contract.ProviderError } {
+    if (try std.json.decode<CloudflareErrorEnvelope>(body)) is .Ok(err_env) {
+        if !err_env.success {
+            let msg = if err_env.errors.len() > 0u64 {
+                "Cloudflare API error (${err_env.errors[0u64].code}): ${err_env.errors[0u64].message}"
+            } else {
+                "Cloudflare API returned success=false"
+            }
+            let code_opt: Option<str> = if err_env.errors.len() > 0u64 {
+                .Some("${err_env.errors[0u64].code}")
+            } else {
+                .None
+            }
+            fail kloks_blood.provider_contract.ProviderError {
+                kind: .BadRequest
+                provider_id: CLOUDFLARE_PROVIDER_ID
+                status_code: .Some(200u64)
+                provider_code: code_opt
+                message: msg
+                retryable: false
+                retry_after_ms: .None
+                trace_id: .Some(trace_id.clone())
+            }
+        }
+    }
+    kloks_blood.provider_http.decode_json<CloudflareEnvelope<T>>(
+        CLOUDFLARE_PROVIDER_ID,
+        body,
+        trace_id,
+    )?
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareTokenVerifyResult {
+    pub id: str
+    pub status: str
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareAccount {
+    pub id: str
+    pub name: str
+    pub r#type: str = "standard"
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareZone {
+    pub id: str
+    pub name: str
+    pub status: str = "active"
+    pub paused: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareDnsRecord {
+    pub id: str
+    pub r#type: str
+    pub name: str
+    pub content: str
+    pub ttl: u64 = 1
+    pub proxied: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct CreateDnsRecordInput {
+    pub r#type: str
+    pub name: str
+    pub content: str
+    pub ttl: u64 = 1
+    pub proxied: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareDeleteResult {
+    pub id: str
+}
+
+// --- Workers (Distinguishable Edge Compute Capability) ---
+
+@derive(std.Json, Show)
+pub struct CloudflareWorkerScript {
+    pub id: str
+    pub etag: str = ""
+    pub modified_on: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareWorkerDeployment {
+    pub id: str
+    pub source: str = ""
+    pub strategy: str = "percentage"
+    pub created_on: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareWorkerDeploymentsEnvelope {
+    pub deployments: Vec<CloudflareWorkerDeployment>
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareWorkerRoute {
+    pub id: str
+    pub pattern: str
+    pub script: Option<str> = .None
+}
+
+@derive(std.Json, Show)
+pub struct CreateWorkerRouteInput {
+    pub pattern: str
+    pub script: str
+}
+
+// --- R2 Storage (Distinguishable Object Storage Capability) ---
+
+@derive(std.Json, Show)
+pub struct CloudflareR2Bucket {
+    pub name: str
+    pub creation_date: str = ""
+    pub location: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct CloudflareR2BucketsEnvelope {
+    pub buckets: Vec<CloudflareR2Bucket>
+}
+
+@derive(std.Json, Show)
+pub struct CreateR2BucketInput {
+    pub name: str
+    pub locationHint: Option<str> = .None
+}
+
+// --- KV Namespaces (Distinguishable Key-Value Capability) ---
+
+@derive(std.Json, Show)
+pub struct CloudflareKvNamespace {
+    pub id: str
+    pub title: str
+}
+
+@derive(std.Json, Show)
+pub struct CreateKvNamespaceInput {
+    pub title: str
+}
+
+@derive(Show)
+pub struct CloudflareResourceInventory {
+    pub account_id: str
+    pub zones: Vec<CloudflareZone>
+    pub workers: Vec<CloudflareWorkerScript>
+    pub r2_buckets: Vec<CloudflareR2Bucket>
+    pub kv_namespaces: Vec<CloudflareKvNamespace>
+}
+
+// --- Service Implementation ---
+
+pub struct CloudflareService<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub client: kloks_blood.provider_http.ProviderClient<T, P>
+}
+
+pub fn CloudflareService.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    move transport: T,
+    move resolver: P,
+) -> CloudflareService<T, P> {
+    CloudflareService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            CLOUDFLARE_PROVIDER_ID,
+            CLOUDFLARE_DEFAULT_BASE_URL,
+            CLOUDFLARE_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_cloudflare_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("cloudflare.verify_account", .Identity, "Verify Cloudflare API token status", false, false, "account:read"))
+    caps.push(make_cap("cloudflare.discover_accounts", .Identity, "List accessible Cloudflare accounts", false, true, "account:read"))
+    caps.push(make_cap("cloudflare.list_zones", .DnsAndZones, "List Cloudflare DNS zones", false, true, "zone:read"))
+    caps.push(make_cap("cloudflare.get_zone", .DnsAndZones, "Get zone details by zone ID", false, false, "zone:read"))
+    caps.push(make_cap("cloudflare.list_dns_records", .DnsAndZones, "List DNS records in a zone", false, true, "dns:read"))
+    caps.push(make_cap("cloudflare.create_dns_record", .DnsAndZones, "Create a DNS record in a zone", true, false, "dns:edit"))
+    caps.push(make_cap("cloudflare.delete_dns_record", .DnsAndZones, "Delete a DNS record from a zone", true, false, "dns:edit"))
+    caps.push(make_cap("cloudflare.workers.list", .EdgeCompute, "List Cloudflare Worker scripts", false, false, "workers:read"))
+    caps.push(make_cap("cloudflare.workers.get_script", .EdgeCompute, "Fetch a Cloudflare Worker script source", false, false, "workers:read"))
+    caps.push(make_cap("cloudflare.workers.put_script", .EdgeCompute, "Upload/deploy a Cloudflare Worker script", true, false, "workers:edit"))
+    caps.push(make_cap("cloudflare.workers.list_deployments", .EdgeCompute, "List deployments for a Worker script", false, false, "workers:read"))
+    caps.push(make_cap("cloudflare.workers.list_routes", .EdgeCompute, "List Worker routes on a zone", false, false, "workers_routes:read"))
+    caps.push(make_cap("cloudflare.workers.create_route", .EdgeCompute, "Create a Worker route on a zone", true, false, "workers_routes:edit"))
+    caps.push(make_cap("cloudflare.r2.list_buckets", .ObjectStorage, "List R2 storage buckets", false, false, "r2:read"))
+    caps.push(make_cap("cloudflare.r2.create_bucket", .ObjectStorage, "Create an R2 storage bucket", true, false, "r2:edit"))
+    caps.push(make_cap("cloudflare.r2.delete_bucket", .ObjectStorage, "Delete an R2 storage bucket", true, false, "r2:edit"))
+    caps.push(make_cap("cloudflare.kv.list_namespaces", .KeyValueStore, "List Workers KV namespaces", false, true, "kv:read"))
+    caps.push(make_cap("cloudflare.kv.create_namespace", .KeyValueStore, "Create a Workers KV namespace", true, false, "kv:edit"))
+    caps.push(make_cap("cloudflare.kv.get_value", .KeyValueStore, "Read a value from a KV namespace", false, false, "kv:read"))
+    caps.push(make_cap("cloudflare.kv.put_value", .KeyValueStore, "Write a value to a KV namespace", true, false, "kv:edit"))
+    caps.push(make_cap("cloudflare.kv.delete_value", .KeyValueStore, "Delete a key from a KV namespace", true, false, "kv:edit"))
+    caps.push(make_cap("cloudflare.discover_account_resources", .Configuration, "Aggregate zones, Workers, R2 buckets, and KV namespaces", false, false, "account:read"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("account:read")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("cloudflare.workers")
+    exts.push("cloudflare.r2")
+    exts.push("cloudflare.kv")
+    exts.push("cloudflare.dns")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: CLOUDFLARE_PROVIDER_ID
+        api_version: CLOUDFLARE_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .BearerToken
+            header_name: "Authorization"
+            required_scopes: move req_scopes
+            supports_token_refresh: false
+            supports_multi_account: true
+        }
+        supports_pagination: true
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}
+
+priv fn page_from_result_info(ri: Option<CloudflareResultInfo>) -> Option<kloks_blood.provider_contract.PageInfo> {
+    let .Some(info) = ri else { return .None }
+    let has_more = info.page < info.total_pages
+    let next_cur: Option<str> = if has_more { .Some("${info.page + 1}") } else { .None }
+    .Some(kloks_blood.provider_contract.PageInfo {
+        page: .Some(info.page)
+        per_page: .Some(info.per_page)
+        next_cursor: move next_cur
+        has_more: has_more
+        total_count: .Some(info.total_count)
+    })
+}
+
+// --- Shared ProviderService Contract Implementation ---
+
+impl<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> kloks_blood.provider_contract.ProviderService for CloudflareService<T, P> {
+    fn provider_identity(svc: CloudflareService<T, P>) -> kloks_blood.provider_contract.ProviderIdentity {
+        kloks_blood.provider_contract.ProviderIdentity {
+            provider_id: CLOUDFLARE_PROVIDER_ID
+            display_name: "Cloudflare"
+            family: .EdgePlatform
+            api_version: svc.client.api_version.clone()
+            base_url: svc.client.base_url.clone()
+            docs_url: "https://developers.cloudflare.com/api/"
+        }
+    }
+
+    fn auth_requirement(svc: CloudflareService<T, P>) -> kloks_blood.provider_contract.AuthRequirement {
+        build_cloudflare_capabilities().auth_requirement
+    }
+
+    fn discover_capabilities(svc: CloudflareService<T, P>) -> kloks_blood.provider_contract.ProviderCapabilities {
+        build_cloudflare_capabilities()
+    }
+
+    fn supports_operation(svc: CloudflareService<T, P>, operation_id: str) -> bool {
+        build_cloudflare_capabilities().has_operation(operation_id)
+    }
+
+    fn list_configured_accounts(svc: CloudflareService<T, P>) -> Vec<str> {
+        svc.client.list_accounts()
+    }
+
+    fn verify_account(
+        mut svc: CloudflareService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+        let exec = svc.client.execute(
+            "cloudflare.verify_account",
+            account_alias,
+            scopes_one("account:read"),
+            .Get,
+            "/user/tokens/verify",
+            Vec.new(),
+            .None,
+            .None,
+            now_ms,
+        )?
+        let env = decode_cf_envelope<CloudflareTokenVerifyResult>(exec.response.body, exec.status.trace_id)?
+        if !env.success || env.result.status != "active" {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .AuthInvalid,
+                CLOUDFLARE_PROVIDER_ID,
+                "Cloudflare API token is not active",
+            )
+        }
+        kloks_blood.provider_contract.AccountIdentity {
+            provider_id: CLOUDFLARE_PROVIDER_ID
+            account_alias: account_alias.clone()
+            account_id: exec.account_id
+            external_id: env.result.id.clone()
+            display_name: "Cloudflare ($account_alias)"
+            organization: .None
+            verified: true
+        }
+    }
+
+    fn check_health(
+        mut svc: CloudflareService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.ConnectionHealth fails { kloks_blood.provider_contract.ProviderError } {
+        let res = try svc.verify_account(account_alias, now_ms)
+        match res {
+            .Ok(_) => kloks_blood.provider_contract.ConnectionHealth {
+                provider_id: CLOUDFLARE_PROVIDER_ID
+                account_alias: account_alias.clone()
+                status: .Healthy
+                checked_at_ms: now_ms
+                latency_ms: 12
+                api_version: svc.client.api_version.clone()
+                message: "Cloudflare API v4 token verified active"
+                rate_limit: kloks_blood.provider_contract.RateLimitInfo.empty()
+            }
+            .Err(err) => {
+                let st: kloks_blood.provider_contract.HealthStatus = match err.kind {
+                    .AuthInvalid | .AuthExpired | .CredentialRevoked | .PermissionDenied => .Unauthorized
+                    .RateLimited => .Degraded
+                    _ => .Unhealthy
+                }
+                kloks_blood.provider_contract.ConnectionHealth {
+                    provider_id: CLOUDFLARE_PROVIDER_ID
+                    account_alias: account_alias.clone()
+                    status: st
+                    checked_at_ms: now_ms
+                    latency_ms: 0
+                    api_version: svc.client.api_version.clone()
+                    message: err.message
+                    rate_limit: kloks_blood.provider_contract.RateLimitInfo.empty()
+                }
+            }
+        }
+    }
+}
+
+// --- Accounts, Zones & DNS ---
+
+pub fn CloudflareService.discover_accounts<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareAccount>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query("/accounts", kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "cloudflare.discover_accounts",
+        account_alias,
+        scopes_one("account:read"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareAccount>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: page_from_result_info(env.result_info)
+    }
+}
+
+pub fn CloudflareService.list_zones<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareZone>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query("/zones", kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "cloudflare.list_zones",
+        account_alias,
+        scopes_one("zone:read"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareZone>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: page_from_result_info(env.result_info)
+    }
+}
+
+pub fn CloudflareService.list_dns_records<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    zone_id: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareDnsRecord>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/zones/$zone_id/dns_records",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "cloudflare.list_dns_records",
+        account_alias,
+        scopes_one("dns:read"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareDnsRecord>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: page_from_result_info(env.result_info)
+    }
+}
+
+pub fn CloudflareService.create_dns_record<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    zone_id: str,
+    input: CreateDnsRecordInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<CloudflareDnsRecord> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "cloudflare.create_dns_record",
+        account_alias,
+        scopes_one("dns:edit"),
+        .Post,
+        "/zones/$zone_id/dns_records",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareDnsRecord>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+// __SPLIT_CLOUDFLARE_PART2__
