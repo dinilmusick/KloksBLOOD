@@ -1,0 +1,92 @@
+namespace kloks_blood.functions
+
+// Portable function utilities parity with Kloks packages/functions:
+// TtlCache, RetryPolicy, LockTable, and PortableFunctionRegistry.
+
+@derive(Copy, Eq, Show)
+pub enum FunctionError {
+    EmptyKey
+    LockHeld
+    NotFound
+}
+
+@derive(Show)
+pub struct CacheEntry {
+    pub key: str
+    pub value: str
+    pub expires_at_ms: u64
+}
+
+pub struct TtlCache {
+    pub entries: Vec<CacheEntry>
+}
+
+pub fn TtlCache.new() -> TtlCache {
+    TtlCache { entries: Vec.new() }
+}
+
+pub fn TtlCache.put(mut cache: TtlCache, key: str, value: str, now_ms: u64, ttl_ms: u64) -> () fails { FunctionError } {
+    if key.is_empty() {
+        fail .EmptyKey
+    }
+    let exp = now_ms + ttl_ms
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].key == key {
+            cache.entries[i].value = value.clone()
+            cache.entries[i].expires_at_ms = exp
+            return ()
+        }
+    }
+    cache.entries.push(CacheEntry { key: key.clone(), value: value.clone(), expires_at_ms: exp })
+    ()
+}
+
+pub fn TtlCache.get(cache: TtlCache, key: str, now_ms: u64) -> str fails { FunctionError } {
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].key == key && now_ms <= cache.entries[i].expires_at_ms {
+            return cache.entries[i].value.clone()
+        }
+    }
+    fail .NotFound
+}
+
+@derive(Copy, Eq, Show)
+pub struct RetryPolicy {
+    pub max_attempts: u64
+    pub base_delay_ms: u64
+    pub max_delay_ms: u64
+}
+
+pub fn compute_backoff_ms(policy: RetryPolicy, attempt: u64) -> u64 {
+    let delay = policy.base_delay_ms
+    let i = 1u64
+    while i < attempt {
+        delay = delay * 2u64
+        if delay >= policy.max_delay_ms {
+            return policy.max_delay_ms
+        }
+        i = i + 1u64
+    }
+    if delay > policy.max_delay_ms { policy.max_delay_ms } else { delay }
+}
+
+pub struct LockTable {
+    pub held_keys: Vec<str>
+}
+
+pub fn LockTable.new() -> LockTable {
+    LockTable { held_keys: Vec.new() }
+}
+
+pub fn LockTable.acquire(mut tbl: LockTable, key: str) -> () fails { FunctionError } {
+    if key.is_empty() {
+        fail .EmptyKey
+    }
+    for i in 0..tbl.held_keys.len() {
+        if tbl.held_keys[i] == key {
+            fail .LockHeld
+        }
+    }
+    tbl.held_keys.push(key.clone())
+    ()
+}
