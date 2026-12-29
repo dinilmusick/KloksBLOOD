@@ -527,4 +527,394 @@ priv fn append_redacted_logs<
     ()
 }
 
-// __KARMA_ENGINE_PART2__
+priv fn build_result<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    rec: kloks_blood.karma_contract.KarmaExecutionRecord,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let logs = engine.store.list_logs(rec.execution_id)?
+    let artifacts = engine.store.list_artifacts(rec.execution_id)?
+    kloks_blood.karma_contract.KarmaExecutionResult {
+        execution_id: rec.execution_id.clone()
+        accepted: true
+        status: rec.status
+        routing: kloks_blood.karma_storage.clone_routing_record(rec.routing)
+        provider_ref: kloks_blood.karma_storage.clone_opt_provider_ref(rec.provider_ref)
+        exit_code: rec.exit_code
+        output_summary: clone_opt_str(rec.output_summary)
+        output_refs: {
+            let refs_copy: Vec<str> = Vec.new()
+            for ri in 0..rec.output_refs.len() {
+                refs_copy.push(rec.output_refs[ri].clone())
+            }
+            move refs_copy
+        }
+        logs: move logs
+        artifacts: move artifacts
+        attempt_count: rec.attempt_count
+        error_code: rec.error_code
+        error_message: clone_opt_str(rec.error_message)
+        created_at_ms: rec.created_at_ms
+        updated_at_ms: rec.updated_at_ms
+        completed_at_ms: rec.completed_at_ms
+    }
+}
+
+priv fn find_payload_idx<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    execution_id: str,
+) -> Option<u64> {
+    for i in 0..engine.payloads.len() {
+        if engine.payloads[i].execution_id == execution_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn worker_can_handle(
+    w: kloks_blood.karma_contract.KarmaWorkerDescriptor,
+    provider: str,
+    family: kloks_blood.karma.KarmaAdapterFamily,
+) -> bool {
+    if !w.healthy || w.active_jobs >= w.max_concurrency {
+        return false
+    }
+    let fam_ok = w.supported_families.len() == 0u64 || family_vec_contains(w.supported_families, family)
+    if !fam_ok {
+        return false
+    }
+    if w.supported_providers.len() == 0u64 {
+        return true
+    }
+    let norm = kloks_blood.karma.normalize_provider_name(provider)
+    let canon = kloks_blood.karma_adapters.normalize_canonical_provider(provider)
+    for i in 0..w.supported_providers.len() {
+        let wp = kloks_blood.karma.normalize_provider_name(w.supported_providers[i])
+        if wp == norm || kloks_blood.karma_adapters.normalize_canonical_provider(wp) == canon {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_eligible_worker_id<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    provider: str,
+    family: kloks_blood.karma.KarmaAdapterFamily,
+) -> Option<str> {
+    for i in 0..engine.workers.len() {
+        if worker_can_handle(engine.workers[i], provider, family) {
+            return .Some(engine.workers[i].worker_id.clone())
+        }
+    }
+    .None
+}
+
+priv fn revoke_grant_quiet<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    owner_id: str,
+    grant_id: str,
+    now_ms: u64,
+) -> () {
+    let _ = try {
+        let _ = engine.pandora.revoke_grant(owner_id, grant_id, now_ms)?
+        true
+    } catch {
+        kloks_blood.pandora_contract.PandoraError { .. } => false
+    }
+    ()
+}
+
+// ---------------------------------------------------------------------------
+// 6. Public Execution Lifecycle Operations
+// ---------------------------------------------------------------------------
+
+/// Submit a provider-independent workload to Karma.
+/// Internally validates, authenticates, invokes Gravity for resource placement,
+/// requests a scoped credential grant from Pandora, persists the execution receipt,
+/// publishes a durable queue event, and either dispatches synchronously (via an
+/// eligible worker) or returns `Queued` when `async_preferred` is true.
+pub fn KarmaEngine.submit_workload<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    // 1. Validate workload contract & hard policy boundaries
+    kloks_blood.karma_contract.validate_workload_submission(sub)?
+
+    let effective_timeout_ms = if sub.timeout_ms == 0u64 {
+        kloks_blood.karma_contract.KARMA_DEFAULT_TIMEOUT_MS
+    } else {
+        sub.timeout_ms
+    }
+
+    // 2. Authenticate & authorize caller
+    authenticate_caller(engine, sub, effective_timeout_ms)?
+
+    // 3. Idempotency check (prevents duplicate execution)
+    if sub.idempotency_key is .Some(ikey) {
+        if engine.store.find_by_idempotency(sub.auth.owner_id, ikey)? is .Some(existing) {
+            return build_result(engine, existing)?
+        }
+    }
+
+    // 4. Filter compatible resources and invoke Gravity internally (Gravity decides WHERE)
+    let compatible_indices: Vec<u64> = Vec.new()
+    let magni_candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    for i in 0..engine.resources.len() {
+        let cand = engine.resources[i]
+        if resource_is_compatible(cand, sub) && engine.dispatcher.supports_provider(cand.provider) {
+            compatible_indices.push(i)
+            let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "reliability", value: .NumberVal(cand.reliability_score) })
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .NumberVal(cand.cost_score) })
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(cand.latency_score) })
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(cand.healthy) })
+            magni_candidates.push(kloks_blood.gravity.MagniCandidate {
+                id: cand.candidate_id.clone()
+                attrs: move attrs
+            })
+        }
+    }
+
+    if magni_candidates.len() == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "No healthy, policy-compliant compute resource matches workload requirements",
+            false,
+        )
+    }
+
+    let grav_res = try {
+        engine.gravity.route(magni_candidates, 0.5f64)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "Gravity routing failed to score candidates",
+            false,
+        )
+    }
+
+    let picked = match grav_res.routing.selected {
+        .Some(item) => item
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "Gravity filtered out all candidate resources below cutoff",
+            false,
+        )
+    }
+
+    let selected_idx = for i in 0..compatible_indices.len() {
+        let ridx = compatible_indices[i]
+        if engine.resources[ridx].candidate_id == picked.id {
+            break Option<u64>.Some(ridx)
+        }
+    } else {
+        .None
+    }
+    let res_idx = match selected_idx {
+        .Some(idx) => idx
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.NoCompatibleResource, "Selected Gravity candidate missing from catalog", false)
+    }
+    let chosen = engine.resources[res_idx]
+
+    let exec_id = next_id(mut engine, "krm")
+    let decision_id = next_id(mut engine, "grav")
+
+    // 5. Request scoped, purpose-bound account access from Pandora
+    let pandora_provider = kloks_blood.karma_adapters.normalize_canonical_provider(chosen.provider)
+    let scopes: Vec<str> = Vec.new()
+    for i in 0..sub.required_provider_scopes.len() {
+        scopes.push(sub.required_provider_scopes[i].clone())
+    }
+    for i in 0..sub.secret_refs.len() {
+        if sub.secret_refs[i].required_scope is .Some(sc) {
+            if !str_vec_contains(scopes, sc) {
+                scopes.push(sc.clone())
+            }
+        }
+    }
+    let grant_ttl = effective_timeout_ms + 60000u64
+    let access_req = kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: engine.karma_service_id.clone()
+            owner_id: sub.auth.owner_id.clone()
+            auth_token: engine.karma_pandora_token.clone()
+        }
+        provider_id: pandora_provider.clone()
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(chosen.account_alias)
+        purpose: "karma.execute:${exec_id}"
+        required_scopes: move scopes
+        requested_ttl_ms: grant_ttl
+        idempotency_key: .Some("karma-grant-${exec_id}")
+    }
+
+    let access_res = try {
+        engine.pandora.request_account_access(access_req, now_ms)?
+    } catch {
+        pe => fail map_pandora_error(chosen.provider, pe)
+    }
+
+    let grant = match access_res.grant {
+        .Some(g) => g
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .UnauthorizedCaller,
+            "Pandora denied account access for execution",
+            false,
+            chosen.provider,
+            match access_res.denial_reason { .Some(r) => r, .None => "denied" },
+        )
+    }
+
+    // 6. Build durable execution record (Accepted -> Queued) and publish queue event
+    let routing_rec = kloks_blood.karma_contract.KarmaRoutingRecord {
+        decision_id: decision_id
+        candidate_id: chosen.candidate_id.clone()
+        provider: kloks_blood.karma.normalize_provider_name(chosen.provider)
+        account_alias: chosen.account_alias.clone()
+        profile_id: chosen.profile_id.clone()
+        adapter_id: chosen.adapter_id.clone()
+        adapter_family: chosen.adapter_family
+        gravity_score: picked.score
+        admitted_candidates: grav_res.scoring.admitted.len()
+        filtered_candidates: grav_res.scoring.filtered_out.len()
+        routing_mode: "${grav_res.routing.mode}"
+    }
+
+    let record = kloks_blood.karma_contract.KarmaExecutionRecord {
+        contract_version: kloks_blood.karma_contract.KARMA_ENGINE_CONTRACT_VERSION
+        execution_id: exec_id.clone()
+        owner_id: sub.auth.owner_id.clone()
+        caller_service_id: sub.auth.service_id.clone()
+        idempotency_key: clone_opt_str(sub.idempotency_key)
+        workload_kind: sub.workload_kind
+        runtime: sub.runtime.clone()
+        entrypoint: sub.entrypoint.clone()
+        status: .Accepted
+        routing: kloks_blood.karma_storage.clone_routing_record(routing_rec)
+        provider_ref: .None
+        grant_id: grant.grant_id.clone()
+        exit_code: .None
+        output_summary: .None
+        output_refs: Vec.new()
+        artifact_ids: Vec.new()
+        attempt_count: 0u64
+        max_retries: sub.max_retries
+        worker_id: .None
+        error_code: .None
+        error_message: .None
+        cancel_reason: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        started_at_ms: .None
+        completed_at_ms: .None
+        timeout_at_ms: now_ms + effective_timeout_ms
+    }
+
+    // Persist Accepted, then transition Accepted -> Queued
+    engine.store.save_execution(record)?
+    transition_record_status(mut record, .Queued, now_ms)?
+    engine.store.save_execution(record)?
+
+    // Compute artifact max size expectation
+    let max_art_bytes = kloks_blood.karma_contract.KARMA_MAX_ARTIFACT_BYTES
+    for i in 0..sub.expected_artifacts.len() {
+        if sub.expected_artifacts[i].max_bytes > 0u64 && sub.expected_artifacts[i].max_bytes < max_art_bytes {
+            max_art_bytes = sub.expected_artifacts[i].max_bytes
+        }
+    }
+
+    // Store non-secret payload for async worker claim / retry
+    engine.payloads.push(StoredExecutionPayload {
+        execution_id: exec_id.clone()
+        workload_kind: sub.workload_kind
+        runtime: sub.runtime.clone()
+        entrypoint: sub.entrypoint.clone()
+        source_code: clone_opt_str(sub.source_code)
+        repo_scoped: sub.resources.repo_scoped
+        lightweight_edge: sub.resources.lightweight_edge
+        repo_owner: clone_opt_str(sub.routing.repo_owner)
+        repo_name: clone_opt_str(sub.routing.repo_name)
+        git_ref: clone_opt_str(sub.routing.git_ref)
+        workflow_id: clone_opt_str(sub.routing.workflow_id)
+        project_ref: clone_opt_str(sub.routing.project_ref)
+        timeout_ms: effective_timeout_ms
+        max_artifact_bytes: max_art_bytes
+    })
+
+    // Publish durable queue event
+    let evt_id = next_id(mut engine, "kevt")
+    engine.store.enqueue_event(kloks_blood.karma_contract.KarmaQueueEvent {
+        event_id: move evt_id
+        execution_id: exec_id.clone()
+        owner_id: sub.auth.owner_id.clone()
+        provider: routing_rec.provider.clone()
+        adapter_family: routing_rec.adapter_family
+        status: .Pending
+        claimed_by_worker: .None
+        lease_expires_at_ms: 0u64
+        attempt: 0u64
+        max_retries: sub.max_retries
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    })?
+
+    record_audit(
+        mut engine,
+        exec_id,
+        sub.auth.owner_id,
+        sub.auth.service_id,
+        "workload.accepted",
+        "queued",
+        .Some(routing_rec.provider.clone()),
+        "Gravity selected ${routing_rec.candidate_id} (${routing_rec.provider}); Pandora grant ${grant.grant_id} issued",
+        now_ms,
+    )?
+
+    // 7. Synchronous handoff when caller did not request async queue-only acceptance
+    if !sub.async_preferred {
+        if find_eligible_worker_id(engine, routing_rec.provider, routing_rec.adapter_family) is .Some(wid) {
+            if engine.worker_claim_and_execute(wid, now_ms)? is .Some(res) {
+                return move res
+            }
+        }
+    }
+
+    let fresh = match engine.store.get_execution(exec_id)? {
+        .Some(r) => r
+        .None => record
+    }
+    build_result(engine, fresh)?
+}
+
+// __KARMA_ENGINE_PART3__
