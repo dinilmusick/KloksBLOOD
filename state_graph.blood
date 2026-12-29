@@ -1,0 +1,103 @@
+namespace kloks_blood.state_graph
+
+// Reactive state graph parity with Kloks packages/state-graph:
+// Versioned state nodes, directed dependencies, and dirty propagation.
+
+@derive(Copy, Eq, Show)
+pub enum StateGraphError {
+    DuplicateNode
+    UnknownNode
+    SelfDependency
+}
+
+@derive(Show)
+pub struct StateNode {
+    pub id: str
+    pub value: str
+    pub version: u64
+    pub dirty: bool
+}
+
+@derive(Show)
+pub struct StateEdge {
+    pub from_id: str
+    pub to_id: str
+}
+
+pub struct ReactiveStateGraph {
+    pub nodes: Vec<StateNode>
+    pub edges: Vec<StateEdge>
+}
+
+pub fn ReactiveStateGraph.new() -> ReactiveStateGraph {
+    ReactiveStateGraph {
+        nodes: Vec.new()
+        edges: Vec.new()
+    }
+}
+
+pub fn ReactiveStateGraph.has_node(g: ReactiveStateGraph, id: str) -> bool {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].id == id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ReactiveStateGraph.add_node(mut g: ReactiveStateGraph, id: str, initial: str) -> () fails { StateGraphError } {
+    if g.has_node(id) {
+        fail .DuplicateNode
+    }
+    g.nodes.push(StateNode { id: id.clone(), value: initial.clone(), version: 1u64, dirty: false })
+    ()
+}
+
+pub fn ReactiveStateGraph.connect(mut g: ReactiveStateGraph, from_id: str, to_id: str) -> () fails { StateGraphError } {
+    if from_id == to_id {
+        fail .SelfDependency
+    }
+    if !g.has_node(from_id) || !g.has_node(to_id) {
+        fail .UnknownNode
+    }
+    g.edges.push(StateEdge { from_id: from_id.clone(), to_id: to_id.clone() })
+    ()
+}
+
+pub fn ReactiveStateGraph.update(mut g: ReactiveStateGraph, id: str, next_value: str) -> u64 fails { StateGraphError } {
+    let found = false
+    let next_ver = 0u64
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].id == id {
+            g.nodes[i].value = next_value.clone()
+            g.nodes[i].version = g.nodes[i].version + 1u64
+            g.nodes[i].dirty = false
+            next_ver = g.nodes[i].version
+            found = true
+        }
+    }
+    if !found {
+        fail .UnknownNode
+    }
+    for e in 0..g.edges.len() {
+        if g.edges[e].from_id == id {
+            let target = g.edges[e].to_id
+            for j in 0..g.nodes.len() {
+                if g.nodes[j].id == target {
+                    g.nodes[j].dirty = true
+                }
+            }
+        }
+    }
+    next_ver
+}
+
+pub fn ReactiveStateGraph.dirty_count(g: ReactiveStateGraph) -> u64 {
+    let count = 0u64
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].dirty {
+            count = count + 1u64
+        }
+    }
+    count
+}
