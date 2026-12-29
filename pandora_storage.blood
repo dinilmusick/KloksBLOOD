@@ -1,0 +1,975 @@
+namespace kloks_blood.pandora_storage
+
+// Pandora Persistence, Key Management, and Authenticated Encryption Boundaries
+// Architectural security rule:
+//   - Encryption keys live ONLY behind KeyManagementService (external KMS / HSM / runtime env).
+//   - Durable storage (PandoraStore / Supabase) stores ONLY EncryptedEnvelope records,
+//     account metadata, grants, service principals, and sanitized audit logs — NEVER raw keys.
+
+pub const PANDORA_ENVELOPE_VERSION: u64 = 1u64
+pub const PANDORA_CIPHER_ALGORITHM: str = "PANDORA-AEAD-STREAM-V1"
+
+// --- Key Management Abstraction (Isolated from Credential Store) ---
+
+@derive(Show)
+pub struct ManagedKeyMetadata {
+    pub key_id: str
+    pub status: kloks_blood.pandora_contract.KeyStatus
+    pub created_at_ms: u64
+    pub rotated_at_ms: Option<u64>
+}
+
+pub trait KeyManagementService {
+    fn active_key_id(kms: Self) -> str fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_key_material(
+        kms: Self,
+        key_id: str,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError }
+    fn key_status(kms: Self, key_id: str) -> kloks_blood.pandora_contract.KeyStatus
+    fn is_healthy(kms: Self) -> bool
+}
+
+/// Internal key entry (intentionally does NOT derive Show to avoid leaking key material).
+pub struct KmsKeyEntry {
+    pub key_id: str
+    pub material: str
+    pub status: kloks_blood.pandora_contract.KeyStatus
+    pub created_at_ms: u64
+    pub rotated_at_ms: Option<u64>
+}
+
+/// Deterministic in-memory KMS for local execution and tests.
+/// Kept completely separate from PandoraStore so keys never reside in database tables.
+pub struct InMemoryKms {
+    pub keys: Vec<KmsKeyEntry>
+    pub active_id: Option<str>
+    pub healthy: bool
+    pub fail_next_message: Option<str>
+}
+
+pub fn InMemoryKms.new() -> InMemoryKms {
+    InMemoryKms {
+        keys: Vec.new()
+        active_id: .None
+        healthy: true
+        fail_next_message: .None
+    }
+}
+
+pub fn InMemoryKms.with_master_key(key_id: str, key_material: str, now_ms: u64) -> InMemoryKms {
+    let kms = InMemoryKms.new()
+    match try kms.register_key(key_id, key_material, now_ms) { .Ok(_) => (), .Err(_) => () }
+    move kms
+}
+
+pub fn InMemoryKms.register_key(
+    mut kms: InMemoryKms,
+    key_id: str,
+    key_material: str,
+    now_ms: u64,
+) -> ManagedKeyMetadata fails { kloks_blood.pandora_contract.PandoraError } {
+    if key_id.trim().is_empty() || key_material.len() < 16u64 {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .InvalidRequest,
+            "KMS key_id must be non-empty and key material must be at least 16 bytes",
+        )
+    }
+    for k in mut kms.keys {
+        if k.key_id == key_id {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .Conflict,
+                "KMS key ${key_id} already exists",
+            )
+        }
+        if k.status == .Active {
+            k.status = .RotateOnly
+            k.rotated_at_ms = .Some(now_ms)
+        }
+    }
+    kms.keys.push(KmsKeyEntry {
+        key_id: key_id.clone()
+        material: key_material.clone()
+        status: .Active
+        created_at_ms: now_ms
+        rotated_at_ms: .None
+    })
+    kms.active_id = .Some(key_id.clone())
+    ManagedKeyMetadata {
+        key_id: key_id.clone()
+        status: .Active
+        created_at_ms: now_ms
+        rotated_at_ms: .None
+    }
+}
+
+pub fn InMemoryKms.revoke_key(mut kms: InMemoryKms, key_id: str) -> bool {
+    for k in mut kms.keys {
+        if k.key_id == key_id {
+            k.status = .Revoked
+            if kms.active_id is .Some(aid) {
+                if aid == key_id {
+                    kms.active_id = .None
+                }
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn InMemoryKms.set_healthy(mut kms: InMemoryKms, healthy: bool) -> () {
+    kms.healthy = healthy
+    ()
+}
+
+pub fn InMemoryKms.inject_failure(mut kms: InMemoryKms, message: str) -> () {
+    kms.fail_next_message = .Some(message.clone())
+    ()
+}
+
+pub fn InMemoryKms.clear_failure(mut kms: InMemoryKms) -> () {
+    kms.fail_next_message = .None
+    ()
+}
+
+impl KeyManagementService for InMemoryKms {
+    fn active_key_id(kms: InMemoryKms) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        if !kms.healthy {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "KMS is currently unhealthy",
+            )
+        }
+        if kms.fail_next_message is .Some(msg) {
+            fail kloks_blood.pandora_contract.PandoraError.new(.EncryptionFailed, msg)
+        }
+        match kms.active_id {
+            .Some(id) => id.clone()
+            .None => fail kloks_blood.pandora_contract.PandoraError.new(
+                .KeyNotFound,
+                "No active encryption key configured in KMS",
+            )
+        }
+    }
+
+    fn get_key_material(
+        kms: InMemoryKms,
+        key_id: str,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        if !kms.healthy {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "KMS is currently unhealthy",
+            )
+        }
+        if kms.fail_next_message is .Some(msg) {
+            fail kloks_blood.pandora_contract.PandoraError.new(.EncryptionFailed, msg)
+        }
+        for k in kms.keys {
+            if k.key_id == key_id {
+                if k.status == .Revoked {
+                    fail kloks_blood.pandora_contract.PandoraError.new(
+                        .KeyRevoked,
+                        "Encryption key ${key_id} has been revoked",
+                    )
+                }
+                return k.material.clone()
+            }
+        }
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .KeyNotFound,
+            "Encryption key ${key_id} not found in KMS",
+        )
+    }
+
+    fn key_status(kms: InMemoryKms, key_id: str) -> kloks_blood.pandora_contract.KeyStatus {
+        for k in kms.keys {
+            if k.key_id == key_id {
+                return k.status
+            }
+        }
+        .Revoked
+    }
+
+    fn is_healthy(kms: InMemoryKms) -> bool {
+        kms.healthy && kms.active_id is .Some(_)
+    }
+}
+
+// --- Authenticated Encryption Boundary (VaultCipher) ---
+
+pub struct CipherEncryptInput {
+    pub key_id: str
+    pub key_material: str
+    pub aad: str
+    pub nonce_hex: str
+    pub plaintext: str
+}
+
+pub struct CipherDecryptInput {
+    pub key_material: str
+    pub aad: str
+    pub envelope: kloks_blood.pandora_contract.EncryptedEnvelope
+}
+
+pub trait VaultCipher {
+    fn algorithm_name(cipher: Self) -> str
+    fn encrypt(
+        cipher: Self,
+        input: CipherEncryptInput,
+    ) -> kloks_blood.pandora_contract.EncryptedEnvelope fails { kloks_blood.pandora_contract.PandoraError }
+    fn decrypt(
+        cipher: Self,
+        input: CipherDecryptInput,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError }
+}
+
+/// Pure-Blood deterministic AAD-bound authenticated cipher for sandboxed Blood execution and tests.
+/// Production deployments plug a native AES-256-GCM / ChaCha20-Poly1305 VaultCipher implementation
+/// behind the identical VaultCipher trait without changing PandoraService or persisted schema.
+@derive(Copy, Show)
+pub struct AuthenticatedStreamCipher {
+    pub fail_encrypt: bool
+    pub fail_decrypt: bool
+}
+
+pub fn AuthenticatedStreamCipher.new() -> AuthenticatedStreamCipher {
+    AuthenticatedStreamCipher {
+        fail_encrypt: false
+        fail_decrypt: false
+    }
+}
+
+priv fn hex_nibble(ch: u32) -> Option<u8> {
+    if ch >= 48u32 && ch <= 57u32 {
+        return .Some((ch - 48u32).to_u8())
+    }
+    if ch >= 97u32 && ch <= 102u32 {
+        return .Some((ch - 87u32).to_u8())
+    }
+    if ch >= 65u32 && ch <= 70u32 {
+        return .Some((ch - 55u32).to_u8())
+    }
+    .None
+}
+
+priv fn bytes_to_hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in data {
+        let hi = ((b >> 4u8) & 15u8).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push_char(std.text.Char(digits.byte(hi).to_u32()))
+        out.push_char(std.text.Char(digits.byte(lo).to_u32()))
+    }
+    out
+}
+
+priv fn hex_to_bytes(hex: str) -> Vec<u8> fails { kloks_blood.pandora_contract.PandoraError } {
+    if hex.len() % 2u64 != 0u64 {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .DecryptionFailed,
+            "Invalid hexadecimal ciphertext length",
+        )
+    }
+    let out: Vec<u8> = Vec.new()
+    let i = 0u64
+    while i < hex.len() {
+        let hi_opt = hex_nibble(hex.byte(i).to_u32())
+        let lo_opt = hex_nibble(hex.byte(i + 1u64).to_u32())
+        match hi_opt {
+            .Some(hi) => {
+                match lo_opt {
+                    .Some(lo) => out.push((hi << 4u8) | lo)
+                    .None => fail kloks_blood.pandora_contract.PandoraError.new(
+                        .DecryptionFailed,
+                        "Malformed hex character in ciphertext",
+                    )
+                }
+            }
+            .None => fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Malformed hex character in ciphertext",
+            )
+        }
+        i = i + 2u64
+    }
+    move out
+}
+
+@overflow(wrap)
+priv fn keystream_byte(key_material: str, nonce_hex: str, aad: str, idx: u64) -> u8 {
+    let seed = "${key_material}|${nonce_hex}|${aad}|${idx}"
+    let hash: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    for b in std.bytes.of_str(seed) {
+        hash = (hash ^ b.to_u64()) * prime
+    }
+    let mixed = hash ^ (hash >> 32u64) ^ (hash >> 16u64)
+    (mixed & 255u64).to_u8()
+}
+
+priv struct MacTagInput {
+    pub key_material: str
+    pub aad: str
+    pub nonce_hex: str
+    pub ciphertext_hex: str
+}
+
+priv fn compute_mac_tag(m: MacTagInput) -> str {
+    let t1 = kloks_blood.pandora_contract.fnv1a64_hex(
+        "mac1|${m.key_material}|${m.aad}|${m.nonce_hex}|${m.ciphertext_hex}",
+    )
+    let t2 = kloks_blood.pandora_contract.fnv1a64_hex(
+        "mac2|${m.ciphertext_hex}|${m.nonce_hex}|${m.aad}|${m.key_material}",
+    )
+    "${t1}${t2}"
+}
+
+impl VaultCipher for AuthenticatedStreamCipher {
+    fn algorithm_name(cipher: AuthenticatedStreamCipher) -> str {
+        PANDORA_CIPHER_ALGORITHM
+    }
+
+    fn encrypt(
+        cipher: AuthenticatedStreamCipher,
+        input: CipherEncryptInput,
+    ) -> kloks_blood.pandora_contract.EncryptedEnvelope fails { kloks_blood.pandora_contract.PandoraError } {
+        if cipher.fail_encrypt {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "Vault cipher encryption fault injected",
+            )
+        }
+        if input.key_material.is_empty() || input.nonce_hex.is_empty() {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "Key material and nonce are required for vault encryption",
+            )
+        }
+        let ct: Vec<u8> = Vec.new()
+        let idx = 0u64
+        for b in std.bytes.of_str(input.plaintext) {
+            let ks = keystream_byte(input.key_material, input.nonce_hex, input.aad, idx)
+            ct.push(b ^ ks)
+            idx = idx + 1u64
+        }
+        let ct_hex = bytes_to_hex(ct)
+        let aad_hash = kloks_blood.pandora_contract.fnv1a64_hex(input.aad)
+        let tag = compute_mac_tag(MacTagInput { key_material: input.key_material.clone(), aad: input.aad.clone(), nonce_hex: input.nonce_hex.clone(), ciphertext_hex: ct_hex.clone() })
+        kloks_blood.pandora_contract.EncryptedEnvelope {
+            version: PANDORA_ENVELOPE_VERSION
+            algorithm: PANDORA_CIPHER_ALGORITHM
+            key_id: input.key_id.clone()
+            nonce_hex: input.nonce_hex.clone()
+            aad_hash: aad_hash
+            ciphertext_hex: ct_hex
+            tag_hex: tag
+        }
+    }
+
+    fn decrypt(
+        cipher: AuthenticatedStreamCipher,
+        input: CipherDecryptInput,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        if cipher.fail_decrypt {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Vault cipher decryption fault injected",
+            )
+        }
+        if input.envelope.version != PANDORA_ENVELOPE_VERSION
+            || input.envelope.algorithm != PANDORA_CIPHER_ALGORITHM
+        {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Unsupported encrypted credential envelope version or algorithm",
+            )
+        }
+        let expected_aad_hash = kloks_blood.pandora_contract.fnv1a64_hex(input.aad)
+        if input.envelope.aad_hash != expected_aad_hash {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Credential AAD binding mismatch",
+            )
+        }
+        let expected_tag = compute_mac_tag(MacTagInput {
+            key_material: input.key_material.clone()
+            aad: input.aad.clone()
+            nonce_hex: input.envelope.nonce_hex.clone()
+            ciphertext_hex: input.envelope.ciphertext_hex.clone()
+        })
+        if input.envelope.tag_hex != expected_tag {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Credential envelope authentication tag verification failed",
+            )
+        }
+        let ct_bytes = hex_to_bytes(input.envelope.ciphertext_hex)?
+        let out = ""
+        let idx = 0u64
+        for b in ct_bytes {
+            let ks = keystream_byte(input.key_material, input.envelope.nonce_hex, input.aad, idx)
+            let plain_byte = b ^ ks
+            out.push_char(std.text.Char(plain_byte.to_u32()))
+            idx = idx + 1u64
+        }
+        out
+    }
+}
+
+// --- Durable Storage Trait (PandoraStore) ---
+
+@derive(Show, std.Json)
+pub struct PandoraStoreSnapshot {
+    pub version: u64
+    pub accounts: Vec<kloks_blood.pandora_contract.ProviderAccountRecord>
+    pub credentials: Vec<kloks_blood.pandora_contract.StoredCredentialRecord>
+    pub grants: Vec<kloks_blood.pandora_contract.ScopedAccessGrant>
+    pub services: Vec<kloks_blood.pandora_contract.ServicePrincipal>
+    pub audits: Vec<kloks_blood.pandora_contract.AuditRecord>
+}
+
+pub trait PandoraStore {
+    fn is_healthy(store: Self) -> bool
+
+    // Account Registry persistence
+    fn save_account(
+        mut store: Self,
+        record: kloks_blood.pandora_contract.ProviderAccountRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_account(
+        store: Self,
+        account_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_accounts_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn delete_account(
+        mut store: Self,
+        account_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_accounts(store: Self) -> u64
+
+    // Encrypted Credential Vault persistence (NEVER stores encryption keys)
+    fn save_credential(
+        mut store: Self,
+        record: kloks_blood.pandora_contract.StoredCredentialRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_credential(
+        store: Self,
+        credential_id: str,
+    ) -> Option<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_credentials_for_account(
+        store: Self,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn delete_credential(
+        mut store: Self,
+        credential_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_active_credentials(store: Self) -> u64
+
+    // Access Grants persistence
+    fn save_grant(
+        mut store: Self,
+        grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_grant(
+        store: Self,
+        grant_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError }
+    fn find_grant_by_idempotency(
+        store: Self,
+        service_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_grants_for_account(
+        store: Self,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_active_grants(store: Self, now_ms: u64) -> u64
+
+    // Authorized Consumer Service Principals
+    fn save_service(
+        mut store: Self,
+        principal: kloks_blood.pandora_contract.ServicePrincipal,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_service(
+        store: Self,
+        service_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ServicePrincipal> fails { kloks_blood.pandora_contract.PandoraError }
+
+    // Audit Log persistence
+    fn append_audit(
+        mut store: Self,
+        record: kloks_blood.pandora_contract.AuditRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_audits_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_audits(store: Self) -> u64
+
+    // Durable snapshot serialization for backup & recovery
+    fn export_snapshot_json(
+        store: Self,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError }
+    fn import_snapshot_json(
+        mut store: Self,
+        json_payload: str,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+}
+
+// --- Deterministic Durable-Contract Reference Store (with Snapshot Recovery & Fault Injection) ---
+
+@derive(Show)
+pub struct MemoryPandoraStore {
+    pub accounts: Vec<kloks_blood.pandora_contract.ProviderAccountRecord>
+    pub credentials: Vec<kloks_blood.pandora_contract.StoredCredentialRecord>
+    pub grants: Vec<kloks_blood.pandora_contract.ScopedAccessGrant>
+    pub services: Vec<kloks_blood.pandora_contract.ServicePrincipal>
+    pub audits: Vec<kloks_blood.pandora_contract.AuditRecord>
+    pub healthy: bool
+    pub fail_writes: bool
+    pub fail_reads: bool
+}
+
+pub fn MemoryPandoraStore.new() -> MemoryPandoraStore {
+    MemoryPandoraStore {
+        accounts: Vec.new()
+        credentials: Vec.new()
+        grants: Vec.new()
+        services: Vec.new()
+        audits: Vec.new()
+        healthy: true
+        fail_writes: false
+        fail_reads: false
+    }
+}
+
+pub fn MemoryPandoraStore.set_healthy(mut store: MemoryPandoraStore, healthy: bool) -> () {
+    store.healthy = healthy
+    ()
+}
+
+pub fn MemoryPandoraStore.set_fail_writes(mut store: MemoryPandoraStore, fail_writes: bool) -> () {
+    store.fail_writes = fail_writes
+    ()
+}
+
+pub fn MemoryPandoraStore.set_fail_reads(mut store: MemoryPandoraStore, fail_reads: bool) -> () {
+    store.fail_reads = fail_reads
+    ()
+}
+
+priv fn check_read_ok(store: MemoryPandoraStore) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    if !store.healthy || store.fail_reads {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .StorageFailure,
+            "Pandora durable store read unavailable",
+        )
+    }
+    ()
+}
+
+priv fn check_write_ok(store: MemoryPandoraStore) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    if !store.healthy || store.fail_writes {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .StorageFailure,
+            "Pandora durable store write unavailable",
+        )
+    }
+    ()
+}
+
+impl PandoraStore for MemoryPandoraStore {
+    fn is_healthy(store: MemoryPandoraStore) -> bool {
+        store.healthy && !store.fail_reads && !store.fail_writes
+    }
+
+    fn save_account(
+        mut store: MemoryPandoraStore,
+        record: kloks_blood.pandora_contract.ProviderAccountRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.accounts.len() {
+            if store.accounts[i].account_id == record.account_id {
+                store.accounts[i] = record.clone()
+                return ()
+            }
+        }
+        store.accounts.push(record.clone())
+        ()
+    }
+
+    fn get_account(
+        store: MemoryPandoraStore,
+        account_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for a in store.accounts {
+            if a.account_id == account_id {
+                return .Some(a.clone())
+            }
+        }
+        .None
+    }
+
+    fn list_accounts_by_owner(
+        store: MemoryPandoraStore,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.ProviderAccountRecord> = Vec.new()
+        for a in store.accounts {
+            if a.owner_id == owner_id {
+                out.push(a.clone())
+            }
+        }
+        move out
+    }
+
+    fn delete_account(
+        mut store: MemoryPandoraStore,
+        account_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        let next: Vec<kloks_blood.pandora_contract.ProviderAccountRecord> = Vec.new()
+        let removed = false
+        for a in store.accounts {
+            if a.account_id == account_id {
+                removed = true
+            } else {
+                next.push(a.clone())
+            }
+        }
+        store.accounts = move next
+        removed
+    }
+
+    fn count_accounts(store: MemoryPandoraStore) -> u64 {
+        store.accounts.len()
+    }
+
+    fn save_credential(
+        mut store: MemoryPandoraStore,
+        record: kloks_blood.pandora_contract.StoredCredentialRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.credentials.len() {
+            if store.credentials[i].credential_id == record.credential_id {
+                store.credentials[i] = record.clone()
+                return ()
+            }
+        }
+        store.credentials.push(record.clone())
+        ()
+    }
+
+    fn get_credential(
+        store: MemoryPandoraStore,
+        credential_id: str,
+    ) -> Option<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for c in store.credentials {
+            if c.credential_id == credential_id {
+                return .Some(c.clone())
+            }
+        }
+        .None
+    }
+
+    fn list_credentials_for_account(
+        store: MemoryPandoraStore,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.StoredCredentialRecord> = Vec.new()
+        for c in store.credentials {
+            if c.account_id == account_id {
+                out.push(c.clone())
+            }
+        }
+        move out
+    }
+
+    fn delete_credential(
+        mut store: MemoryPandoraStore,
+        credential_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        let next: Vec<kloks_blood.pandora_contract.StoredCredentialRecord> = Vec.new()
+        let removed = false
+        for c in store.credentials {
+            if c.credential_id == credential_id {
+                removed = true
+            } else {
+                next.push(c.clone())
+            }
+        }
+        store.credentials = move next
+        removed
+    }
+
+    fn count_active_credentials(store: MemoryPandoraStore) -> u64 {
+        let count = 0u64
+        for c in store.credentials {
+            if c.status == .Active {
+                count = count + 1u64
+            }
+        }
+        count
+    }
+
+    fn save_grant(
+        mut store: MemoryPandoraStore,
+        grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.grants.len() {
+            if store.grants[i].grant_id == grant.grant_id {
+                store.grants[i] = grant.clone()
+                return ()
+            }
+        }
+        store.grants.push(grant.clone())
+        ()
+    }
+
+    fn get_grant(
+        store: MemoryPandoraStore,
+        grant_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for g in store.grants {
+            if g.grant_id == grant_id {
+                return .Some(g.clone())
+            }
+        }
+        .None
+    }
+
+    fn find_grant_by_idempotency(
+        store: MemoryPandoraStore,
+        service_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for g in store.grants {
+            if g.service_id == service_id {
+                if g.idempotency_key is .Some(ik) {
+                    if ik == idempotency_key {
+                        return .Some(g.clone())
+                    }
+                }
+            }
+        }
+        .None
+    }
+
+    fn list_grants_for_account(
+        store: MemoryPandoraStore,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.ScopedAccessGrant> = Vec.new()
+        for g in store.grants {
+            if g.account_id == account_id {
+                out.push(g.clone())
+            }
+        }
+        move out
+    }
+
+    fn count_active_grants(store: MemoryPandoraStore, now_ms: u64) -> u64 {
+        let count = 0u64
+        for g in store.grants {
+            if g.effective_status(now_ms) == .Active {
+                count = count + 1u64
+            }
+        }
+        count
+    }
+
+    fn save_service(
+        mut store: MemoryPandoraStore,
+        principal: kloks_blood.pandora_contract.ServicePrincipal,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        for i in 0..store.services.len() {
+            if store.services[i].service_id == principal.service_id {
+                store.services[i] = principal.clone()
+                return ()
+            }
+        }
+        store.services.push(principal.clone())
+        ()
+    }
+
+    fn get_service(
+        store: MemoryPandoraStore,
+        service_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ServicePrincipal> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        for s in store.services {
+            if s.service_id == service_id {
+                return .Some(s.clone())
+            }
+        }
+        .None
+    }
+
+    fn append_audit(
+        mut store: MemoryPandoraStore,
+        record: kloks_blood.pandora_contract.AuditRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        store.audits.push(record.clone())
+        ()
+    }
+
+    fn list_audits_by_owner(
+        store: MemoryPandoraStore,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let out: Vec<kloks_blood.pandora_contract.AuditRecord> = Vec.new()
+        for a in store.audits {
+            if a.owner_id == owner_id {
+                out.push(a.clone())
+            }
+        }
+        move out
+    }
+
+    fn count_audits(store: MemoryPandoraStore) -> u64 {
+        store.audits.len()
+    }
+
+    fn export_snapshot_json(
+        store: MemoryPandoraStore,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        check_read_ok(store)?
+        let snap = PandoraStoreSnapshot {
+            version: 1u64
+            accounts: store.accounts.clone()
+            credentials: store.credentials.clone()
+            grants: store.grants.clone()
+            services: store.services.clone()
+            audits: store.audits.clone()
+        }
+        std.json.encode(snap)
+    }
+
+    fn import_snapshot_json(
+        mut store: MemoryPandoraStore,
+        json_payload: str,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+        check_write_ok(store)?
+        let parsed = try std.json.decode<PandoraStoreSnapshot>(json_payload)
+        match parsed {
+            .Ok(snap) => {
+                store.accounts = snap.accounts.clone()
+                store.credentials = snap.credentials.clone()
+                store.grants = snap.grants.clone()
+                store.services = snap.services.clone()
+                store.audits = snap.audits.clone()
+                ()
+            }
+            .Err(_) => fail kloks_blood.pandora_contract.PandoraError.new(
+                .StorageFailure,
+                "Failed to decode Pandora durable store snapshot JSON",
+            )
+        }
+    }
+}
+
+// --- Canonical Supabase / PostgreSQL Durable Schema Contract ---
+
+/// Canonical SQL DDL for deploying Pandora on Supabase/PostgreSQL.
+/// Enforces owner isolation via RLS and stores ONLY encrypted credential envelopes
+/// (never encryption key material).
+pub fn supabase_canonical_schema_ddl() -> str {
+    r#"CREATE TABLE IF NOT EXISTS public.pandora_accounts (
+    account_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    label TEXT NOT NULL,
+    status TEXT NOT NULL,
+    connection_status TEXT NOT NULL,
+    categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    auth_scheme TEXT NOT NULL,
+    header_name TEXT NOT NULL,
+    capability_refs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    external_account_id TEXT,
+    organization TEXT,
+    active_credential_id TEXT,
+    verified_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE (owner_id, provider_id, alias)
+);
+CREATE TABLE IF NOT EXISTS public.pandora_credentials (
+    credential_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES public.pandora_accounts(account_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    envelope_json JSONB NOT NULL,
+    expires_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    rotated_at_ms BIGINT,
+    revoked_at_ms BIGINT
+);
+CREATE TABLE IF NOT EXISTS public.pandora_service_principals (
+    service_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    allowed_providers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    max_grant_ttl_ms BIGINT NOT NULL,
+    active BOOLEAN NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS public.pandora_grants (
+    grant_id TEXT PRIMARY KEY,
+    credential_id TEXT NOT NULL REFERENCES public.pandora_credentials(credential_id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES public.pandora_accounts(account_id) ON DELETE CASCADE,
+    account_alias TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    service_id TEXT NOT NULL REFERENCES public.pandora_service_principals(service_id),
+    purpose TEXT NOT NULL,
+    granted_scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status TEXT NOT NULL,
+    issued_at_ms BIGINT NOT NULL,
+    expires_at_ms BIGINT NOT NULL,
+    revoked_at_ms BIGINT,
+    idempotency_key TEXT,
+    UNIQUE (service_id, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS public.pandora_audit_log (
+    audit_id TEXT PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    actor_service_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    provider_id TEXT,
+    account_id TEXT,
+    credential_id TEXT,
+    grant_id TEXT,
+    detail TEXT NOT NULL
+);
+ALTER TABLE public.pandora_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_audit_log ENABLE ROW LEVEL SECURITY;"#
+}

@@ -1,0 +1,631 @@
+namespace kloks_blood.pandora_contract
+
+// Pandora — Standalone Account and Credential Management Service Contract (pandora.v1)
+// Central, reusable account registry, secure credential vault, and account-access broker
+// for the entire Kloks ecosystem (Terra, Hydra, Ferna, Karma, and external consumers).
+// Replaces legacy SRKL without exposing raw vaults or depending on Karma, Gravity, or ATAX.
+
+pub const PANDORA_CONTRACT_VERSION: str = "pandora.v1"
+pub const PANDORA_DEFAULT_GRANT_TTL_MS: u64 = 300000u64
+pub const PANDORA_MAX_GRANT_TTL_MS: u64 = 3600000u64
+
+// --- Error Model ---
+
+@derive(Copy, Eq, Show)
+pub enum PandoraErrorKind {
+    InvalidRequest
+    OwnerAccessDenied
+    ServiceUnauthorized
+    AccountNotFound
+    AccountAlreadyExists
+    AccountDisabled
+    CredentialNotFound
+    CredentialExpired
+    CredentialRevoked
+    InvalidCredential
+    InsufficientScope
+    GrantNotFound
+    GrantExpired
+    GrantRevoked
+    EncryptionFailed
+    DecryptionFailed
+    KeyNotFound
+    KeyRevoked
+    StorageFailure
+    ProviderVerificationFailed
+    UnsupportedProvider
+    DuplicateRequest
+    Conflict
+}
+
+@derive(Show)
+pub struct PandoraError {
+    pub kind: PandoraErrorKind
+    pub code: str
+    pub message: str
+    pub retryable: bool
+}
+
+pub fn PandoraError.new(kind: PandoraErrorKind, message: str) -> PandoraError {
+    let code = match kind {
+        .InvalidRequest => "PANDORA_INVALID_REQUEST"
+        .OwnerAccessDenied => "PANDORA_OWNER_ACCESS_DENIED"
+        .ServiceUnauthorized => "PANDORA_SERVICE_UNAUTHORIZED"
+        .AccountNotFound => "PANDORA_ACCOUNT_NOT_FOUND"
+        .AccountAlreadyExists => "PANDORA_ACCOUNT_ALREADY_EXISTS"
+        .AccountDisabled => "PANDORA_ACCOUNT_DISABLED"
+        .CredentialNotFound => "PANDORA_CREDENTIAL_NOT_FOUND"
+        .CredentialExpired => "PANDORA_CREDENTIAL_EXPIRED"
+        .CredentialRevoked => "PANDORA_CREDENTIAL_REVOKED"
+        .InvalidCredential => "PANDORA_INVALID_CREDENTIAL"
+        .InsufficientScope => "PANDORA_INSUFFICIENT_SCOPE"
+        .GrantNotFound => "PANDORA_GRANT_NOT_FOUND"
+        .GrantExpired => "PANDORA_GRANT_EXPIRED"
+        .GrantRevoked => "PANDORA_GRANT_REVOKED"
+        .EncryptionFailed => "PANDORA_ENCRYPTION_FAILED"
+        .DecryptionFailed => "PANDORA_DECRYPTION_FAILED"
+        .KeyNotFound => "PANDORA_KEY_NOT_FOUND"
+        .KeyRevoked => "PANDORA_KEY_REVOKED"
+        .StorageFailure => "PANDORA_STORAGE_FAILURE"
+        .ProviderVerificationFailed => "PANDORA_PROVIDER_VERIFICATION_FAILED"
+        .UnsupportedProvider => "PANDORA_UNSUPPORTED_PROVIDER"
+        .DuplicateRequest => "PANDORA_DUPLICATE_REQUEST"
+        .Conflict => "PANDORA_CONFLICT"
+    }
+    let retryable = match kind {
+        .StorageFailure | .ProviderVerificationFailed => true
+        _ => false
+    }
+    PandoraError {
+        kind: kind
+        code: code
+        message: kloks_blood.provider_contract.sanitize_diagnostic_text(message, .None)
+        retryable: retryable
+    }
+}
+
+pub fn PandoraError.sanitized(
+    kind: PandoraErrorKind,
+    message: str,
+    known_secrets: Vec<str>,
+) -> PandoraError {
+    let clean = redact_diagnostic_message(message, known_secrets)
+    PandoraError.new(kind, clean)
+}
+
+// --- Secret Redaction & Deterministic Hashing Utilities ---
+
+pub fn redact_diagnostic_message(text: str, known_secrets: Vec<str>) -> str {
+    let out = kloks_blood.provider_contract.sanitize_diagnostic_text(text, .None)
+    for sec in known_secrets {
+        if !sec.is_empty() {
+            out = out.replace(sec, "[REDACTED]")
+        }
+    }
+    out = out.replace("sk_live_", "[REDACTED]")
+    out = out.replace("ghp_", "[REDACTED]")
+    out = out.replace("glpat-", "[REDACTED]")
+    out = out.replace("sbp_", "[REDACTED]")
+    out
+}
+
+@overflow(wrap)
+pub fn fnv1a64_hex(input: str) -> str {
+    let hash: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    for b in std.bytes.of_str(input) {
+        hash = (hash ^ b.to_u64()) * prime
+    }
+    u64_to_hex(hash)
+}
+
+pub fn u64_to_hex(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i = 0u64
+    while i < 16u64 {
+        let shift = (15u64 - i) * 4u64
+        let nibble = ((value >> shift) & 15u64)
+        out.push_char(std.text.Char(digits.byte(nibble).to_u32()))
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn normalize_id(raw: str) -> str {
+    kloks_blood.provider_contract.ascii_lower(raw.trim())
+}
+
+// --- Core Domain Enums ---
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ServiceCategory {
+    SourceControl
+    ObjectStorage
+    EdgePlatform
+    ServerlessDatabase
+    BackendPlatform
+    Deployment
+    Compute
+    AiInference
+    General
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AccountStatus {
+    Active
+    Disabled
+    Suspended
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ConnectionStatus {
+    Unverified
+    Connected
+    Degraded
+    AuthFailed
+    Unavailable
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum CredentialStatus {
+    Active
+    Rotated
+    Expired
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GrantStatus {
+    Active
+    Expired
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KeyStatus {
+    Active
+    RotateOnly
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AuditAction {
+    AccountRegistered
+    AccountUpdated
+    AccountRemoved
+    AccountVerified
+    CredentialRegistered
+    CredentialRotated
+    CredentialRevoked
+    CredentialDeleted
+    AccessRequested
+    AccessDenied
+    GrantIssued
+    GrantValidated
+    GrantResolved
+    GrantRevoked
+    ServiceRegistered
+    KeyRotated
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AuditOutcome {
+    Allowed
+    Denied
+    Failed
+}
+
+// --- Account Registry Contract Models (Zero Secret Material) ---
+
+@derive(Show, std.Json)
+pub struct MetadataEntry {
+    pub key: str
+    pub value: str
+}
+
+/// Public provider account metadata managed by Pandora Account Registry.
+/// Never carries plaintext or encrypted credential material.
+@derive(Show, std.Json)
+pub struct ProviderAccountRecord {
+    pub account_id: str
+    pub owner_id: str
+    pub provider_id: str
+    pub alias: str
+    pub label: str
+    pub status: AccountStatus
+    pub connection_status: ConnectionStatus
+    pub categories: Vec<ServiceCategory>
+    pub auth_scheme: str
+    pub header_name: str
+    pub capability_refs: Vec<str>
+    pub metadata: Vec<MetadataEntry>
+    pub external_account_id: Option<str>
+    pub organization: Option<str>
+    pub active_credential_id: Option<str>
+    pub verified_at_ms: Option<u64>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub fn ProviderAccountRecord.has_category(
+    record: ProviderAccountRecord,
+    category: ServiceCategory,
+) -> bool {
+    for c in record.categories {
+        if c == category {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Show)
+pub struct RegisterAccountRequest {
+    pub owner_id: str
+    pub provider_id: str
+    pub alias: str
+    pub label: str
+    pub categories: Vec<ServiceCategory>
+    pub auth_scheme: kloks_blood.provider_contract.AuthScheme
+    pub header_name: str
+    pub capability_refs: Vec<str>
+    pub metadata: Vec<MetadataEntry>
+    pub organization: Option<str>
+}
+
+@derive(Show)
+pub struct UpdateAccountRequest {
+    pub owner_id: str
+    pub account_id: str
+    pub label: Option<str>
+    pub status: Option<AccountStatus>
+    pub categories: Option<Vec<ServiceCategory>>
+    pub capability_refs: Option<Vec<str>>
+    pub metadata: Option<Vec<MetadataEntry>>
+    pub organization: Option<str>
+}
+
+@derive(Show)
+pub struct AccountDiscoveryQuery {
+    pub owner_id: str
+    pub provider_id: Option<str>
+    pub alias: Option<str>
+    pub label: Option<str>
+    pub category: Option<ServiceCategory>
+    pub include_disabled: bool
+}
+
+pub fn AccountDiscoveryQuery.for_owner(owner_id: str) -> AccountDiscoveryQuery {
+    AccountDiscoveryQuery {
+        owner_id: owner_id.clone()
+        provider_id: .None
+        alias: .None
+        label: .None
+        category: .None
+        include_disabled: false
+    }
+}
+
+@derive(Show)
+pub struct AccountVerificationResult {
+    pub account_id: str
+    pub provider_id: str
+    pub alias: str
+    pub verified: bool
+    pub connection_status: ConnectionStatus
+    pub external_account_id: Option<str>
+    pub display_name: Option<str>
+    pub organization: Option<str>
+    pub checked_at_ms: u64
+    pub message: str
+}
+
+// --- Secure Credential Vault Contract Models ---
+
+/// Authenticated, AAD-bound encrypted credential envelope.
+/// Encryption keys are NEVER stored in this envelope or alongside it in the database.
+@derive(Show, std.Json)
+pub struct EncryptedEnvelope {
+    pub version: u64
+    pub algorithm: str
+    pub key_id: str
+    pub nonce_hex: str
+    pub aad_hash: str
+    pub ciphertext_hex: str
+    pub tag_hex: str
+}
+
+/// Durable encrypted credential record stored in PandoraStore.
+@derive(Show, std.Json)
+pub struct StoredCredentialRecord {
+    pub credential_id: str
+    pub account_id: str
+    pub owner_id: str
+    pub provider_id: str
+    pub version: u64
+    pub status: CredentialStatus
+    pub scopes: Vec<str>
+    pub envelope: EncryptedEnvelope
+    pub expires_at_ms: Option<u64>
+    pub created_at_ms: u64
+    pub rotated_at_ms: Option<u64>
+    pub revoked_at_ms: Option<u64>
+}
+
+/// Safe non-secret credential reference returned to callers and diagnostics.
+@derive(Show, std.Json)
+pub struct CredentialRef {
+    pub credential_id: str
+    pub account_id: str
+    pub owner_id: str
+    pub provider_id: str
+    pub version: u64
+    pub status: CredentialStatus
+    pub key_id: str
+    pub scopes: Vec<str>
+    pub expires_at_ms: Option<u64>
+    pub created_at_ms: u64
+    pub rotated_at_ms: Option<u64>
+}
+
+pub fn StoredCredentialRecord.to_ref(rec: StoredCredentialRecord) -> CredentialRef {
+    CredentialRef {
+        credential_id: rec.credential_id.clone()
+        account_id: rec.account_id.clone()
+        owner_id: rec.owner_id.clone()
+        provider_id: rec.provider_id.clone()
+        version: rec.version
+        status: rec.status
+        key_id: rec.envelope.key_id.clone()
+        scopes: rec.scopes.clone()
+        expires_at_ms: rec.expires_at_ms
+        created_at_ms: rec.created_at_ms
+        rotated_at_ms: rec.rotated_at_ms
+    }
+}
+
+pub fn StoredCredentialRecord.is_expired(rec: StoredCredentialRecord, now_ms: u64) -> bool {
+    if rec.expires_at_ms is .Some(exp) {
+        return now_ms >= exp
+    }
+    false
+}
+
+pub fn StoredCredentialRecord.has_all_scopes(
+    rec: StoredCredentialRecord,
+    required_scopes: Vec<str>,
+) -> bool {
+    for req in required_scopes {
+        if !req.is_empty() {
+            let matched = false
+            for s in rec.scopes {
+                if s == "*" || s == req {
+                    matched = true
+                }
+            }
+            if !matched {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Input for registering a new credential into Pandora's vault.
+/// Intentionally does NOT derive Show to prevent accidental secret logging.
+pub struct RegisterCredentialRequest {
+    pub owner_id: str
+    pub account_id: str
+    pub secret_value: str
+    pub secondary_secret: Option<str>
+    pub scopes: Vec<str>
+    pub expires_at_ms: Option<u64>
+}
+
+/// Input for rotating an existing account's credential.
+/// Intentionally does NOT derive Show to prevent accidental secret logging.
+pub struct RotateCredentialRequest {
+    pub owner_id: str
+    pub account_id: str
+    pub new_secret_value: str
+    pub new_secondary_secret: Option<str>
+    pub scopes: Option<Vec<str>>
+    pub expires_at_ms: Option<u64>
+    pub revoke_existing_grants: bool
+}
+
+// --- Service Principal & Account Access Broker Models ---
+
+@derive(Show, std.Json)
+pub struct ServicePrincipal {
+    pub service_id: str
+    pub display_name: str
+    pub owner_id: str
+    pub token_hash: str
+    pub allowed_providers: Vec<str>
+    pub allowed_categories: Vec<ServiceCategory>
+    pub allowed_scopes: Vec<str>
+    pub max_grant_ttl_ms: u64
+    pub active: bool
+}
+
+/// Registration input for an authorized consumer service (e.g. Terra, Hydra, Ferna, Karma).
+/// Intentionally does NOT derive Show because it contains the raw service bootstrap token.
+pub struct RegisterServiceRequest {
+    pub service_id: str
+    pub display_name: str
+    pub owner_id: str
+    pub auth_token: str
+    pub allowed_providers: Vec<str>
+    pub allowed_categories: Vec<ServiceCategory>
+    pub allowed_scopes: Vec<str>
+    pub max_grant_ttl_ms: u64
+}
+
+/// Authentication context supplied by a consuming service on every broker call.
+/// Intentionally does NOT derive Show because it contains the caller's auth token.
+pub struct ServiceAuthContext {
+    pub service_id: str
+    pub owner_id: str
+    pub auth_token: str
+}
+
+@derive(Show)
+pub struct AccountSelectionCriteria {
+    pub account_id: Option<str>
+    pub account_alias: Option<str>
+    pub label: Option<str>
+    pub required_category: Option<ServiceCategory>
+}
+
+pub fn AccountSelectionCriteria.by_alias(alias: str) -> AccountSelectionCriteria {
+    AccountSelectionCriteria {
+        account_id: .None
+        account_alias: .Some(alias.clone())
+        label: .None
+        required_category: .None
+    }
+}
+
+pub fn AccountSelectionCriteria.by_id(account_id: str) -> AccountSelectionCriteria {
+    AccountSelectionCriteria {
+        account_id: .Some(account_id.clone())
+        account_alias: .None
+        label: .None
+        required_category: .None
+    }
+}
+
+pub fn AccountSelectionCriteria.by_category(cat: ServiceCategory) -> AccountSelectionCriteria {
+    AccountSelectionCriteria {
+        account_id: .None
+        account_alias: .None
+        label: .None
+        required_category: .Some(cat)
+    }
+}
+
+pub struct AccountAccessRequest {
+    pub auth: ServiceAuthContext
+    pub provider_id: str
+    pub selection: AccountSelectionCriteria
+    pub purpose: str
+    pub required_scopes: Vec<str>
+    pub requested_ttl_ms: u64
+    pub idempotency_key: Option<str>
+}
+
+/// Non-secret handle representing a scoped, time-bounded account access grant.
+@derive(Show, std.Json)
+pub struct ScopedAccessGrant {
+    pub grant_id: str
+    pub credential_id: str
+    pub account_id: str
+    pub account_alias: str
+    pub provider_id: str
+    pub owner_id: str
+    pub service_id: str
+    pub purpose: str
+    pub granted_scopes: Vec<str>
+    pub status: GrantStatus
+    pub issued_at_ms: u64
+    pub expires_at_ms: u64
+    pub revoked_at_ms: Option<u64>
+    pub idempotency_key: Option<str>
+}
+
+pub fn ScopedAccessGrant.is_expired(grant: ScopedAccessGrant, now_ms: u64) -> bool {
+    now_ms >= grant.expires_at_ms
+}
+
+pub fn ScopedAccessGrant.effective_status(grant: ScopedAccessGrant, now_ms: u64) -> GrantStatus {
+    if grant.status == .Revoked {
+        return .Revoked
+    }
+    if grant.is_expired(now_ms) {
+        return .Expired
+    }
+    .Active
+}
+
+@derive(Show)
+pub struct AccountAccessResult {
+    pub authorized: bool
+    pub grant: Option<ScopedAccessGrant>
+    pub account: Option<ProviderAccountRecord>
+    pub denial_reason: Option<str>
+    pub audit_id: str
+}
+
+@derive(Show)
+pub struct GrantValidationResult {
+    pub grant_id: str
+    pub valid: bool
+    pub status: GrantStatus
+    pub remaining_ttl_ms: u64
+    pub granted_scopes: Vec<str>
+    pub reason: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct AuditRecord {
+    pub audit_id: str
+    pub timestamp_ms: u64
+    pub actor_service_id: str
+    pub owner_id: str
+    pub action: AuditAction
+    pub outcome: AuditOutcome
+    pub provider_id: Option<str>
+    pub account_id: Option<str>
+    pub credential_id: Option<str>
+    pub grant_id: Option<str>
+    pub detail: str
+}
+
+@derive(Show)
+pub struct PandoraHealthStatus {
+    pub contract_version: str
+    pub healthy: bool
+    pub storage_ok: bool
+    pub kms_ok: bool
+    pub account_count: u64
+    pub active_credential_count: u64
+    pub active_grant_count: u64
+    pub audit_count: u64
+    pub supported_verifiers: Vec<str>
+}
+
+// --- AuthScheme Serialization Helpers ---
+
+pub fn auth_scheme_to_str(scheme: kloks_blood.provider_contract.AuthScheme) -> str {
+    match scheme {
+        .BearerToken => "bearer_token"
+        .PrivateTokenHeader => "private_token_header"
+        .BasicKeyPair => "basic_key_pair"
+        .ApiKeyHeader => "api_key_header"
+        .SessionToken => "session_token"
+        .CustomHeader => "custom_header"
+    }
+}
+
+pub fn auth_scheme_from_str(s: str) -> kloks_blood.provider_contract.AuthScheme {
+    let n = normalize_id(s)
+    if n == "private_token_header" {
+        return .PrivateTokenHeader
+    }
+    if n == "basic_key_pair" {
+        return .BasicKeyPair
+    }
+    if n == "api_key_header" {
+        return .ApiKeyHeader
+    }
+    if n == "session_token" {
+        return .SessionToken
+    }
+    if n == "custom_header" {
+        return .CustomHeader
+    }
+    .BearerToken
+}
