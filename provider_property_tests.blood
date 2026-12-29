@@ -1,0 +1,191 @@
+namespace kloks_blood.provider_property_tests
+
+// Layer B: Property-based parameter testing with std.Tape + shrinking
+// Layer C: Exhaustive finite-state invariant verification for Pandora grant lifecycle
+
+test "property: secret redaction never leaks raw secret tokens" (seed: u64, mut random: std.Tape) {
+    let prefix_idx = random.pick(4u64)
+    let prefix = match prefix_idx {
+        0u64 => "ghp_"
+        1u64 => "glpat-"
+        2u64 => "sbp_"
+        _ => "cf_tok_"
+    }
+    let id_a = random.pick(100000u64) + 1000u64
+    let id_b = random.pick(100000u64) + 1000u64
+    let secret = "${prefix}${id_a}_${id_b}"
+
+    let redacted = kloks_blood.provider_contract.redact_secret(secret)
+    assert redacted != secret
+    assert !redacted.contains(secret)
+    assert redacted.contains("[REDACTED")
+
+    let raw_err = "Upstream 401 failure while using token ${secret} on account prod"
+    let clean = kloks_blood.provider_contract.sanitize_diagnostic_text(raw_err, .Some(secret.clone()))
+    assert !clean.contains(secret)
+    assert clean.contains("[REDACTED]")
+}
+
+test "property: retry backoff is bounded and monotonically non-decreasing" (seed: u64, mut random: std.Tape) {
+    let base_ms = random.pick(500u64) + 10u64
+    let max_ms = base_ms + random.pick(5000u64)
+    let policy = kloks_blood.provider_contract.RetryPolicy {
+        max_attempts: 5u64
+        initial_backoff_ms: base_ms
+        max_backoff_ms: max_ms
+        retry_on_rate_limit: true
+        retry_on_server_error: true
+        retry_on_timeout: true
+    }
+
+    let attempt = random.pick(6u64) + 1u64
+    let d1 = policy.backoff_for_attempt(attempt, .None)
+    let d2 = policy.backoff_for_attempt(attempt + 1u64, .None)
+    assert d1 <= max_ms
+    assert d2 <= max_ms
+    assert d1 <= d2
+
+    // Server-supplied Retry-After is also capped at max_backoff_ms
+    let ra = random.pick(20000u64)
+    let d_ra = policy.backoff_for_attempt(attempt, .Some(ra))
+    assert d_ra <= max_ms
+}
+
+test "property: url_encode_segment eliminates raw path and query delimiters" (seed: u64, mut random: std.Tape) {
+    let parts: Vec<str> = ["group", "sub/path", "with space", "q?v=1", "hash#tag", "pct%20"]
+    let a = parts[random.pick(parts.len())]
+    let b = parts[random.pick(parts.len())]
+    let raw = "${a}/${b}"
+    let encoded = kloks_blood.provider_http.url_encode_segment(raw)
+    assert !encoded.contains("/")
+    assert !encoded.contains(" ")
+    assert !encoded.contains("?")
+    assert !encoded.contains("#")
+    assert encoded.len() >= raw.len()
+}
+
+test "property: pandora grant expiry boundary is exact across timestamps" (seed: u64, mut random: std.Tape) {
+    let issued = random.pick(10000u64) + 100u64
+    let ttl = random.pick(10000u64) + 1u64
+    let expires = issued + ttl
+    let now_ms = random.pick(30000u64)
+
+    let grant = kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "g-prop-${seed}"
+        provider_id: "github"
+        account_alias: "acct"
+        account_id: "acct-id"
+        scheme: .BearerToken
+        header_name: "Authorization"
+        secret_value: "mock_secret_${seed}"
+        secondary_secret: .None
+        granted_scopes: ["repo:read"]
+        issued_at_ms: issued
+        expires_at_ms: .Some(expires)
+        revoked: false
+    }
+
+    let expired = grant.is_expired(now_ms)
+    if now_ms >= expires {
+        assert expired
+    } else {
+        assert !expired
+    }
+
+    // Diagnostic summary must mirror expiry state without carrying secret fields
+    let summary = grant.diagnostic_summary(now_ms)
+    assert summary.expired == expired
+    assert summary.revoked == false
+    assert summary.scope_count == 1u64
+}
+
+test "property: base64_encode output length is always a multiple of 4" (seed: u64, mut random: std.Tape) {
+    let len = random.pick(24u64)
+    let input = ""
+    let i = 0u64
+    while i < len {
+        let ch = match random.pick(4u64) {
+            0u64 => "a"
+            1u64 => "Z"
+            2u64 => "9"
+            _ => ":"
+        }
+        input = "${input}${ch}"
+        i = i + 1u64
+    }
+    let encoded = kloks_blood.provider_http.base64_encode(input)
+    assert encoded.len() % 4u64 == 0u64
+    if len == 0u64 {
+        assert encoded == ""
+    } else {
+        assert encoded.len() > 0u64
+    }
+}
+
+test "state machine: exhaustive verification of pandora grant lifecycle transitions" {
+    // Exhaustively check all (revoked, expired, has_required_scope) state combinations (2^3 = 8 states)
+    // Invariant: resolve_grant succeeds IFF !revoked && !expired && has_required_scope.
+    let states_checked = 0u64
+    let r_idx = 0u64
+    while r_idx < 2u64 {
+        let revoked = r_idx == 1u64
+        let e_idx = 0u64
+        while e_idx < 2u64 {
+            let expired = e_idx == 1u64
+            let s_idx = 0u64
+            while s_idx < 2u64 {
+                let has_scope = s_idx == 1u64
+
+                let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+                let scopes: Vec<str> = if has_scope { ["repo:read"] } else { ["user:read"] }
+                let exp_at: u64 = if expired { 500u64 } else { 5000u64 }
+                pandora.register_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
+                    grant_id: "fsm-${states_checked}"
+                    provider_id: "github"
+                    account_alias: "acct"
+                    account_id: "acct-fsm"
+                    scheme: .BearerToken
+                    header_name: "Authorization"
+                    secret_value: "mock_fsm_secret_${states_checked}"
+                    secondary_secret: .None
+                    granted_scopes: move scopes
+                    issued_at_ms: 100u64
+                    expires_at_ms: .Some(exp_at)
+                    revoked: revoked
+                })
+
+                let req = kloks_blood.provider_contract.PandoraCredentialRef {
+                    provider_id: "github"
+                    account_alias: "acct"
+                    account_id: .None
+                    requested_scopes: ["repo:read"]
+                }
+                let res = try pandora.resolve_grant(req, 1000u64)
+                let should_succeed = !revoked && !expired && has_scope
+
+                match res {
+                    .Ok(grant) => {
+                        assert should_succeed
+                        assert !grant.revoked
+                        assert !grant.is_expired(1000u64)
+                    }
+                    .Err(err) => {
+                        assert !should_succeed
+                        if revoked {
+                            assert err.kind == .CredentialRevoked
+                        } else if expired {
+                            assert err.kind == .AuthExpired
+                        } else {
+                            assert err.kind == .PermissionDenied
+                        }
+                    }
+                }
+                states_checked = states_checked + 1u64
+                s_idx = s_idx + 1u64
+            }
+            e_idx = e_idx + 1u64
+        }
+        r_idx = r_idx + 1u64
+    }
+    assert states_checked == 8u64
+}
