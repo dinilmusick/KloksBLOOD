@@ -768,9 +768,9 @@ fn map_provider_err(
     pe: kloks_blood.provider_contract.ProviderError,
 ) -> kloks_blood.ferna_contract.FernaError {
     let code = match pe.kind {
-        .AuthenticationFailed => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .AuthInvalid => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
         .PermissionDenied => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
-        .CredentialExpired => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .AuthExpired => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
         .CredentialRevoked => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
         _ => kloks_blood.ferna_contract.FernaErrorCode.ProviderFailed
     }
@@ -853,7 +853,15 @@ fn acquire_repo_grant<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let grant_id = access.grant_id.clone()
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id.clone()
+        .None => fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            "Pandora did not issue a scoped grant",
+            false,
+        )
+    }
     let resolver = try {
         gw.pandora.resolver_for_grant(
             kloks_blood.pandora_contract.ServiceAuthContext {
@@ -882,7 +890,7 @@ fn revoke_repo_grant<
     now_ms: u64,
 ) -> () {
     let _ = try {
-        gw.pandora.revoke_grant(owner_id, grant_id, now_ms)?
+        let _ = gw.pandora.revoke_grant(owner_id, grant_id, now_ms)?
     } catch {
         _ => {}
     }
@@ -1279,7 +1287,15 @@ pub fn list_github_branches_via_pandora<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let grant_id = access.grant_id.clone()
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id.clone()
+        .None => fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            "Pandora did not issue a scoped grant",
+            false,
+        )
+    }
     let resolver = try {
         pandora.resolver_for_grant(
             kloks_blood.pandora_contract.ServiceAuthContext {
@@ -1309,13 +1325,13 @@ pub fn list_github_branches_via_pandora<
     } catch {
         pe => {
             let _ = try {
-                pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
+                let _ = pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
             } catch { _ => {} }
             fail map_provider_err("github", pe)
         }
     }
     let _ = try {
-        pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
+        let _ = pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
     } catch { _ => {} }
     let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
     for i in 0u64..resp.data.len() {
@@ -1362,7 +1378,15 @@ pub fn list_gitlab_branches_via_pandora<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let grant_id = access.grant_id.clone()
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id.clone()
+        .None => fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            "Pandora did not issue a scoped grant",
+            false,
+        )
+    }
     let resolver = try {
         pandora.resolver_for_grant(
             kloks_blood.pandora_contract.ServiceAuthContext {
@@ -1391,13 +1415,13 @@ pub fn list_gitlab_branches_via_pandora<
     } catch {
         pe => {
             let _ = try {
-                pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
+                let _ = pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
             } catch { _ => {} }
             fail map_provider_err("gitlab", pe)
         }
     }
     let _ = try {
-        pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
+        let _ = pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
     } catch { _ => {} }
     let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
     for i in 0u64..resp.data.len() {
