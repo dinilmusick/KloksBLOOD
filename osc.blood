@@ -21,13 +21,13 @@ pub fn decode_osc_string(bytes: [u8]) -> str fails { OscError } {
         fail .InvalidPadding
     }
     let out = std.bytes.Bytes.new()
-    let found_zero = false
-    for b in bytes {
+    let found_zero = for b in bytes {
         if b == 0u8 {
-            found_zero = true
-            break
+            break true
         }
         out.push_byte(b)
+    } else {
+        false
     }
     if !found_zero {
         fail .InvalidPadding
