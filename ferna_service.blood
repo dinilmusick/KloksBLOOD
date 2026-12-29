@@ -406,7 +406,7 @@ pub fn FernaService.get_project<
     project_id: str,
 ) -> kloks_blood.ferna_contract.ProjectRecord fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    require_owned_project(svc, project_id, auth.owner_id)
+    require_owned_project(svc, project_id, auth.owner_id)?
 }
 
 pub fn FernaService.discover_projects<
@@ -670,7 +670,7 @@ pub fn FernaService.create_remote_repository<
     record_audit(
         mut svc,
         req.auth.owner_id,
-        .Some(req.project_id),
+        .Some(req.project_id.clone()),
         req.auth.service_id,
         "repo.create_remote",
         "ok",
@@ -738,7 +738,7 @@ pub fn FernaService.attach_repository<
     record_audit(
         mut svc,
         req.auth.owner_id,
-        .Some(req.project_id),
+        .Some(req.project_id.clone()),
         req.auth.service_id,
         "repo.attach",
         "ok",
@@ -930,7 +930,7 @@ pub fn FernaService.write_repo_file<
     record_audit(
         mut svc,
         req.auth.owner_id,
-        .Some(req.project_id),
+        .Some(req.project_id.clone()),
         req.auth.service_id,
         "repo.write_file",
         "ok",
@@ -961,7 +961,7 @@ pub fn FernaService.create_pull_request<
     record_audit(
         mut svc,
         req.auth.owner_id,
-        .Some(req.project_id),
+        .Some(req.project_id.clone()),
         req.auth.service_id,
         "repo.create_pr",
         "ok",
@@ -995,7 +995,7 @@ pub fn FernaService.sync_repository<
         repo.checked_out_branch.clone(),
         now_ms,
     )?
-    let head_sha = if commits.len() > 0u64 {
+    let head_sha: Option<str> = if commits.len() > 0u64 {
         .Some(commits[0u64].sha.clone())
     } else {
         .None
@@ -1090,7 +1090,7 @@ pub fn FernaService.create_environment<
     record_audit(
         mut svc,
         req.auth.owner_id,
-        .Some(req.project_id),
+        .Some(req.project_id.clone()),
         req.auth.service_id,
         "env.create",
         "ok",
@@ -1230,7 +1230,7 @@ pub fn FernaService.get_environment_status<
 ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
     let env = require_owned_environment(svc, env_id, auth.owner_id)?
-    kloks_blood.ferna_backends.EnvironmentBackend.env_status(svc.env_backend, env.backend_instance_id)
+    kloks_blood.ferna_backends.EnvironmentBackend.env_status(svc.env_backend, env.backend_instance_id)?
 }
 
 pub fn FernaService.reset_environment<
@@ -1361,14 +1361,14 @@ pub fn FernaService.propose_changeset<
         }
 
         let existing = find_project_file(proj.files, ch.path)
-        let base_sha = match ch.base_sha256 {
+        let base_sha: Option<str> = match ch.base_sha256 {
             .Some(b) => .Some(b.clone())
             .None => match existing {
                 .Some(ef) => .Some(ef.sha256_hex.clone())
                 .None => .None
             }
         }
-        let new_sha = match ch.new_content {
+        let new_sha: Option<str> = match ch.new_content {
             .Some(body) => .Some(kloks_blood.ferna_contract.compute_digest_hex64(body))
             .None => .None
         }
@@ -1792,7 +1792,7 @@ pub fn FernaService.execute_dev_task<
     }
 
     let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
-    let resolved_env_id = match req.env_id {
+    let resolved_env_id: Option<str> = match req.env_id {
         .Some(eid) => {
             let env = require_owned_environment(svc, eid, req.auth.owner_id)?
             if env.state == .Terminated {
@@ -2050,7 +2050,7 @@ pub fn FernaService.run_composed_pipeline<
             .RunScript => "script"
             .ComposedPipeline => "pipeline"
         }
-        let step_key = match req.idempotency_key {
+        let step_key: Option<str> = match req.idempotency_key {
             .Some(k) => .Some("${k}-step-${i}")
             .None => .None
         }
@@ -2193,7 +2193,7 @@ pub fn FernaService.reexecute_after_modification<
             changeset_id: kloks_blood.ferna_storage.clone_opt_str(changeset_id)
         },
         now_ms,
-    )
+    )?
 }
 
 // ---------------------------------------------------------------------------
