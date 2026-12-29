@@ -1171,7 +1171,7 @@ pub fn FernaService.initialize_environment<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
     let next_state = kloks_blood.ferna_backends.EnvironmentBackend.initialize_env(
         mut svc.env_backend,
         env.backend_instance_id.clone(),
@@ -1199,7 +1199,7 @@ pub fn FernaService.attach_repo_to_environment<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
     let repo = require_attached_repo(svc, env.project_id, auth.owner_id)?
     kloks_blood.ferna_backends.EnvironmentBackend.attach_repo_env(
         mut svc.env_backend,
@@ -1245,7 +1245,7 @@ pub fn FernaService.reset_environment<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
     let state = kloks_blood.ferna_backends.EnvironmentBackend.reset_env(
         mut svc.env_backend,
         env.backend_instance_id.clone(),
@@ -1279,7 +1279,7 @@ pub fn FernaService.terminate_environment<
             false,
         )
     }
-    let mut env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
     let state = kloks_blood.ferna_backends.EnvironmentBackend.terminate_env(
         mut svc.env_backend,
         env.backend_instance_id.clone(),
@@ -1451,7 +1451,7 @@ pub fn FernaService.apply_changeset<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.ChangesetRecord fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut cs = FernaService.inspect_changeset(svc, auth, changeset_id)?
+    let cs = FernaService.inspect_changeset(svc, auth, changeset_id)?
     if cs.status != .Proposed {
         fail kloks_blood.ferna_contract.FernaError.new(
             .InvalidTransition,
@@ -1459,7 +1459,7 @@ pub fn FernaService.apply_changeset<
             false,
         )
     }
-    let mut proj = require_owned_project(svc, cs.project_id, auth.owner_id)?
+    let proj = require_owned_project(svc, cs.project_id, auth.owner_id)?
 
     // Conflict detection pass: never silently overwrite unrelated project changes
     for i in 0u64..cs.changes.len() {
@@ -1612,7 +1612,7 @@ pub fn FernaService.reject_changeset<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.ChangesetRecord fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut cs = FernaService.inspect_changeset(svc, auth, changeset_id)?
+    let cs = FernaService.inspect_changeset(svc, auth, changeset_id)?
     if cs.status != .Proposed {
         fail kloks_blood.ferna_contract.FernaError.new(
             .InvalidTransition,
@@ -1651,7 +1651,7 @@ pub fn FernaService.analyze_code<
     let _pol = authorize_caller(svc, auth)?
     let proj = require_owned_project(svc, project_id, auth.owner_id)?
     let findings: Vec<kloks_blood.ferna_contract.CodeAnalysisFinding> = Vec.new()
-    let mut total_lines = 0u64
+    let total_lines = 0u64
 
     for i in 0u64..proj.files.len() {
         let f = proj.files[i]
@@ -1807,9 +1807,9 @@ pub fn FernaService.execute_dev_task<
         .None => kloks_blood.ferna_storage.clone_opt_str(proj.active_env_id)
     }
 
-    let mut repo_owner: Option<str> = .None
-    let mut repo_name: Option<str> = .None
-    let mut git_ref: Option<str> = .None
+    let repo_owner: Option<str> = .None
+    let repo_name: Option<str> = .None
+    let git_ref: Option<str> = .None
     match proj.attached_repo_id {
         .Some(rid) => {
             let r_opt = kloks_blood.ferna_storage.FernaStore.get_repository(svc.store, rid)?
@@ -1826,7 +1826,7 @@ pub fn FernaService.execute_dev_task<
     }
 
     let task_id = next_id(mut svc, "ftask")
-    let mut task = kloks_blood.ferna_contract.FernaTaskRecord {
+    let task = kloks_blood.ferna_contract.FernaTaskRecord {
         task_id: task_id.clone()
         project_id: proj.project_id.clone()
         owner_id: req.auth.owner_id.clone()
@@ -2104,9 +2104,9 @@ pub fn FernaService.inspect_diagnostics<
     let _pol = authorize_caller(svc, auth)?
     let task = FernaService.get_task(svc, auth, task_id)?
     let diags = kloks_blood.ferna_storage.FernaStore.list_diagnostics_by_task(svc.store, task.task_id)?
-    let mut err_count = 0u64
-    let mut warn_count = 0u64
-    let mut primary = kloks_blood.ferna_contract.ErrorClassification.UnknownError
+    let err_count = 0u64
+    let warn_count = 0u64
+    let primary = kloks_blood.ferna_contract.ErrorClassification.UnknownError
     let suggestions: Vec<str> = Vec.new()
     for i in 0u64..diags.len() {
         match diags[i].severity {
@@ -2261,7 +2261,7 @@ pub fn FernaService.package_project<
         let first_id = task.artifact_ids[0u64]
         let existing = kloks_blood.ferna_storage.FernaStore.get_artifact(svc.store, first_id)?
         match existing {
-            .Some(mut art) => {
+            .Some(art) => {
                 art.version = req.version.clone()
                 art.format = req.format.clone()
                 kloks_blood.ferna_contract.verify_package_artifact(
@@ -2425,7 +2425,7 @@ pub fn FernaService.retry_task<
             false,
         )
     }
-    let mut retried = FernaService.execute_dev_task(
+    let retried = FernaService.execute_dev_task(
         mut svc,
         kloks_blood.ferna_contract.DevTaskRequest {
             auth: kloks_blood.ferna_contract.FernaCallerAuth {
@@ -2469,7 +2469,7 @@ pub fn FernaService.cancel_task<
     now_ms: u64,
 ) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
     let _pol = authorize_caller(svc, auth)?
-    let mut task = FernaService.get_task(svc, auth, task_id)?
+    let task = FernaService.get_task(svc, auth, task_id)?
     if kloks_blood.ferna_contract.FernaTaskState.is_terminal(task.state) {
         fail kloks_blood.ferna_contract.FernaError.new(
             .InvalidTransition,
