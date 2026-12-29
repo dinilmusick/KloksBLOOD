@@ -1170,9 +1170,11 @@ pub fn SupabaseFernaPersistenceClient.upsert_task_record<T: kloks_blood.provider
         headers: move headers
         body: .Some(move payload_json)
         timeout_ms: 15000u64
+        trace_id: "ferna-task-${task.task_id}"
+        idempotency_key: .None
     }
     let resp = try {
-        kloks_blood.provider_http.HttpTransport.send(mut client.transport, move req)?
+        kloks_blood.provider_http.HttpTransport.send(mut client.transport, req)?
     } catch {
         _ => fail kloks_blood.ferna_contract.FernaError.from_service(
             .StorageError,
