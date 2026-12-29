@@ -748,4 +748,733 @@ pub trait FernaRepoGateway {
         now_ms: u64,
     ) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError }
 
-// __FERNA_BACKENDS_PART2__
+    fn create_pull_request(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        req: kloks_blood.ferna_contract.CreatePullRequestRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.PullRequestInfo fails { kloks_blood.ferna_contract.FernaError }
+}
+
+fn map_pandora_err(pe: kloks_blood.pandora_contract.PandoraError) -> kloks_blood.ferna_contract.FernaError {
+    kloks_blood.ferna_contract.FernaError.from_service(
+        .PandoraAuthFailed,
+        "pandora",
+        pe.message,
+        false,
+    )
+}
+
+fn map_provider_err(
+    provider: str,
+    pe: kloks_blood.provider_contract.ProviderError,
+) -> kloks_blood.ferna_contract.FernaError {
+    let code = match pe.kind {
+        .AuthenticationFailed => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .PermissionDenied => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .CredentialExpired => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .CredentialRevoked => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        _ => kloks_blood.ferna_contract.FernaErrorCode.ProviderFailed
+    }
+    kloks_blood.ferna_contract.FernaError.from_service(
+        code,
+        provider,
+        pe.message,
+        pe.retryable,
+    )
+}
+
+// Production-ready Repository Gateway using PandoraService + GitHubService + GitLabService.
+// Never stores permanent credentials and never duplicates GitHub/GitLab API clients.
+pub struct KloksProviderRepoGateway<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+> {
+    pub pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>
+    pub transport: T
+    pub ferna_service_id: str
+    pub ferna_pandora_token: str
+    pub grant_seq: u64
+}
+
+pub fn KloksProviderRepoGateway.new<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+>(
+    move pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>,
+    move transport: T,
+    ferna_service_id: str,
+    ferna_pandora_token: str,
+) -> KloksProviderRepoGateway<T, PS, PV, K, R> {
+    KloksProviderRepoGateway<T, PS, PV, K, R> {
+        pandora: move pandora
+        transport: move transport
+        ferna_service_id: ferna_service_id.clone()
+        ferna_pandora_token: ferna_pandora_token.clone()
+        grant_seq: 1u64
+    }
+}
+
+fn acquire_repo_grant<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+>(
+    mut gw: KloksProviderRepoGateway<T, PS, PV, K, R>,
+    owner_id: str,
+    provider_id: str,
+    account_alias: str,
+    scope: str,
+    purpose: str,
+    now_ms: u64,
+) -> (str, kloks_blood.pandora_service.PandoraSingleGrantResolver) fails { kloks_blood.ferna_contract.FernaError } {
+    let seq = gw.grant_seq
+    gw.grant_seq = gw.grant_seq + 1u64
+    let scopes: Vec<str> = Vec.new()
+    scopes.push(scope.clone())
+    let req = kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: gw.ferna_service_id.clone()
+            owner_id: owner_id.clone()
+            auth_token: gw.ferna_pandora_token.clone()
+        }
+        provider_id: provider_id.clone()
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(account_alias)
+        purpose: "ferna.repo:${purpose}"
+        required_scopes: move scopes
+        requested_ttl_ms: 60000u64
+        idempotency_key: .Some("ferna-grant-${seq}")
+    }
+    let access = try {
+        gw.pandora.request_account_access(move req, now_ms)?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let grant_id = access.grant.grant_id.clone()
+    let resolver = try {
+        gw.pandora.resolver_for_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: gw.ferna_service_id.clone()
+                owner_id: owner_id.clone()
+                auth_token: gw.ferna_pandora_token.clone()
+            },
+            grant_id.clone(),
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    (move grant_id, move resolver)
+}
+
+fn revoke_repo_grant<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+>(
+    mut gw: KloksProviderRepoGateway<T, PS, PV, K, R>,
+    owner_id: str,
+    grant_id: str,
+    now_ms: u64,
+) -> () {
+    let _ = try {
+        gw.pandora.revoke_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: gw.ferna_service_id.clone()
+                owner_id: owner_id.clone()
+                auth_token: gw.ferna_pandora_token.clone()
+            },
+            grant_id,
+            "ferna repo operation completed",
+            now_ms,
+        )?
+    } catch {
+        _ => {}
+    }
+}
+
+// Helper for executing GitHub / GitLab operations with borrowed transport via MockHttpTransport
+// or any transport that supports `FernaTransportProvider` (for clean single-ownership).
+pub trait CloneableTransportProvider {
+    type Transport: kloks_blood.provider_http.HttpTransport + std.Storable
+    fn take_transport(mut prov: Self) -> Self.Transport
+    fn return_transport(mut prov: Self, move transport: Self.Transport) -> ()
+}
+
+pub struct BoxedTransportSlot<T: kloks_blood.provider_http.HttpTransport + std.Storable> {
+    pub inner: Option<T>
+}
+
+pub fn BoxedTransportSlot.new<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    move transport: T,
+) -> BoxedTransportSlot<T> {
+    BoxedTransportSlot<T> { inner: .Some(move transport) }
+}
+
+// Deterministic Mock Repository Gateway (also supports simulated Pandora auth failures
+// and exercises GitHub, GitLab, and future External provider routing).
+pub struct MockRepoGateway {
+    pub fail_auth: bool
+    pub auth_error_message: str
+    pub github_calls: u64
+    pub gitlab_calls: u64
+    pub next_pr_number: u64
+    pub branch_names: Vec<str>
+    pub files: Vec<kloks_blood.ferna_contract.RepoFileSnapshot>
+}
+
+pub fn MockRepoGateway.new() -> MockRepoGateway {
+    let branches: Vec<str> = Vec.new()
+    branches.push("main")
+    let files: Vec<kloks_blood.ferna_contract.RepoFileSnapshot> = Vec.new()
+    files.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+        path: "package.blood"
+        sha: "sha-pkg-001"
+        content: "Package { name: \"demo\" version: \"0.1.0\" }"
+    })
+    MockRepoGateway {
+        fail_auth: false
+        auth_error_message: "Pandora grant expired or revoked"
+        github_calls: 0u64
+        gitlab_calls: 0u64
+        next_pr_number: 1u64
+        branch_names: move branches
+        files: move files
+    }
+}
+
+impl FernaRepoGateway for MockRepoGateway {
+    fn discover_repos(
+        mut gw: Self,
+        owner_id: str,
+        provider: kloks_blood.ferna_contract.RepoProviderKind,
+        account_alias: str,
+        page: u64,
+        per_page: u64,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.DiscoveredRepository> fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = owner_id
+        let _ = page
+        let _ = per_page
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        let out: Vec<kloks_blood.ferna_contract.DiscoveredRepository> = Vec.new()
+        match provider {
+            .GitHub => {
+                gw.github_calls = gw.github_calls + 1u64
+                out.push(kloks_blood.ferna_contract.DiscoveredRepository {
+                    provider: .GitHub
+                    remote_id: "gh-repo-1"
+                    full_name: "${account_alias}/kloks-demo"
+                    clone_url: "https://github.com/${account_alias}/kloks-demo.git"
+                    default_branch: "main"
+                    is_private: false
+                })
+            }
+            .GitLab => {
+                gw.gitlab_calls = gw.gitlab_calls + 1u64
+                out.push(kloks_blood.ferna_contract.DiscoveredRepository {
+                    provider: .GitLab
+                    remote_id: "gl-proj-42"
+                    full_name: "${account_alias}/kloks-mirror"
+                    clone_url: "https://gitlab.com/${account_alias}/kloks-mirror.git"
+                    default_branch: "main"
+                    is_private: true
+                })
+            }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(
+                .UnsupportedBackend,
+                "External repository provider adapter is not configured",
+                false,
+            )
+        }
+        out
+    }
+
+    fn create_remote_repo(
+        mut gw: Self,
+        owner_id: str,
+        req: kloks_blood.ferna_contract.CreateRemoteRepositoryRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.DiscoveredRepository fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = owner_id
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match req.provider {
+            .GitHub => {
+                gw.github_calls = gw.github_calls + 1u64
+                kloks_blood.ferna_contract.DiscoveredRepository {
+                    provider: .GitHub
+                    remote_id: "gh-created-${req.name}"
+                    full_name: "${req.account_alias}/${req.name}"
+                    clone_url: "https://github.com/${req.account_alias}/${req.name}.git"
+                    default_branch: "main"
+                    is_private: req.is_private
+                }
+            }
+            .GitLab => {
+                gw.gitlab_calls = gw.gitlab_calls + 1u64
+                kloks_blood.ferna_contract.DiscoveredRepository {
+                    provider: .GitLab
+                    remote_id: "gl-created-${req.name}"
+                    full_name: "${req.account_alias}/${req.name}"
+                    clone_url: "https://gitlab.com/${req.account_alias}/${req.name}.git"
+                    default_branch: "main"
+                    is_private: req.is_private
+                }
+            }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(
+                .UnsupportedBackend,
+                "External repository provider adapter is not configured",
+                false,
+            )
+        }
+    }
+
+    fn list_branches(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match repo.provider {
+            .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+            .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+        }
+        let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
+        for i in 0u64..gw.branch_names.len() {
+            let b = gw.branch_names[i]
+            out.push(kloks_blood.ferna_contract.BranchInfo {
+                name: b.clone()
+                commit_sha: "abc1234567890def"
+                is_protected: b == "main"
+            })
+        }
+        out
+    }
+
+    fn create_branch(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        branch_name: str,
+        from_ref: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.BranchInfo fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = from_ref
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match repo.provider {
+            .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+            .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+        }
+        gw.branch_names.push(branch_name.clone())
+        kloks_blood.ferna_contract.BranchInfo {
+            name: branch_name.clone()
+            commit_sha: "def9876543210abc"
+            is_protected: false
+        }
+    }
+
+    fn list_commits(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        branch: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.CommitInfo> fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match repo.provider {
+            .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+            .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+        }
+        let out: Vec<kloks_blood.ferna_contract.CommitInfo> = Vec.new()
+        out.push(kloks_blood.ferna_contract.CommitInfo {
+            sha: "abc1234567890def"
+            message: "feat: initial commit on ${branch}"
+            author: repo.repo_owner.clone()
+            url: "${repo.clone_url}/commit/abc1234567890def"
+        })
+        out
+    }
+
+    fn read_file(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        file_path: str,
+        git_ref: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.RepoFileSnapshot fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = git_ref
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match repo.provider {
+            .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+            .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+        }
+        for i in 0u64..gw.files.len() {
+            if gw.files[i].path == file_path {
+                return kloks_blood.ferna_contract.RepoFileSnapshot {
+                    path: gw.files[i].path.clone()
+                    sha: gw.files[i].sha.clone()
+                    content: gw.files[i].content.clone()
+                }
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .ProviderFailed,
+            kloks_blood.ferna_contract.RepoProviderKind.canonical_id(repo.provider),
+            "Repository file not found: ${file_path}",
+            false,
+        )
+    }
+
+    fn write_file(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        req: kloks_blood.ferna_contract.RepoFileWriteRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match repo.provider {
+            .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+            .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+        }
+        let new_sha = kloks_blood.pandora_contract.fnv1a64_hex("${req.file_path}:${req.content}")
+        let next: Vec<kloks_blood.ferna_contract.RepoFileSnapshot> = Vec.new()
+        let mut updated = false
+        for i in 0u64..gw.files.len() {
+            if gw.files[i].path == req.file_path {
+                next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+                    path: req.file_path.clone()
+                    sha: new_sha.clone()
+                    content: req.content.clone()
+                })
+                updated = true
+            } else {
+                next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+                    path: gw.files[i].path.clone()
+                    sha: gw.files[i].sha.clone()
+                    content: gw.files[i].content.clone()
+                })
+            }
+        }
+        if !updated {
+            next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+                path: req.file_path.clone()
+                sha: new_sha.clone()
+                content: req.content.clone()
+            })
+        }
+        gw.files = move next
+        kloks_blood.ferna_contract.CommitInfo {
+            sha: new_sha.clone()
+            message: req.commit_message.clone()
+            author: repo.owner_id.clone()
+            url: "${repo.clone_url}/commit/${new_sha}"
+        }
+    }
+
+    fn create_pull_request(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        req: kloks_blood.ferna_contract.CreatePullRequestRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.PullRequestInfo fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        if gw.fail_auth {
+            fail kloks_blood.ferna_contract.FernaError.from_service(
+                .PandoraAuthFailed,
+                "pandora",
+                gw.auth_error_message.clone(),
+                false,
+            )
+        }
+        match repo.provider {
+            .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+            .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+            .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+        }
+        let num = gw.next_pr_number
+        gw.next_pr_number = gw.next_pr_number + 1u64
+        kloks_blood.ferna_contract.PullRequestInfo {
+            number: num
+            title: req.title.clone()
+            state: "open"
+            head_branch: req.head_branch.clone()
+            base_branch: req.base_branch.clone()
+            url: "${repo.clone_url}/pull/${num}"
+        }
+    }
+}
+
+// Direct Pandora + GitHubService / GitLabService single-call helpers so consumers
+// and tests can invoke real `github.blood` and `gitlab.blood` provider services
+// through scoped Pandora grants (automatically revoked after the call).
+pub fn list_github_branches_via_pandora<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+>(
+    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>,
+    move transport: T,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("repo")
+    let access = try {
+        pandora.request_account_access(
+            kloks_blood.pandora_contract.AccountAccessRequest {
+                auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                    service_id: auth.service_id.clone()
+                    owner_id: auth.owner_id.clone()
+                    auth_token: auth.auth_token.clone()
+                }
+                provider_id: "github"
+                selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(repo.account_alias)
+                purpose: "ferna.github.list_branches:${repo.repo_name}"
+                required_scopes: move scopes
+                requested_ttl_ms: 60000u64
+                idempotency_key: .None
+            },
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let grant_id = access.grant.grant_id.clone()
+    let resolver = try {
+        pandora.resolver_for_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            },
+            grant_id.clone(),
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let mut gh = kloks_blood.github.GitHubService.new(
+        move transport,
+        move resolver,
+        kloks_blood.provider_contract.RetryPolicy.no_retry(),
+    )
+    let resp = try {
+        gh.list_branches(
+            repo.account_alias.clone(),
+            repo.repo_owner.clone(),
+            repo.repo_name.clone(),
+            .None,
+            now_ms,
+        )?
+    } catch {
+        pe => {
+            let _ = try {
+                pandora.revoke_grant(
+                    kloks_blood.pandora_contract.ServiceAuthContext {
+                        service_id: auth.service_id.clone()
+                        owner_id: auth.owner_id.clone()
+                        auth_token: auth.auth_token.clone()
+                    },
+                    grant_id.clone(),
+                    "ferna github call failed",
+                    now_ms,
+                )?
+            } catch { _ => {} }
+            fail map_provider_err("github", pe)
+        }
+    }
+    let _ = try {
+        pandora.revoke_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            },
+            grant_id,
+            "ferna github call completed",
+            now_ms,
+        )?
+    } catch { _ => {} }
+    let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
+    for i in 0u64..resp.data.len() {
+        out.push(kloks_blood.ferna_contract.BranchInfo {
+            name: resp.data[i].name.clone()
+            commit_sha: resp.data[i].commit.sha.clone()
+            is_protected: resp.data[i].protected
+        })
+    }
+    out
+}
+
+pub fn list_gitlab_branches_via_pandora<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PV: kloks_blood.pandora_service.ProviderVerifier + std.Storable,
+    K: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    R: kloks_blood.pandora_storage.RandomSource + std.Storable,
+>(
+    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PV, K, R>,
+    move transport: T,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("read_repository")
+    let access = try {
+        pandora.request_account_access(
+            kloks_blood.pandora_contract.AccountAccessRequest {
+                auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                    service_id: auth.service_id.clone()
+                    owner_id: auth.owner_id.clone()
+                    auth_token: auth.auth_token.clone()
+                }
+                provider_id: "gitlab"
+                selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(repo.account_alias)
+                purpose: "ferna.gitlab.list_branches:${repo.repo_name}"
+                required_scopes: move scopes
+                requested_ttl_ms: 60000u64
+                idempotency_key: .None
+            },
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let grant_id = access.grant.grant_id.clone()
+    let resolver = try {
+        pandora.resolver_for_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            },
+            grant_id.clone(),
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let mut gl = kloks_blood.gitlab.GitLabService.new(
+        move transport,
+        move resolver,
+        kloks_blood.provider_contract.RetryPolicy.no_retry(),
+    )
+    let resp = try {
+        gl.list_branches(
+            repo.account_alias.clone(),
+            repo.project_path_or_id.clone(),
+            .None,
+            now_ms,
+        )?
+    } catch {
+        pe => {
+            let _ = try {
+                pandora.revoke_grant(
+                    kloks_blood.pandora_contract.ServiceAuthContext {
+                        service_id: auth.service_id.clone()
+                        owner_id: auth.owner_id.clone()
+                        auth_token: auth.auth_token.clone()
+                    },
+                    grant_id.clone(),
+                    "ferna gitlab call failed",
+                    now_ms,
+                )?
+            } catch { _ => {} }
+            fail map_provider_err("gitlab", pe)
+        }
+    }
+    let _ = try {
+        pandora.revoke_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            },
+            grant_id,
+            "ferna gitlab call completed",
+            now_ms,
+        )?
+    } catch { _ => {} }
+    let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
+    for i in 0u64..resp.data.len() {
+        out.push(kloks_blood.ferna_contract.BranchInfo {
+            name: resp.data[i].name.clone()
+            commit_sha: resp.data[i].commit.id.clone()
+            is_protected: resp.data[i].protected
+        })
+    }
+    out
+}
