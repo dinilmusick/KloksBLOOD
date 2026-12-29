@@ -1,0 +1,557 @@
+namespace kloks_blood.karma
+
+// Kloks Karma Engine Service (karma.v1)
+// Consolidated from dinilmusick/ATAX PR #2093 as a reusable provider-independent
+// workload execution service behind Gravity (sole placement authority).
+
+pub const KARMA_CONTRACT_VERSION: str = "karma.v1"
+pub const KARMA_MAX_INLINE_BYTES: u64 = 1048576u64
+pub const KARMA_MAX_ARTIFACT_BYTES: u64 = 52428800u64
+
+@derive(Copy, Eq, Show)
+pub enum KarmaError {
+    InvalidRequest
+    InvalidOwner
+    SecretInEnvRejected
+    ExcludedProviderCodespaces
+    FmrlApprovalRequired
+    SupabaseHeavyComputeForbidden
+    RepoCiScopeViolation
+    AdapterNotFound
+    CapabilityMismatch
+    ExecutionNotFound
+    OwnerAccessDenied
+    ArtifactInvalid
+    ArtifactSizeExceeded
+    AlreadyTerminal
+}
+
+@derive(Copy, Eq, Show)
+pub enum KarmaStatus {
+    Accepted
+    Queued
+    Preparing
+    Running
+    Succeeded
+    Failed
+    Cancelled
+    TimedOut
+    Unavailable
+}
+
+pub fn KarmaStatus.is_terminal(s: KarmaStatus) -> bool {
+    match s {
+        .Succeeded => true
+        .Failed => true
+        .Cancelled => true
+        .TimedOut => true
+        .Unavailable => true
+        _ => false
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum KarmaWorkloadKind {
+    Code
+    Script
+    Command
+    BuildTest
+    Artifact
+    Deploy
+}
+
+@derive(Copy, Eq, Show)
+pub enum KarmaAdapterFamily {
+    AtaxRemoteNative
+    CloudSandbox
+    NonRepoCi
+    RepoHostedCi
+    EdgeServerless
+    PersistentHosting
+}
+
+@derive(Show)
+pub struct KarmaEnvVar {
+    pub key: str
+    pub value: str
+}
+
+@derive(Show)
+pub struct KarmaGravityDecision {
+    pub decision_id: str
+    pub provider: str
+    pub account_alias: str
+    pub profile_id: str
+    pub score: f64
+}
+
+@derive(Show)
+pub struct KarmaExecutionRequest {
+    pub execution_id: str
+    pub owner_id: str
+    pub idempotency_key: Option<str>
+    pub workload_kind: KarmaWorkloadKind
+    pub runtime: str
+    pub entrypoint: str
+    pub inline_source_bytes: u64
+    pub repo_scoped: bool
+    pub lightweight_edge: bool
+    pub fmrl_explicit_approved: bool
+    pub env_vars: Vec<KarmaEnvVar>
+    pub secret_refs: Vec<str>
+    pub gravity_decision: KarmaGravityDecision
+}
+
+@derive(Show)
+pub struct KarmaArtifact {
+    pub artifact_id: str
+    pub owner_id: str
+    pub sha256_hex: str
+    pub size_bytes: u64
+    pub media_type: str
+}
+
+@derive(Show)
+pub struct KarmaExecutionReceipt {
+    pub contract_version: str
+    pub execution_id: str
+    pub owner_id: str
+    pub idempotency_key: Option<str>
+    pub status: KarmaStatus
+    pub provider: str
+    pub adapter_id: str
+    pub adapter_family: KarmaAdapterFamily
+    pub gravity_decision_id: str
+    pub exit_code: Option<i64>
+    pub attempts: u64
+    pub cancel_reason: Option<str>
+}
+
+@derive(Show)
+pub struct KarmaAdapterDescriptor {
+    pub adapter_id: str
+    pub provider: str
+    pub family: KarmaAdapterFamily
+    pub supported_kinds: Vec<KarmaWorkloadKind>
+    pub supports_cancel: bool
+    pub supports_logs: bool
+    pub supports_artifacts: bool
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push_char(std.text.Char(c + 32u32))
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+fn contains_ignore_ascii_case(haystack: str, needle: str) -> bool {
+    let h = ascii_lower(haystack)
+    let n = ascii_lower(needle)
+    h.contains(n)
+}
+
+pub fn normalize_provider_name(provider: str) -> str {
+    ascii_lower(provider.trim())
+}
+
+pub fn is_excluded_provider(provider: str) -> bool {
+    let p = normalize_provider_name(provider)
+    p == "github_codespaces" || p == "codespaces" || p == "github-codespaces"
+}
+
+pub fn is_fmrl_provider(provider: str) -> bool {
+    let p = normalize_provider_name(provider)
+    p == "fmrl" || p.starts_with("fmrl_") || p.starts_with("fmrl-")
+}
+
+pub fn is_supabase_provider(provider: str) -> bool {
+    let p = normalize_provider_name(provider)
+    p == "supabase" || p == "supabase_edge" || p == "supabase-edge"
+}
+
+pub fn classify_provider_family(provider: str) -> KarmaAdapterFamily {
+    let p = normalize_provider_name(provider)
+    if p == "atax_remote" || p == "local_worker" || p == "remote_native" {
+        return .AtaxRemoteNative
+    }
+    if p == "daytona" || p == "e2b" || p == "modal" || p == "blaxel" {
+        return .CloudSandbox
+    }
+    if p == "circleci" || p == "semaphore" || p == "buildkite" || p == "appveyor" {
+        return .NonRepoCi
+    }
+    if p == "github_actions" || p == "gitlab_ci" || p == "bitbucket_pipelines" || p == "gitea_actions" {
+        return .RepoHostedCi
+    }
+    if p == "cloudflare_workers" || p == "supabase_edge" || p == "supabase" {
+        return .EdgeServerless
+    }
+    .PersistentHosting
+}
+
+/// Reject plaintext secret keys or credential-like values in `env_vars`.
+/// Callers must pass Vault aliases via `secret_refs` instead.
+pub fn is_secret_like_env(key: str, value: str) -> bool {
+    if contains_ignore_ascii_case(key, "secret")
+        || contains_ignore_ascii_case(key, "token")
+        || contains_ignore_ascii_case(key, "password")
+        || contains_ignore_ascii_case(key, "api_key")
+        || contains_ignore_ascii_case(key, "apikey")
+        || contains_ignore_ascii_case(key, "private_key")
+        || contains_ignore_ascii_case(key, "credential")
+    {
+        return true
+    }
+    if value.starts_with("ghp_")
+        || value.starts_with("gho_")
+        || value.starts_with("sk-")
+        || value.starts_with("postgres://")
+        || value.starts_with("postgresql://")
+        || value.starts_with("Bearer ")
+    {
+        return true
+    }
+    false
+}
+
+pub fn redact_karma_secret(value: str) -> str {
+    if value.len() == 0u64 {
+        return ""
+    }
+    "[REDACTED]"
+}
+
+/// Enforce hard Karma policy boundaries:
+/// 1. GitHub Codespaces is categorically excluded.
+/// 2. FMRL requires explicit two-stage user authorization (never automatic fallback).
+/// 3. Supabase is limited to lightweight edge operations (no heavy compute/builds).
+/// 4. Repository-hosted CI is eligible only for repository-scoped build/test/release jobs.
+pub fn evaluate_policy_boundaries(req: KarmaExecutionRequest) -> () fails { KarmaError } {
+    let provider = normalize_provider_name(req.gravity_decision.provider)
+    if provider.len() == 0u64 {
+        fail .InvalidRequest
+    }
+    if is_excluded_provider(provider) {
+        fail .ExcludedProviderCodespaces
+    }
+    if is_fmrl_provider(provider) && !req.fmrl_explicit_approved {
+        fail .FmrlApprovalRequired
+    }
+    if is_supabase_provider(provider) && !req.lightweight_edge {
+        fail .SupabaseHeavyComputeForbidden
+    }
+    let family = classify_provider_family(provider)
+    if family == .RepoHostedCi && !req.repo_scoped {
+        fail .RepoCiScopeViolation
+    }
+    ()
+}
+
+pub fn validate_request(req: KarmaExecutionRequest) -> () fails { KarmaError } {
+    if req.execution_id.trim().len() == 0u64 || req.runtime.trim().len() == 0u64 {
+        fail .InvalidRequest
+    }
+    if req.owner_id.trim().len() == 0u64 {
+        fail .InvalidOwner
+    }
+    if req.inline_source_bytes > KARMA_MAX_INLINE_BYTES {
+        fail .InvalidRequest
+    }
+    for i in 0..req.env_vars.len() {
+        if is_secret_like_env(req.env_vars[i].key, req.env_vars[i].value) {
+            fail .SecretInEnvRejected
+        }
+    }
+    evaluate_policy_boundaries(req)?
+    ()
+}
+
+pub fn verify_artifact(artifact: KarmaArtifact, expected_owner_id: str) -> () fails { KarmaError } {
+    if artifact.artifact_id.trim().len() == 0u64 || artifact.sha256_hex.len() != 64u64 {
+        fail .ArtifactInvalid
+    }
+    if artifact.owner_id != expected_owner_id {
+        fail .OwnerAccessDenied
+    }
+    if artifact.size_bytes > KARMA_MAX_ARTIFACT_BYTES {
+        fail .ArtifactSizeExceeded
+    }
+    ()
+}
+
+fn adapter_supports_kind(adapter: KarmaAdapterDescriptor, kind: KarmaWorkloadKind) -> bool {
+    for i in 0..adapter.supported_kinds.len() {
+        if adapter.supported_kinds[i] == kind {
+            return true
+        }
+    }
+    false
+}
+
+/// Reusable Karma Engine Service for cross-app execution orchestration.
+/// Consumes Gravity placement decisions and enforces adapter qualification,
+/// owner isolation, idempotency, policy boundaries, and artifact verification.
+pub struct KarmaService {
+    pub adapters: Vec<KarmaAdapterDescriptor>
+    pub receipts: Vec<KarmaExecutionReceipt>
+    pub logs_exec_ids: Vec<str>
+    pub logs_lines: Vec<str>
+    pub artifacts_exec_ids: Vec<str>
+    pub artifacts: Vec<KarmaArtifact>
+}
+
+pub fn KarmaService.new() -> KarmaService {
+    KarmaService {
+        adapters: Vec.new()
+        receipts: Vec.new()
+        logs_exec_ids: Vec.new()
+        logs_lines: Vec.new()
+        artifacts_exec_ids: Vec.new()
+        artifacts: Vec.new()
+    }
+}
+
+pub fn KarmaService.register_adapter(
+    mut svc: KarmaService,
+    move adapter: KarmaAdapterDescriptor,
+) -> () fails { KarmaError } {
+    if is_excluded_provider(adapter.provider) {
+        fail .ExcludedProviderCodespaces
+    }
+    if adapter.adapter_id.trim().len() == 0u64 || adapter.provider.trim().len() == 0u64 {
+        fail .InvalidRequest
+    }
+    svc.adapters.push(move adapter)
+    ()
+}
+
+fn find_adapter_idx(
+    svc: KarmaService,
+    provider: str,
+    kind: KarmaWorkloadKind,
+) -> Option<u64> {
+    let norm = normalize_provider_name(provider)
+    for i in 0..svc.adapters.len() {
+        if normalize_provider_name(svc.adapters[i].provider) == norm {
+            if adapter_supports_kind(svc.adapters[i], kind) {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+fn find_receipt_idx(svc: KarmaService, execution_id: str) -> Option<u64> {
+    for i in 0..svc.receipts.len() {
+        if svc.receipts[i].execution_id == execution_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_by_idempotency(svc: KarmaService, owner_id: str, key: str) -> Option<u64> {
+    for i in 0..svc.receipts.len() {
+        if svc.receipts[i].owner_id == owner_id {
+            if svc.receipts[i].idempotency_key is .Some(existing) {
+                if existing == key {
+                    return .Some(i)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+fn clone_receipt(r: KarmaExecutionReceipt) -> KarmaExecutionReceipt {
+    KarmaExecutionReceipt {
+        contract_version: r.contract_version.clone()
+        execution_id: r.execution_id.clone()
+        owner_id: r.owner_id.clone()
+        idempotency_key: clone_opt_str(r.idempotency_key)
+        status: r.status
+        provider: r.provider.clone()
+        adapter_id: r.adapter_id.clone()
+        adapter_family: r.adapter_family
+        gravity_decision_id: r.gravity_decision_id.clone()
+        exit_code: r.exit_code
+        attempts: r.attempts
+        cancel_reason: clone_opt_str(r.cancel_reason)
+    }
+}
+
+/// Submit a workload execution request using Gravity's placement decision.
+pub fn KarmaService.execute(
+    mut svc: KarmaService,
+    req: KarmaExecutionRequest,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    validate_request(req)?
+
+    if req.idempotency_key is .Some(ikey) {
+        if find_by_idempotency(svc, req.owner_id, ikey) is .Some(existing_idx) {
+            return clone_receipt(svc.receipts[existing_idx])
+        }
+    }
+
+    let adapter_idx = match find_adapter_idx(svc, req.gravity_decision.provider, req.workload_kind) {
+        .Some(idx) => idx
+        .None => fail .AdapterNotFound
+    }
+
+    let receipt = KarmaExecutionReceipt {
+        contract_version: KARMA_CONTRACT_VERSION
+        execution_id: req.execution_id.clone()
+        owner_id: req.owner_id.clone()
+        idempotency_key: clone_opt_str(req.idempotency_key)
+        status: .Accepted
+        provider: normalize_provider_name(req.gravity_decision.provider)
+        adapter_id: svc.adapters[adapter_idx].adapter_id.clone()
+        adapter_family: svc.adapters[adapter_idx].family
+        gravity_decision_id: req.gravity_decision.decision_id.clone()
+        exit_code: .None
+        attempts: 1u64
+        cancel_reason: .None
+    }
+    let copy = clone_receipt(receipt)
+    svc.receipts.push(move receipt)
+    move copy
+}
+
+pub fn KarmaService.get(
+    svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    clone_receipt(svc.receipts[idx])
+}
+
+pub fn KarmaService.append_log(
+    mut svc: KarmaService,
+    execution_id: str,
+    line: str,
+    contains_secret: bool,
+) -> () fails { KarmaError } {
+    if find_receipt_idx(svc, execution_id) is .None {
+        fail .ExecutionNotFound
+    }
+    let safe_line = if contains_secret { redact_karma_secret(line) } else { line.clone() }
+    svc.logs_exec_ids.push(execution_id.clone())
+    svc.logs_lines.push(move safe_line)
+    ()
+}
+
+pub fn KarmaService.logs(
+    svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+) -> Vec<str> fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let out: Vec<str> = Vec.new()
+    for i in 0..svc.logs_exec_ids.len() {
+        if svc.logs_exec_ids[i] == execution_id {
+            out.push(svc.logs_lines[i].clone())
+        }
+    }
+    move out
+}
+
+pub fn KarmaService.complete(
+    mut svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+    exit_code: i64,
+    move artifact: Option<KarmaArtifact>,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    if svc.receipts[idx].status.is_terminal() {
+        fail .AlreadyTerminal
+    }
+    if artifact is .Some(art) {
+        verify_artifact(art, owner_id)?
+        svc.artifacts_exec_ids.push(execution_id.clone())
+        svc.artifacts.push(move art)
+    }
+    svc.receipts[idx].exit_code = .Some(exit_code)
+    svc.receipts[idx].status = if exit_code == 0i64 { .Succeeded } else { .Failed }
+    clone_receipt(svc.receipts[idx])
+}
+
+pub fn KarmaService.cancel(
+    mut svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+    reason: str,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    if svc.receipts[idx].status.is_terminal() {
+        fail .AlreadyTerminal
+    }
+    svc.receipts[idx].status = .Cancelled
+    svc.receipts[idx].cancel_reason = .Some(reason.clone())
+    clone_receipt(svc.receipts[idx])
+}
+
+pub fn KarmaService.collect_artifacts(
+    svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+) -> Vec<KarmaArtifact> fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let out: Vec<KarmaArtifact> = Vec.new()
+    for i in 0..svc.artifacts_exec_ids.len() {
+        if svc.artifacts_exec_ids[i] == execution_id {
+            out.push(KarmaArtifact {
+                artifact_id: svc.artifacts[i].artifact_id.clone()
+                owner_id: svc.artifacts[i].owner_id.clone()
+                sha256_hex: svc.artifacts[i].sha256_hex.clone()
+                size_bytes: svc.artifacts[i].size_bytes
+                media_type: svc.artifacts[i].media_type.clone()
+            })
+        }
+    }
+    move out
+}
