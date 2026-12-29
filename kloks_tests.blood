@@ -57,7 +57,494 @@ test "dag topological sort and cycle detection" {
         false
     } catch {
         kloks_blood.graph.GraphError.CycleDetected => true
-        _ => false
+        _ => ?
     }
     assert has_cycle
+}
+
+test "gravity engine magni scoring cutoff and yangz routing" {
+    let tier_entries: Vec<kloks_blood.gravity.MagniEnumEntry> = Vec.new()
+    tier_entries.push(kloks_blood.gravity.MagniEnumEntry { label: "gold", score: 1.0f64 })
+    tier_entries.push(kloks_blood.gravity.MagniEnumEntry { label: "silver", score: 0.5f64 })
+
+    let fields: Vec<kloks_blood.gravity.MagniFieldDef> = Vec.new()
+    fields.push(kloks_blood.gravity.MagniFieldDef.EnumField {
+        name: "tier"
+        entries: move tier_entries
+        weight: 0.5f64
+        default_score: .None
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "headroom"
+        min_val: 0.0f64
+        max_val: 100.0f64
+        weight: 0.3f64
+        clamp: true
+        default_score: .None
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.BooleanField {
+        name: "healthy"
+        true_score: 1.0f64
+        false_score: 0.0f64
+        weight: 0.2f64
+        default_score: .None
+    })
+
+    let scorer = kloks_blood.gravity.MagniScorer.new(move fields)?
+    let router = kloks_blood.gravity.YangZRouter.new(
+        .HighestScore,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+        kloks_blood.gravity.YangZFallbackConfig.none(),
+    )?
+    let cutoff = kloks_blood.gravity.MagniCutoff.new(0.6f64, .Above, true)?
+    let engine = kloks_blood.gravity.GravityEngine.new(move scorer, move router, .Some(cutoff))
+
+    let a_attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+    a_attrs.push(kloks_blood.gravity.MagniAttr { name: "tier", value: .EnumVal("gold") })
+    a_attrs.push(kloks_blood.gravity.MagniAttr { name: "headroom", value: .NumberVal(80.0f64) })
+    a_attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(true) })
+
+    let b_attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+    b_attrs.push(kloks_blood.gravity.MagniAttr { name: "tier", value: .EnumVal("silver") })
+    b_attrs.push(kloks_blood.gravity.MagniAttr { name: "headroom", value: .NumberVal(20.0f64) })
+    b_attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(false) })
+
+    let candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    candidates.push(kloks_blood.gravity.MagniCandidate { id: "node-a", attrs: move a_attrs })
+    candidates.push(kloks_blood.gravity.MagniCandidate { id: "node-b", attrs: move b_attrs })
+
+    let res = engine.route(candidates, 0.25f64)?
+    assert res.scoring.scored.len() == 2u64
+    assert res.scoring.admitted.len() == 1u64
+    assert res.scoring.filtered_out.len() == 1u64
+    if res.routing.selected is .Some(picked) {
+        assert picked.id == "node-a"
+        assert picked.score > 0.9f64
+    } else {
+        assert false
+    }
+}
+
+test "gravity yangz softmax inverse and round robin" {
+    let items: Vec<kloks_blood.gravity.MagniScoredItem> = Vec.new()
+    items.push(kloks_blood.gravity.MagniScoredItem { id: "fast", score: 0.9f64 })
+    items.push(kloks_blood.gravity.MagniScoredItem { id: "idle", score: 0.0f64 })
+
+    let inv_probs = kloks_blood.gravity.compute_yangz_probabilities(
+        items,
+        true,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+    )
+    assert inv_probs.len() == 2u64
+    assert inv_probs[1u64].probability > inv_probs[0u64].probability
+
+    let sm_cfg = kloks_blood.gravity.YangZNormConfig.softmax(0.5f64)?
+    let sm_probs = kloks_blood.gravity.compute_yangz_probabilities(items, false, sm_cfg)
+    assert sm_probs[0u64].probability > sm_probs[1u64].probability
+
+    let rr = kloks_blood.gravity.YangZRouter.new(
+        .RoundRobin,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+        kloks_blood.gravity.YangZFallbackConfig.none(),
+    )?
+    let r1 = rr.select(items, 0.0f64)
+    let r2 = rr.select(items, 0.0f64)
+    let r3 = rr.select(items, 0.0f64)
+    assert r1.round_robin_index == .Some(0u64)
+    assert r2.round_robin_index == .Some(1u64)
+    assert r3.round_robin_index == .Some(0u64)
+    rr.reset_round_robin()
+    let r4 = rr.select(items, 0.0f64)
+    assert r4.round_robin_index == .Some(0u64)
+
+    let fb = kloks_blood.gravity.YangZFallbackConfig {
+        behaviour: .RetryExponentialDecay
+        max_attempts: 4u64
+        base_delay_ms: 50.0f64
+        max_delay_ms: 150.0f64
+        decay_factor: 2.0f64
+        exclude_failed_on_reroute: true
+    }
+    assert fb.compute_delay_ms(0u64) == 0.0f64
+    assert fb.compute_delay_ms(1u64) == 50.0f64
+    assert fb.compute_delay_ms(2u64) == 100.0f64
+    assert fb.compute_delay_ms(3u64) == 150.0f64
+}
+
+test "gravity yangz probability distribution sums to 1" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let count = 2u64 + random.pick(5u64)
+    let items: Vec<kloks_blood.gravity.MagniScoredItem> = Vec.new()
+    for i in 0..count {
+        let s = random.pick(100u64).to_f64() / 100.0f64
+        items.push(kloks_blood.gravity.MagniScoredItem { id: "n${i}", score: s })
+    }
+    let probs = kloks_blood.gravity.compute_yangz_probabilities(
+        items,
+        false,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+    )
+    let sum = 0.0f64
+    for i in 0..probs.len() {
+        assert probs[i].probability >= 0.0f64
+        assert probs[i].probability <= 1.0f64
+        sum = sum + probs[i].probability
+    }
+    assert sum > 0.999f64 && sum < 1.001f64
+}
+
+test "klev engine symmetric non-symmetric and binary cleaving" {
+    let candidates: Vec<kloks_blood.klev.KlevCandidatePoint> = Vec.new()
+    let t1: Vec<str> = Vec.new()
+    t1.push("frame_boundary")
+    candidates.push(kloks_blood.klev.KlevCandidatePoint { position: 32u64, tags: move t1, label: "f32" })
+    let t2: Vec<str> = Vec.new()
+    t2.push("frame_boundary")
+    candidates.push(kloks_blood.klev.KlevCandidatePoint { position: 64u64, tags: move t2, label: "f64" })
+
+    let rules: Vec<kloks_blood.klev.KlevTagRule> = Vec.new()
+    rules.push(kloks_blood.klev.KlevTagRule { id: "prefer-frame", required_tag: "frame_boundary", priority: 10i64 })
+
+    let sym_cfg = kloks_blood.klev.KlevSymmetricConfig {
+        fragment_count: 3u64
+        selector_param: "bytes"
+        allow_rule_fallback: true
+        max_boundary_search_ratio: 0.5f64
+    }
+    let sym_spans = kloks_blood.klev.cleave_symmetric_span(96u64, sym_cfg, candidates, rules)?
+    assert sym_spans.len() == 3u64
+    assert sym_spans[0u64].start == 0u64
+    assert sym_spans[0u64].end == 32u64
+    assert sym_spans[0u64].matched_rule_id == .Some("prefer-frame")
+    assert sym_spans[1u64].start == 32u64
+    assert sym_spans[1u64].end == 64u64
+    assert sym_spans[2u64].start == 64u64
+    assert sym_spans[2u64].end == 96u64
+
+    let params: Vec<kloks_blood.klev.KlevSelectorParam> = Vec.new()
+    params.push(kloks_blood.klev.KlevSelectorParam {
+        id: "size"
+        metric: "bytes"
+        threshold: 30.0f64
+        op: .Gte
+        enabled: true
+    })
+    let non_sym_cfg = kloks_blood.klev.KlevNonSymmetricConfig {
+        selector_params: move params
+        submode: .Any
+        max_zone_overshoot_ratio: 0.5f64
+        fallback_policy: .CutAtZoneStart
+    }
+    let ns_spans = kloks_blood.klev.cleave_non_symmetric_span(96u64, non_sym_cfg, candidates, rules)?
+    assert ns_spans.len() == 3u64
+    assert ns_spans[0u64].end == 32u64
+
+    let payload: Vec<u8> = Vec.new()
+    for i in 0..96u64 {
+        payload.push((i % 251u64).to_u8())
+    }
+    let chunks = kloks_blood.klev.slice_bytes_by_spans(payload.view_of(), sym_spans)
+    assert chunks.len() == 3u64
+    assert chunks[0u64].len() == 32u64
+    assert chunks[1u64].len() == 32u64
+    assert chunks[2u64].len() == 32u64
+}
+
+test "klev symmetric spans partition contiguously" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let total = 10u64 + random.pick(200u64)
+    let frags = 1u64 + random.pick(6u64)
+    let cfg = kloks_blood.klev.KlevSymmetricConfig {
+        fragment_count: frags
+        selector_param: "units"
+        allow_rule_fallback: true
+        max_boundary_search_ratio: 0.5f64
+    }
+    let cands = kloks_blood.klev.generate_default_candidates(total)
+    let rules: Vec<kloks_blood.klev.KlevTagRule> = Vec.new()
+    let spans = kloks_blood.klev.cleave_symmetric_span(total, cfg, cands, rules)?
+    assert spans.len() >= 1u64
+    assert spans[0u64].start == 0u64
+    assert spans[spans.len() - 1u64].end == total
+    for i in 1..spans.len() {
+        assert spans[i].start == spans[i - 1u64].end
+    }
+}
+
+test "karma service lifecycle idempotency redaction and policy boundaries" {
+    let svc = kloks_blood.karma.KarmaService.new()
+
+    // Register a valid cloud sandbox adapter
+    let kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    kinds.push(.Code)
+    kinds.push(.BuildTest)
+    svc.register_adapter(kloks_blood.karma.KarmaAdapterDescriptor {
+        adapter_id: "daytona-sandbox-v1"
+        provider: "daytona"
+        family: .CloudSandbox
+        supported_kinds: move kinds
+        supports_cancel: true
+        supports_logs: true
+        supports_artifacts: true
+    })?
+
+    // Reject Codespaces adapter registration
+    let cs_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    cs_kinds.push(.Code)
+    let cs_blocked = try {
+        svc.register_adapter(kloks_blood.karma.KarmaAdapterDescriptor {
+            adapter_id: "bad-cs"
+            provider: "github_codespaces"
+            family: .CloudSandbox
+            supported_kinds: move cs_kinds
+            supports_cancel: true
+            supports_logs: true
+            supports_artifacts: false
+        })?
+        false
+    } catch {
+        kloks_blood.karma.KarmaError.ExcludedProviderCodespaces => true
+        _ => ?
+    }
+    assert cs_blocked
+
+    // Execute a valid workload routed by Gravity
+    let env_ok: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    env_ok.push(kloks_blood.karma.KarmaEnvVar { key: "NODE_ENV", value: "test" })
+    let srefs: Vec<str> = Vec.new()
+    srefs.push("VAULT_GH_DINILMUSICK")
+    let req = kloks_blood.karma.KarmaExecutionRequest {
+        execution_id: "krm-001"
+        owner_id: "user-1"
+        idempotency_key: .Some("idem-1")
+        workload_kind: .Code
+        runtime: "blood"
+        entrypoint: "kloks_tests.blood"
+        inline_source_bytes: 2048u64
+        repo_scoped: false
+        lightweight_edge: false
+        fmrl_explicit_approved: false
+        env_vars: move env_ok
+        secret_refs: move srefs
+        gravity_decision: kloks_blood.karma.KarmaGravityDecision {
+            decision_id: "grav-001"
+            provider: "daytona"
+            account_alias: "DAYTONA_MAIN"
+            profile_id: "techne.transient-code"
+            score: 0.94f64
+        }
+    }
+    let receipt = svc.execute(req)?
+    assert receipt.contract_version == "karma.v1"
+    assert receipt.status == .Accepted
+    assert receipt.adapter_id == "daytona-sandbox-v1"
+
+    // Idempotent replay returns same execution_id
+    let env_ok2: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    let srefs2: Vec<str> = Vec.new()
+    let replay_req = kloks_blood.karma.KarmaExecutionRequest {
+        execution_id: "krm-002-ignored"
+        owner_id: "user-1"
+        idempotency_key: .Some("idem-1")
+        workload_kind: .Code
+        runtime: "blood"
+        entrypoint: "kloks_tests.blood"
+        inline_source_bytes: 2048u64
+        repo_scoped: false
+        lightweight_edge: false
+        fmrl_explicit_approved: false
+        env_vars: move env_ok2
+        secret_refs: move srefs2
+        gravity_decision: kloks_blood.karma.KarmaGravityDecision {
+            decision_id: "grav-002"
+            provider: "daytona"
+            account_alias: "DAYTONA_MAIN"
+            profile_id: "techne.transient-code"
+            score: 0.94f64
+        }
+    }
+    let replayed = svc.execute(replay_req)?
+    assert replayed.execution_id == "krm-001"
+
+    // Logs redact secret lines and enforce owner isolation
+    svc.append_log("krm-001", "starting build", false)?
+    svc.append_log("krm-001", "ghp_supersecret", true)?
+    let lines = svc.logs("krm-001", "user-1")?
+    assert lines.len() == 2u64
+    assert lines[0u64] == "starting build"
+    assert lines[1u64] == "[REDACTED]"
+
+    let denied = try {
+        let _ = svc.get("krm-001", "user-2")?
+        false
+    } catch {
+        kloks_blood.karma.KarmaError.OwnerAccessDenied => true
+        _ => ?
+    }
+    assert denied
+
+    // Complete with verified SHA-256 artifact
+    let art = kloks_blood.karma.KarmaArtifact {
+        artifact_id: "art-1"
+        owner_id: "user-1"
+        sha256_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        size_bytes: 4096u64
+        media_type: "application/octet-stream"
+    }
+    let done = svc.complete("krm-001", "user-1", 0i64, .Some(move art))?
+    assert done.status == .Succeeded
+    let collected = svc.collect_artifacts("krm-001", "user-1")?
+    assert collected.len() == 1u64
+    assert collected[0u64].artifact_id == "art-1"
+
+    // Reject plaintext secrets in env_vars
+    let bad_env: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    bad_env.push(kloks_blood.karma.KarmaEnvVar { key: "GITHUB_TOKEN", value: "ghp_leak" })
+    let bad_srefs: Vec<str> = Vec.new()
+    let secret_rejected = try {
+        let _ = svc.execute(kloks_blood.karma.KarmaExecutionRequest {
+            execution_id: "krm-bad-secret"
+            owner_id: "user-1"
+            idempotency_key: .None
+            workload_kind: .Code
+            runtime: "blood"
+            entrypoint: "main.blood"
+            inline_source_bytes: 128u64
+            repo_scoped: false
+            lightweight_edge: false
+            fmrl_explicit_approved: false
+            env_vars: move bad_env
+            secret_refs: move bad_srefs
+            gravity_decision: kloks_blood.karma.KarmaGravityDecision {
+                decision_id: "grav-003"
+                provider: "daytona"
+                account_alias: "DAYTONA_MAIN"
+                profile_id: "techne.transient-code"
+                score: 0.9f64
+            }
+        })?
+        false
+    } catch {
+        kloks_blood.karma.KarmaError.SecretInEnvRejected => true
+        _ => ?
+    }
+    assert secret_rejected
+}
+
+test "hydrive service catalogue isolation folders h1 independence and capacity" {
+    let svc = kloks_blood.hydrive.HydriveService.new()
+    svc.register_drive("drive-a", "owner-1", "Primary Hydrive")?
+    svc.register_drive("drive-b", "owner-1", "Secondary Hydrive")?
+
+    // Reject raw connection strings in catalogue binding
+    let cred_blocked = try {
+        let _ = svc.bind_catalogue(
+            "bind-bad",
+            "drive-a",
+            "owner-1",
+            .SupabaseDb,
+            "postgres://user:pass@host/db",
+            .None,
+        )?
+        false
+    } catch {
+        kloks_blood.hydrive.HydriveError.ForbiddenCredentials => true
+        _ => ?
+    }
+    assert cred_blocked
+
+    // Bind and verify Drive A catalogue
+    let st_a = svc.bind_catalogue("bind-a", "drive-a", "owner-1", .SupabaseDb, "SUPA_HYDRA_A", .None)?
+    assert st_a == .AwaitingDatabase
+    let conn_a = svc.verify_catalogue("drive-a", "owner-1", "proj-hydra-a")?
+    assert conn_a == .Connected
+
+    // Drive B cannot silently share Drive A's external database target
+    let shared_blocked = try {
+        let _ = svc.bind_catalogue(
+            "bind-b",
+            "drive-b",
+            "owner-1",
+            .SupabaseDb,
+            "SUPA_HYDRA_A",
+            .Some("proj-hydra-a"),
+        )?
+        false
+    } catch {
+        kloks_blood.hydrive.HydriveError.SharedCatalogueTargetForbidden => true
+        _ => ?
+    }
+    assert shared_blocked
+
+    // Bind Drive B to its own Neon database cleanly, then mark degraded (preserving record)
+    let st_b = svc.bind_catalogue("bind-b", "drive-b", "owner-1", .Neon, "NEON_HYDRA_B", .Some("ep-hydra-b"))?
+    assert st_b == .AwaitingDatabase
+    let deg_b = svc.mark_catalogue_degraded("drive-b", "owner-1")?
+    assert deg_b == .Degraded
+
+    // Folder-first explorer with database category support
+    svc.create_folder("fld-root", "drive-a", "owner-1", .None, "Projects", .Some(.Database), 1u64)?
+    svc.create_folder("fld-child", "drive-a", "owner-1", .Some("fld-root"), "Backups", .Some(.Bucket), 1u64)?
+    let folders = svc.list_folders("drive-a", "owner-1")?
+    assert folders.len() == 2u64
+
+    // H1 Provider Independence: primary=github + mirror=gitlab passes; mirror=github fails
+    svc.add_shard(kloks_blood.hydrive.HydraShard {
+        shard_id: "sh-prim"
+        drive_id: "drive-a"
+        role: .Primary
+        category: .Git
+        provider_family: "github"
+        total_bytes: .Some(1000u64)
+        used_bytes: .Some(250u64)
+    })?
+    let same_provider_blocked = try {
+        svc.add_shard(kloks_blood.hydrive.HydraShard {
+            shard_id: "sh-bad-mirror"
+            drive_id: "drive-a"
+            role: .Mirror
+            category: .Git
+            provider_family: "github"
+            total_bytes: .None
+            used_bytes: .None
+        })?
+        false
+    } catch {
+        kloks_blood.hydrive.HydriveError.ProviderIndependenceViolation => true
+        _ => ?
+    }
+    assert same_provider_blocked
+
+    svc.add_shard(kloks_blood.hydrive.HydraShard {
+        shard_id: "sh-mirror"
+        drive_id: "drive-a"
+        role: .Mirror
+        category: .Bucket
+        provider_family: "backblaze"
+        total_bytes: .None
+        used_bytes: .None
+    })?
+
+    // Capacity summary preserves unknown shard count without zeroing unknown capacity
+    let cap = svc.capacity_summary("drive-a")
+    assert cap.verified_shard_count == 1u64
+    assert cap.unknown_shard_count == 1u64
+    assert cap.total_bytes == .Some(1000u64)
+    assert cap.used_bytes == .Some(250u64)
+    assert cap.available_bytes == .Some(750u64)
+
+    // Explicit desired vs verified replica tracking
+    svc.place_asset(kloks_blood.hydrive.HydraPlaceAssetInput {
+        asset_id: "ast-1"
+        drive_id: "drive-a"
+        folder_id: "fld-child"
+        owner_subject: "owner-1"
+        logical_path: "/Projects/Backups/kloks.tar.zst"
+        classification: .Bucket
+        primary_shard_id: "sh-prim"
+    })?
+    assert !svc.is_asset_protected("ast-1", "owner-1")?
+    let rep_count = svc.record_verified_replica("ast-1", "owner-1", "sh-mirror")?
+    assert rep_count == 1u64
+    assert svc.is_asset_protected("ast-1", "owner-1")?
 }
