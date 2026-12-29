@@ -2584,7 +2584,7 @@ pub fn FernaService.execute_workflow_node<
         .AttachRepo => {
             let provider = match input.repo_provider {
                 .Some(p) => p
-                .None => kloks_blood.ferna_contract.RepoProvider.GitHub
+                .None => kloks_blood.ferna_contract.RepoProviderKind.GitHub
             }
             let repo = FernaService.attach_repository(
                 mut svc,
