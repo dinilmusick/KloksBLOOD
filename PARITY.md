@@ -1,12 +1,12 @@
 # KloksBLOOD 0.3.0 — TypeScript Parity & Blood Ecosystem Matrix
 
-Pinned TypeScript reference: `dinilmusick/Kloks@1ea572f` + ATAX consolidated services (`hydrive` PR #2092, `karma` PR #2093).
+Pinned TypeScript reference: `dinilmusick/Kloks` (`@ultrst-armada/kloks`) + ATAX Hydra Folder / Head / Shard architecture.
 
 | Kloks TypeScript Package | KloksBLOOD Native Module | Verified GitHub Blood Ecosystem Replacement |
 |---|---|---|
+| `packages/hydra` (Folder / Head / Shard) | `hydra_domain.blood`, `hydra_adapter.blood`, `hydra_engines.blood`, `hydra_tests.blood` (`hydrive.blood` deprecated compat shim -> `0.4.0`) | Native Blood (`trait HeadStorageAdapter`, `anomalyco/blood/pkg/kv`, `pkg/sql`) |
 | `packages/gravity` (Magni + YangZ) | `gravity.blood` | Native Blood (`anomalyco/blood/pkg/math`) |
 | `packages/klev` | `klev.blood` | Native Blood (`anomalyco/blood/pkg/schedule`, `pkg/timeline`) |
-| `ATAX hydrive` (PR #2092) | `hydrive.blood` | `anomalyco/blood/pkg/kv`, `pkg/sql`, `pkg/bsqlite` |
 | `ATAX karma.v1` (PR #2093) | `karma.blood` | `anomalyco/blood/pkg/decimal`, `pkg/verify` |
 | `packages/audio-midi` | `clock.blood`, `midi.blood`, `osc.blood` | `anomalyco/blood/pkg/audio` |
 | `packages/contracts` | `contracts.blood` | `m-srk/sera` (JSON/TOML/YAML/MsgPack) |
