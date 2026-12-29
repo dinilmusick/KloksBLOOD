@@ -11,7 +11,8 @@ Native **Blood** (`.blood`) variant of the Skipo **Kloks** renderer-neutral serv
 - `kloks_blood.gravity` — **Gravity Engine** (`MagniScorer` schema-driven normalized scoring + cutoff admission and `YangZRouter` 5-mode routing with epsilon/softmax normalization and exponential backoff).
 - `kloks_blood.klev` — **Klev Engine** pure, entity-agnostic cleaving/partitioning (`symmetric`, `non_symmetric` `Any`/`All`, priority-ordered tag rules, overshoot fallback policies, and binary byte slicing).
 - `kloks_blood.karma` — **Karma Engine Service (`karma.v1`)** consolidated from ATAX PR #2093 as a reusable cross-app execution service behind Gravity (policy boundary enforcement, secret-in-env rejection, redaction, idempotency, adapter qualification, and artifact verification).
-- `kloks_blood.hydrive` — **Hydrive Service** consolidated from ATAX PR #2092 as a reusable folder-first storage & per-Hydrive database catalogue service (unique per-drive bindings, credential guards, H1 provider-independence, explicit desired-vs-verified replica tracking, and unknown-preserving capacity summaries).
+- `kloks_blood.hydra`, `kloks_blood.hydra_adapter`, `kloks_blood.hydra_engines` — **Hydra Storage Architecture (Folder → Head → Shard)**: provider-agnostic logical Folders, multi-Shard Heads with strict Main Head authority (`MAIN HEAD -> SECONDARY HEADS`), `HeadStorageAdapter` trait boundary, Integrity Engine (version comparison & deterministic `fnv1a64:` checksum verification), Synchronization Engine (on-demand/scheduled sync, failure isolation, interrupted-checkpoint recovery), and Diversification Engine (same-provider-family / different-account warnings and owner-authorized new-provider recommendations). See `HYDRA-MIGRATION.md`.
+- `kloks_blood.hydrive` — Deprecated temporary compatibility adapter (`COMPAT_REMOVAL_VERSION = "0.4.0"`) delegating to `kloks_blood.hydra.HydraStore` without legacy mirror-parity invariants.
 
 ## Verification
 
