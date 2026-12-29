@@ -1,0 +1,345 @@
+namespace kloks_blood.provider_contract_tests
+
+priv fn make_grant(
+    provider_id: str,
+    account_alias: str,
+    secret: str,
+    scheme: kloks_blood.provider_contract.AuthScheme,
+    header_name: str,
+    scopes: Vec<str>,
+    expires_at_ms: Option<u64>,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "pandora-grant-${provider_id}-${account_alias}",
+        provider_id: provider_id.clone(),
+        account_alias: account_alias.clone(),
+        account_id: "acct-${provider_id}-${account_alias}",
+        scheme: scheme,
+        header_name: header_name.clone(),
+        secret_value: secret.clone(),
+        secondary_secret: .None,
+        granted_scopes: scopes.clone(),
+        issued_at_ms: 1000u64,
+        expires_at_ms: expires_at_ms,
+        revoked: false,
+    }
+}
+
+priv fn make_b2_grant(
+    account_alias: str,
+    key_id: str,
+    app_key: str,
+    scopes: Vec<str>,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "pandora-grant-backblaze-${account_alias}",
+        provider_id: "backblaze",
+        account_alias: account_alias.clone(),
+        account_id: "acct-b2-${account_alias}",
+        scheme: .BasicKeyPair,
+        header_name: "Authorization",
+        secret_value: key_id.clone(),
+        secondary_secret: .Some(app_key.clone()),
+        granted_scopes: scopes.clone(),
+        issued_at_ms: 1000u64,
+        expires_at_ms: .None,
+        revoked: false,
+    }
+}
+
+priv fn verify_provider_contract<S: kloks_blood.provider_contract.ProviderService>(
+    svc: S,
+    expected_provider_id: str,
+    expected_op: str,
+    expected_accounts: u64,
+) {
+    let identity = svc.provider_identity()
+    assert identity.provider_id == expected_provider_id
+    assert identity.display_name.len() > 0u64
+    assert identity.api_version.len() > 0u64
+    assert identity.base_url.len() > 0u64
+
+    let auth_req = svc.auth_requirement()
+    assert auth_req.header_name.len() > 0u64
+    assert auth_req.supports_multi_account
+
+    let caps = svc.discover_capabilities()
+    assert caps.provider_id == expected_provider_id
+    assert caps.capabilities.len() > 0u64
+    assert caps.has_operation(expected_op)
+    assert svc.supports_operation(expected_op)
+    assert !svc.supports_operation("nonexistent.operation.xyz")
+
+    let accounts = svc.list_configured_accounts()
+    assert accounts.len() == expected_accounts
+}
+
+test "all six provider services satisfy shared ProviderService contract" {
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move make_grant("github", "gh-1", "mock_github_tok_1", .BearerToken, "Authorization", ["repo"], .None))
+    pandora.register_grant(move make_grant("github", "gh-2", "mock_github_tok_2", .BearerToken, "Authorization", ["repo"], .None))
+    pandora.register_grant(move make_grant("gitlab", "gl-1", "mock_gitlab_tok_1", .PrivateTokenHeader, "PRIVATE-TOKEN", ["api"], .None))
+    pandora.register_grant(move make_b2_grant("b2-1", "mock_key_id", "mock_app_key", ["listBuckets"]))
+    pandora.register_grant(move make_grant("cloudflare", "cf-1", "mock_cf_tok_1", .BearerToken, "Authorization", ["account:read"], .None))
+    pandora.register_grant(move make_grant("neon", "neon-1", "mock_neon_tok_1", .BearerToken, "Authorization", ["projects:read"], .None))
+    pandora.register_grant(move make_grant("supabase", "sb-1", "mock_sb_tok_1", .BearerToken, "Authorization", ["projects:read"], .None))
+
+    let gh = kloks_blood.github.GitHubService.new(move kloks_blood.provider_http.MockHttpTransport.new(), move pandora.clone())
+    let gl = kloks_blood.gitlab.GitLabService.new(move kloks_blood.provider_http.MockHttpTransport.new(), move pandora.clone())
+    let b2 = kloks_blood.backblaze.BackblazeService.new(move kloks_blood.provider_http.MockHttpTransport.new(), move pandora.clone())
+    let cf = kloks_blood.cloudflare.CloudflareService.new(move kloks_blood.provider_http.MockHttpTransport.new(), move pandora.clone())
+    let ne = kloks_blood.neon.NeonService.new(move kloks_blood.provider_http.MockHttpTransport.new(), move pandora.clone())
+    let sb = kloks_blood.supabase.SupabaseService.new(move kloks_blood.provider_http.MockHttpTransport.new(), move pandora.clone())
+
+    verify_provider_contract(gh, "github", "github.list_repositories", 2u64)
+    verify_provider_contract(gl, "gitlab", "gitlab.list_projects", 1u64)
+    verify_provider_contract(b2, "backblaze", "backblaze.authorize_account", 1u64)
+    verify_provider_contract(cf, "cloudflare", "cloudflare.discover_accounts", 1u64)
+    verify_provider_contract(ne, "neon", "neon.list_projects", 1u64)
+    verify_provider_contract(sb, "supabase", "supabase.list_projects", 1u64)
+}
+
+test "pandora credential grant expiration, scope enforcement, and redaction" {
+    let secret = "mock_sensitive_token_987654321"
+    let grant = make_grant(
+        "github",
+        "acc-1",
+        secret,
+        .BearerToken,
+        "Authorization",
+        ["repo", "workflow"],
+        .Some(5000u64),
+    )
+
+    assert !grant.is_expired(4999u64)
+    assert grant.is_expired(5000u64)
+    assert grant.is_expired(9000u64)
+    assert grant.has_scope("repo")
+    assert !grant.has_scope("admin:org")
+    assert grant.has_all_scopes(["repo", "workflow"])
+    assert !grant.has_all_scopes(["repo", "delete_repo"])
+
+    // Diagnostic summary must never contain raw secret
+    let diag = grant.diagnostic_summary(2000u64)
+    assert diag.account_alias == "acc-1"
+    assert diag.provider_id == "github"
+    assert !diag.expired
+    assert !diag.revoked
+    assert !diag.grant_id.contains(secret)
+
+    // Redaction utilities
+    let redacted = kloks_blood.provider_contract.redact_secret(secret)
+    assert !redacted.contains(secret)
+    assert redacted.contains("[REDACTED")
+
+    let leaked_msg = "Upstream rejected token ${secret} on /user"
+    let sanitized = kloks_blood.provider_contract.sanitize_diagnostic_text(leaked_msg, .Some(secret.clone()))
+    assert !sanitized.contains(secret)
+    assert sanitized.contains("[REDACTED]")
+
+    assert kloks_blood.provider_contract.is_sensitive_header("Authorization")
+    assert kloks_blood.provider_contract.is_sensitive_header("PRIVATE-TOKEN")
+    assert kloks_blood.provider_contract.is_sensitive_header("X-Auth-Key")
+    assert !kloks_blood.provider_contract.is_sensitive_header("Content-Type")
+}
+
+test "provider http client retries transient 429, 503, and timeout, and parses rate limits" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move make_grant("github", "acc-retry", "mock_retry_secret_xyz", .BearerToken, "Authorization", ["repo"], .None))
+
+    // Attempt 1: 429 rate limited with Retry-After
+    transport.enqueue_response(
+        429u64,
+        [
+            kloks_blood.provider_http.HttpHeader { name: "Retry-After", value: "2" },
+            kloks_blood.provider_http.HttpHeader { name: "X-RateLimit-Limit", value: "5000" },
+            kloks_blood.provider_http.HttpHeader { name: "X-RateLimit-Remaining", value: "0" },
+        ],
+        "{\"message\":\"rate limited\"}",
+    )
+    // Attempt 2: Timeout transport fault
+    transport.enqueue_fault(.Timeout)
+    // Attempt 3: 503 Service Unavailable
+    transport.enqueue_response(503u64, [], "{\"message\":\"unavailable\"}")
+    // Attempt 4: 200 OK
+    transport.enqueue_response(
+        200u64,
+        [
+            kloks_blood.provider_http.HttpHeader { name: "X-RateLimit-Limit", value: "5000" },
+            kloks_blood.provider_http.HttpHeader { name: "X-RateLimit-Remaining", value: "4999" },
+            kloks_blood.provider_http.HttpHeader { name: "X-RateLimit-Reset", value: "1700000000" },
+        ],
+        "{\"ok\":true}",
+    )
+
+    let client = kloks_blood.provider_http.ProviderClient.new(
+        "github",
+        "https://api.github.com",
+        "2022-11-28",
+        move transport,
+        move pandora,
+    )
+    client.with_retry_policy(kloks_blood.provider_contract.RetryPolicy {
+        max_attempts: 4u64,
+        initial_backoff_ms: 10u64,
+        max_backoff_ms: 100u64,
+        retry_on_rate_limit: true,
+        retry_on_server_error: true,
+        retry_on_timeout: true,
+    })
+
+    let res = client.execute(
+        "test.op",
+        "acc-retry",
+        ["repo"],
+        .Get,
+        "/test",
+        [],
+        .None,
+        .None,
+        2000u64,
+    )?
+
+    assert res.response.status_code == 200u64
+    assert res.status.attempts == 4u64
+    assert res.rate_limit.limit == .Some(5000u64)
+    assert res.rate_limit.remaining == .Some(4999u64)
+    assert res.rate_limit.reset_at_ms == .Some(1700000000000u64)
+    assert client.traces.len() == 1u64
+    let trace = client.traces[0u64]
+    assert trace.attempts == 4u64
+    // Verify Authorization header was redacted in trace
+    let saw_auth = false
+    for hdr in trace.redacted_headers {
+        if hdr.name == "Authorization" {
+            saw_auth = true
+            assert !hdr.value.contains("mock_retry_secret_xyz")
+            assert hdr.value.contains("[REDACTED")
+        }
+    }
+    assert saw_auth
+}
+
+test "provider http client fails fast on 401, 403, revoked grant, expired grant, and missing scope" {
+    let secret = "mock_secret_leak_check_401"
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move make_grant("github", "acc-ok", secret, .BearerToken, "Authorization", ["repo"], .Some(10000u64)))
+    pandora.register_grant(move make_grant("github", "acc-revoked", "mock_revoked_tok", .BearerToken, "Authorization", ["repo"], .None))
+    let _ = pandora.revoke_account("github", "acc-revoked")
+
+    // 401 echoing secret in body -> must fail on attempt 1 and redact secret
+    transport.enqueue_response(401u64, [], "Invalid token: ${secret}")
+    // 403 missing permissions
+    transport.enqueue_response(403u64, [], "{\"message\":\"Resource not accessible by integration\"}")
+
+    let client = kloks_blood.provider_http.ProviderClient.new(
+        "github",
+        "https://api.github.com",
+        "2022-11-28",
+        move transport,
+        move pandora,
+    )
+
+    // 1. 401 InvalidCredentials with secret redaction
+    if (try client.execute("op.1", "acc-ok", ["repo"], .Get, "/user", [], .None, .None, 2000u64)) is .Err(e) {
+        assert e.kind == .AuthInvalid
+        assert !e.retryable
+        assert !e.message.contains(secret)
+    } else {
+        assert false
+    }
+
+    // 2. 403 MissingPermissions
+    if (try client.execute("op.2", "acc-ok", ["repo"], .Get, "/admin", [], .None, .None, 2000u64)) is .Err(e) {
+        assert e.kind == .PermissionDenied
+        assert !e.retryable
+    } else {
+        assert false
+    }
+
+    // 3. Expired grant (now_ms >= 10000)
+    if (try client.execute("op.3", "acc-ok", ["repo"], .Get, "/user", [], .None, .None, 12000u64)) is .Err(e) {
+        assert e.kind == .AuthExpired
+    } else {
+        assert false
+    }
+
+    // 4. Revoked grant
+    if (try client.execute("op.4", "acc-revoked", ["repo"], .Get, "/user", [], .None, .None, 2000u64)) is .Err(e) {
+        assert e.kind == .CredentialRevoked
+    } else {
+        assert false
+    }
+
+    // 5. Missing Pandora scope
+    if (try client.execute("op.5", "acc-ok", ["admin:org"], .Get, "/org", [], .None, .None, 2000u64)) is .Err(e) {
+        assert e.kind == .PermissionDenied
+    } else {
+        assert false
+    }
+}
+
+test "pagination, Link header parsing, and rate-limit header utilities" {
+    let q1 = kloks_blood.provider_http.build_page_query(.Some(kloks_blood.provider_contract.PageRequest.first(25u64)))
+    assert q1 == "page=1&per_page=25"
+
+    let q2 = kloks_blood.provider_http.build_page_query(.Some(kloks_blood.provider_contract.PageRequest.with_cursor("cur_abc", 50u64)))
+    assert q2 == "per_page=50&cursor=cur_abc"
+
+    assert kloks_blood.provider_http.append_query("/repos", "per_page=10") == "/repos?per_page=10"
+    assert kloks_blood.provider_http.append_query("/repos?type=all", "per_page=10") == "/repos?type=all&per_page=10"
+
+    let next_url = kloks_blood.provider_http.parse_link_next_url([
+        kloks_blood.provider_http.HttpHeader {
+            name: "Link",
+            value: "<https://api.github.com/user/repos?page=2>; rel=\"next\", <https://api.github.com/user/repos?page=5>; rel=\"last\"",
+        },
+    ])
+    assert next_url == .Some("https://api.github.com/user/repos?page=2")
+
+    let rl = kloks_blood.provider_http.parse_rate_limit_headers([
+        kloks_blood.provider_http.HttpHeader { name: "RateLimit-Limit", value: "2000" },
+        kloks_blood.provider_http.HttpHeader { name: "RateLimit-Remaining", value: "1500" },
+        kloks_blood.provider_http.HttpHeader { name: "Retry-After", value: "3" },
+    ])
+    assert rl.limit == .Some(2000u64)
+    assert rl.remaining == .Some(1500u64)
+    assert rl.retry_after_ms == .Some(3000u64)
+}
+
+test "multi-account selection isolates credentials per account" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move make_grant("github", "acct-alpha", "tok_alpha_111", .BearerToken, "Authorization", ["read:user", "repo"], .None))
+    pandora.register_grant(move make_grant("github", "acct-beta", "tok_beta_222", .BearerToken, "Authorization", ["read:user", "repo"], .None))
+
+    transport.enqueue_json(200u64, "{\"login\":\"alpha\",\"id\":1,\"name\":\"Alpha\"}")
+    transport.enqueue_json(200u64, "{\"login\":\"beta\",\"id\":2,\"name\":\"Beta\"}")
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move pandora)
+    let h1 = gh.check_health("acct-alpha", 1000u64)?
+    let h2 = gh.check_health("acct-beta", 1000u64)?
+
+    assert h1.status == .Healthy
+    assert h1.account_alias == "acct-alpha"
+    assert h2.status == .Healthy
+    assert h2.account_alias == "acct-beta"
+
+    assert gh.client.transport.recorded.len() == 2u64
+    let saw_alpha = false
+    for hdr in gh.client.transport.recorded[0u64].headers {
+        if hdr.name == "Authorization" && hdr.value == "Bearer tok_alpha_111" {
+            saw_alpha = true
+        }
+    }
+    let saw_beta = false
+    for hdr in gh.client.transport.recorded[1u64].headers {
+        if hdr.name == "Authorization" && hdr.value == "Bearer tok_beta_222" {
+            saw_beta = true
+        }
+    }
+    assert saw_alpha
+    assert saw_beta
+}
