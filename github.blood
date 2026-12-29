@@ -1,0 +1,612 @@
+namespace kloks_blood.github
+
+// GitHub Provider Integration Service (REST API 2022-11-28)
+// First-class, independently reusable KloksBLOOD service implementing ProviderService.
+// No dependency on Karma or ATAX; consumes Pandora-compatible credential grants.
+
+pub const GITHUB_PROVIDER_ID: str = "github"
+pub const GITHUB_API_VERSION: str = "2022-11-28"
+pub const GITHUB_DEFAULT_BASE_URL: str = "https://api.github.com"
+
+// --- Normalized & Provider-Specific Data Models ---
+
+@derive(std.Json, Show)
+pub struct GitHubUser {
+    pub id: u64
+    pub login: str
+    pub name: Option<str> = .None
+    pub html_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct GitHubRepository {
+    pub id: u64
+    pub name: str
+    pub full_name: str
+    pub private: bool = false
+    pub default_branch: str = "main"
+    pub html_url: str = ""
+    pub description: Option<str> = .None
+}
+
+@derive(std.Json, Show)
+pub struct CreateRepositoryInput {
+    pub name: str
+    pub description: Option<str> = .None
+    pub private: bool = true
+    pub auto_init: bool = true
+}
+
+@derive(std.Json, Show)
+pub struct GitHubCommitRef {
+    pub sha: str
+    pub url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct GitHubBranch {
+    pub name: str
+    pub commit: GitHubCommitRef
+    pub protected: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct GitHubCommitDetails {
+    pub message: str
+}
+
+@derive(std.Json, Show)
+pub struct GitHubCommit {
+    pub sha: str
+    pub html_url: str = ""
+    pub commit: GitHubCommitDetails
+}
+
+@derive(std.Json, Show)
+pub struct GitHubFileContent {
+    pub name: str
+    pub path: str
+    pub sha: str
+    pub size: u64 = 0
+    pub encoding: Option<str> = .None
+    pub content: Option<str> = .None
+    pub html_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct PutFileContentInput {
+    pub message: str
+    pub content: str
+    pub branch: Option<str> = .None
+    pub sha: Option<str> = .None
+}
+
+@derive(std.Json, Show)
+pub struct GitHubFileWriteResult {
+    pub content: GitHubFileContent
+    pub commit: GitHubCommitRef
+}
+
+@derive(std.Json, Show)
+pub struct GitHubPullRequest {
+    pub id: u64
+    pub number: u64
+    pub title: str
+    pub state: str
+    pub html_url: str = ""
+    pub draft: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct CreatePullRequestInput {
+    pub title: str
+    pub head: str
+    pub base: str
+    pub body: Option<str> = .None
+    pub draft: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct GitHubIssue {
+    pub id: u64
+    pub number: u64
+    pub title: str
+    pub state: str
+    pub html_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct CreateIssueInput {
+    pub title: str
+    pub body: Option<str> = .None
+}
+
+@derive(std.Json, Show)
+pub struct GitHubWorkflow {
+    pub id: u64
+    pub name: str
+    pub path: str
+    pub state: str
+}
+
+@derive(std.Json, Show)
+pub struct GitHubWorkflowsEnvelope {
+    pub total_count: u64 = 0
+    pub workflows: Vec<GitHubWorkflow>
+}
+
+@derive(std.Json, Show)
+pub struct GitHubWorkflowRun {
+    pub id: u64
+    pub name: str = ""
+    pub status: str
+    pub conclusion: Option<str> = .None
+    pub head_branch: str = ""
+    pub head_sha: str = ""
+    pub html_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct GitHubWorkflowRunsEnvelope {
+    pub total_count: u64 = 0
+    pub workflow_runs: Vec<GitHubWorkflowRun>
+}
+
+@derive(std.Json, Show)
+pub struct DispatchWorkflowInput {
+    pub r#ref: str
+}
+
+@derive(std.Json, Show)
+pub struct GitHubRelease {
+    pub id: u64
+    pub tag_name: str
+    pub name: str = ""
+    pub draft: bool = false
+    pub prerelease: bool = false
+    pub html_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct CreateReleaseInput {
+    pub tag_name: str
+    pub target_commitish: Option<str> = .None
+    pub name: Option<str> = .None
+    pub body: Option<str> = .None
+    pub draft: bool = false
+    pub prerelease: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct GitHubArtifact {
+    pub id: u64
+    pub name: str
+    pub size_in_bytes: u64 = 0
+    pub expired: bool = false
+    pub archive_download_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct GitHubArtifactsEnvelope {
+    pub total_count: u64 = 0
+    pub artifacts: Vec<GitHubArtifact>
+}
+
+// --- Service Implementation ---
+
+pub struct GitHubService<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub client: kloks_blood.provider_http.ProviderClient<T, P>
+}
+
+pub fn GitHubService.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    move transport: T,
+    move resolver: P,
+) -> GitHubService<T, P> {
+    GitHubService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            GITHUB_PROVIDER_ID,
+            GITHUB_DEFAULT_BASE_URL,
+            GITHUB_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+pub fn GitHubService.with_base_url<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    base_url: str,
+    move transport: T,
+    move resolver: P,
+) -> GitHubService<T, P> {
+    GitHubService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            GITHUB_PROVIDER_ID,
+            base_url,
+            GITHUB_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+priv fn github_headers() -> Vec<kloks_blood.provider_http.HttpHeader> {
+    let h: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    h.push(kloks_blood.provider_http.HttpHeader {
+        name: "X-GitHub-Api-Version"
+        value: GITHUB_API_VERSION
+    })
+    h.push(kloks_blood.provider_http.HttpHeader {
+        name: "Accept"
+        value: "application/vnd.github+json"
+    })
+    move h
+}
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_github_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("github.verify_account", .Identity, "Verify authenticated GitHub account", false, false, "read:user"))
+    caps.push(make_cap("github.list_repositories", .Repository, "List accessible repositories", false, true, "repo"))
+    caps.push(make_cap("github.get_repository", .Repository, "Retrieve repository metadata", false, false, "repo"))
+    caps.push(make_cap("github.create_repository", .Repository, "Create a new repository", true, false, "repo"))
+    caps.push(make_cap("github.list_branches", .Branching, "List repository branches", false, true, "repo"))
+    caps.push(make_cap("github.get_branch", .Branching, "Retrieve a repository branch", false, false, "repo"))
+    caps.push(make_cap("github.list_commits", .Repository, "List repository commits", false, true, "repo"))
+    caps.push(make_cap("github.get_commit", .Repository, "Retrieve a commit by SHA", false, false, "repo"))
+    caps.push(make_cap("github.get_file_content", .Repository, "Read file content at ref", false, false, "repo"))
+    caps.push(make_cap("github.put_file_content", .Repository, "Create or update file content", true, false, "repo"))
+    caps.push(make_cap("github.list_pull_requests", .PullAndMergeRequests, "List repository pull requests", false, true, "repo"))
+    caps.push(make_cap("github.create_pull_request", .PullAndMergeRequests, "Create a pull request", true, false, "repo"))
+    caps.push(make_cap("github.list_issues", .Issues, "List repository issues", false, true, "repo"))
+    caps.push(make_cap("github.create_issue", .Issues, "Create a repository issue", true, false, "repo"))
+    caps.push(make_cap("github.list_workflows", .CiCd, "List GitHub Actions workflows", false, true, "actions:read"))
+    caps.push(make_cap("github.list_workflow_runs", .CiCd, "List GitHub Actions workflow runs", false, true, "actions:read"))
+    caps.push(make_cap("github.dispatch_workflow", .CiCd, "Dispatch a GitHub Actions workflow", true, false, "actions:write"))
+    caps.push(make_cap("github.list_releases", .ReleasesAndArtifacts, "List repository releases", false, true, "repo"))
+    caps.push(make_cap("github.create_release", .ReleasesAndArtifacts, "Create a repository release", true, false, "repo"))
+    caps.push(make_cap("github.list_artifacts", .ReleasesAndArtifacts, "List GitHub Actions artifacts", false, true, "actions:read"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("read:user")
+    req_scopes.push("repo")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("github.actions.workflows")
+    exts.push("github.actions.artifacts")
+    exts.push("github.contents.api")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: GITHUB_PROVIDER_ID
+        api_version: GITHUB_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .BearerToken
+            header_name: "Authorization"
+            required_scopes: move req_scopes
+            supports_token_refresh: true
+            supports_multi_account: true
+        }
+        supports_pagination: true
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}
+
+priv fn build_page_info(
+    headers: Vec<kloks_blood.provider_http.HttpHeader>,
+    page_req: Option<kloks_blood.provider_contract.PageRequest>,
+    total_count: Option<u64>,
+) -> kloks_blood.provider_contract.PageInfo {
+    let next_url = kloks_blood.provider_http.parse_link_next_url(headers)
+    let has_more = next_url.is_some()
+    let page: Option<u64> = if page_req is .Some(pr) { pr.page } else { .None }
+    let per_page: Option<u64> = if page_req is .Some(pr) { pr.per_page } else { .None }
+    kloks_blood.provider_contract.PageInfo {
+        page: page
+        per_page: per_page
+        next_cursor: move next_url
+        has_more: has_more
+        total_count: total_count
+    }
+}
+
+// --- Shared ProviderService Contract Implementation ---
+
+impl<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> kloks_blood.provider_contract.ProviderService for GitHubService<T, P> {
+    fn provider_identity(svc: GitHubService<T, P>) -> kloks_blood.provider_contract.ProviderIdentity {
+        kloks_blood.provider_contract.ProviderIdentity {
+            provider_id: GITHUB_PROVIDER_ID
+            display_name: "GitHub"
+            family: .SourceControl
+            api_version: svc.client.api_version.clone()
+            base_url: svc.client.base_url.clone()
+            docs_url: "https://docs.github.com/en/rest"
+        }
+    }
+
+    fn auth_requirement(svc: GitHubService<T, P>) -> kloks_blood.provider_contract.AuthRequirement {
+        let caps = build_github_capabilities()
+        caps.auth_requirement
+    }
+
+    fn discover_capabilities(svc: GitHubService<T, P>) -> kloks_blood.provider_contract.ProviderCapabilities {
+        build_github_capabilities()
+    }
+
+    fn supports_operation(svc: GitHubService<T, P>, operation_id: str) -> bool {
+        build_github_capabilities().has_operation(operation_id)
+    }
+
+    fn list_configured_accounts(svc: GitHubService<T, P>) -> Vec<str> {
+        svc.client.list_accounts()
+    }
+
+    fn verify_account(
+        mut svc: GitHubService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+        let exec = svc.client.execute(
+            "github.verify_account",
+            account_alias,
+            scopes_one("read:user"),
+            .Get,
+            "/user",
+            github_headers(),
+            .None,
+            .None,
+            now_ms,
+        )?
+        let user = kloks_blood.provider_http.decode_json<GitHubUser>(
+            GITHUB_PROVIDER_ID,
+            exec.response.body,
+            exec.status.trace_id,
+        )?
+        let display = match user.name {
+            .Some(n) => if n.is_empty() { user.login.clone() } else { n.clone() }
+            .None => user.login.clone()
+        }
+        kloks_blood.provider_contract.AccountIdentity {
+            provider_id: GITHUB_PROVIDER_ID
+            account_alias: account_alias.clone()
+            account_id: exec.account_id
+            external_id: "${user.id}"
+            display_name: display
+            organization: .None
+            verified: true
+        }
+    }
+
+    fn check_health(
+        mut svc: GitHubService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.ConnectionHealth fails { kloks_blood.provider_contract.ProviderError } {
+        let res = try svc.client.execute(
+            "github.check_health",
+            account_alias,
+            scopes_one("read:user"),
+            .Get,
+            "/user",
+            github_headers(),
+            .None,
+            .None,
+            now_ms,
+        )
+        match res {
+            .Ok(exec) => kloks_blood.provider_contract.ConnectionHealth {
+                provider_id: GITHUB_PROVIDER_ID
+                account_alias: account_alias.clone()
+                status: .Healthy
+                checked_at_ms: now_ms
+                latency_ms: exec.response.latency_ms
+                api_version: svc.client.api_version.clone()
+                message: "GitHub API reachable and authenticated"
+                rate_limit: exec.rate_limit
+            }
+            .Err(err) => {
+                let st: kloks_blood.provider_contract.HealthStatus = match err.kind {
+                    .AuthInvalid | .AuthExpired | .CredentialRevoked | .PermissionDenied => .Unauthorized
+                    .RateLimited => .Degraded
+                    _ => .Unhealthy
+                }
+                kloks_blood.provider_contract.ConnectionHealth {
+                    provider_id: GITHUB_PROVIDER_ID
+                    account_alias: account_alias.clone()
+                    status: st
+                    checked_at_ms: now_ms
+                    latency_ms: 0
+                    api_version: svc.client.api_version.clone()
+                    message: err.message
+                    rate_limit: kloks_blood.provider_contract.RateLimitInfo.empty()
+                }
+            }
+        }
+    }
+}
+
+// --- Core GitHub API Operations ---
+
+pub fn GitHubService.list_repositories<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitHubRepository>> fails { kloks_blood.provider_contract.ProviderError } {
+    let q = kloks_blood.provider_http.build_page_query(page)
+    let path = kloks_blood.provider_http.append_query("/user/repos", q)
+    let exec = svc.client.execute(
+        "github.list_repositories",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        path,
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let repos = kloks_blood.provider_http.decode_json<Vec<GitHubRepository>>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_page_info(exec.response.headers, page, .None)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move repos
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitHubService.get_repository<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubRepository> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "github.get_repository",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        "/repos/$owner/$repo",
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubRepository>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitHubService.create_repository<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    input: CreateRepositoryInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubRepository> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "github.create_repository",
+        account_alias,
+        scopes_one("repo"),
+        .Post,
+        "/user/repos",
+        github_headers(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubRepository>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitHubService.list_branches<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitHubBranch>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/repos/$owner/$repo/branches",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "github.list_branches",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        path,
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitHubBranch>>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_page_info(exec.response.headers, page, .None)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+// __SPLIT_GITHUB_PART2__
