@@ -1,0 +1,584 @@
+namespace kloks_blood.karma_contract
+
+// Kloks Karma — Public Generalized Compute Execution Contract (karma.v2)
+//
+// Architectural boundary:
+//   - Gravity decides WHERE a workload runs.
+//   - Pandora provides authorized provider-account access & scoped credential grants.
+//   - Provider services handle provider APIs & infrastructure communication.
+//   - Karma handles HOW computational work is delivered, executed, monitored, and returned.
+
+pub const KARMA_ENGINE_CONTRACT_VERSION: str = "karma.v2"
+pub const KARMA_DEFAULT_TIMEOUT_MS: u64 = 300000u64
+pub const KARMA_MAX_TIMEOUT_MS: u64 = 3600000u64
+pub const KARMA_DEFAULT_GRANT_TTL_MS: u64 = 300000u64
+pub const KARMA_DEFAULT_WORKER_LEASE_MS: u64 = 60000u64
+pub const KARMA_MAX_RETRIES_LIMIT: u64 = 5u64
+pub const KARMA_MAX_INLINE_SOURCE_BYTES: u64 = 1048576u64
+pub const KARMA_MAX_ARTIFACT_BYTES: u64 = 52428800u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaLifecycleState {
+    Accepted
+    Queued
+    Preparing
+    Dispatched
+    Running
+    Succeeded
+    Failed
+    Cancelled
+    TimedOut
+}
+
+pub fn KarmaLifecycleState.is_terminal(s: KarmaLifecycleState) -> bool {
+    match s {
+        .Succeeded => true
+        .Failed => true
+        .Cancelled => true
+        .TimedOut => true
+        _ => false
+    }
+}
+
+pub fn KarmaLifecycleState.is_active(s: KarmaLifecycleState) -> bool {
+    !s.is_terminal()
+}
+
+pub fn KarmaLifecycleState.can_transition_to(
+    from: KarmaLifecycleState,
+    to: KarmaLifecycleState,
+) -> bool {
+    if from.is_terminal() {
+        return false
+    }
+    match from {
+        .Accepted => match to {
+            .Queued => true
+            .Cancelled => true
+            .Failed => true
+            _ => false
+        }
+        .Queued => match to {
+            .Preparing => true
+            .Cancelled => true
+            .TimedOut => true
+            .Failed => true
+            _ => false
+        }
+        .Preparing => match to {
+            .Dispatched => true
+            .Queued => true
+            .Cancelled => true
+            .TimedOut => true
+            .Failed => true
+            _ => false
+        }
+        .Dispatched => match to {
+            .Running => true
+            .Succeeded => true
+            .Failed => true
+            .Queued => true
+            .Cancelled => true
+            .TimedOut => true
+            _ => false
+        }
+        .Running => match to {
+            .Succeeded => true
+            .Failed => true
+            .Cancelled => true
+            .TimedOut => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaErrorCode {
+    InvalidWorkload
+    UnauthorizedCaller
+    MissingAccount
+    MissingCredentialScope
+    ExpiredOrRevokedGrant
+    NoCompatibleResource
+    ProviderUnavailable
+    DispatchFailure
+    ExecutionFailure
+    Timeout
+    CancellationFailure
+    ArtifactRetrievalFailure
+    PersistenceFailure
+    PolicyViolation
+    OwnerAccessDenied
+    InvalidTransition
+    ExecutionNotFound
+    WorkerUnavailable
+    UnsupportedOperation
+}
+
+@derive(Show, std.Json)
+pub struct KarmaEngineError {
+    pub code: KarmaErrorCode
+    pub message: str
+    pub retryable: bool
+    pub provider: Option<str>
+    pub provider_diagnostic: Option<str>
+}
+
+pub fn redact_sensitive_text(raw: str) -> str {
+    let out = raw.clone()
+    if out.contains("ghp_") || out.contains("gho_") || out.contains("glpat-")
+        || out.contains("sk-") || out.contains("Bearer ") || out.contains("Basic ")
+        || out.contains("postgres://") || out.contains("postgresql://")
+        || out.contains("secret_") || out.contains("token=") || out.contains("password=")
+    {
+        return "[REDACTED_SENSITIVE_CONTENT]"
+    }
+    out
+}
+
+pub fn redact_with_known_secrets(raw: str, secrets: Vec<str>) -> str {
+    let safe = redact_sensitive_text(raw)
+    if safe == "[REDACTED_SENSITIVE_CONTENT]" {
+        return safe
+    }
+    for i in 0..secrets.len() {
+        let s = secrets[i]
+        if s.len() >= 4u64 && safe.contains(s) {
+            return "[REDACTED_SENSITIVE_CONTENT]"
+        }
+    }
+    safe
+}
+
+pub fn KarmaEngineError.new(code: KarmaErrorCode, message: str, retryable: bool) -> KarmaEngineError {
+    KarmaEngineError {
+        code: code
+        message: redact_sensitive_text(message)
+        retryable: retryable
+        provider: .None
+        provider_diagnostic: .None
+    }
+}
+
+pub fn KarmaEngineError.with_provider(
+    code: KarmaErrorCode,
+    message: str,
+    retryable: bool,
+    provider: str,
+    diagnostic: str,
+) -> KarmaEngineError {
+    KarmaEngineError {
+        code: code
+        message: redact_sensitive_text(message)
+        retryable: retryable
+        provider: .Some(provider.clone())
+        provider_diagnostic: .Some(redact_sensitive_text(diagnostic))
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaDataRef {
+    pub ref_id: str
+    pub uri: str
+    pub media_type: str
+    pub inline_payload: Option<str>
+    pub sha256_hex: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct KarmaSecretRef {
+    pub env_name: str
+    pub credential_alias: str
+    pub required_scope: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct KarmaArtifactExpectation {
+    pub name: str
+    pub media_type: str
+    pub max_bytes: u64
+    pub required: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct KarmaResourceRequirements {
+    pub cpu_millicores: u64
+    pub memory_mb: u64
+    pub disk_mb: u64
+    pub requires_gpu: bool
+    pub repo_scoped: bool
+    pub lightweight_edge: bool
+    pub requires_persistent_host: bool
+}
+
+pub fn KarmaResourceRequirements.standard() -> KarmaResourceRequirements {
+    KarmaResourceRequirements {
+        cpu_millicores: 1000u64
+        memory_mb: 512u64
+        disk_mb: 1024u64
+        requires_gpu: false
+        repo_scoped: false
+        lightweight_edge: false
+        requires_persistent_host: false
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaRoutingConstraints {
+    pub preferred_provider: Option<str>
+    pub preferred_family: Option<kloks_blood.karma.KarmaAdapterFamily>
+    pub preferred_account_alias: Option<str>
+    pub excluded_providers: Vec<str>
+    pub repo_owner: Option<str>
+    pub repo_name: Option<str>
+    pub git_ref: Option<str>
+    pub workflow_id: Option<str>
+    pub project_ref: Option<str>
+    pub fmrl_explicit_approved: bool
+    pub fmrl_account_alias: Option<str>
+}
+
+pub fn KarmaRoutingConstraints.default() -> KarmaRoutingConstraints {
+    KarmaRoutingConstraints {
+        preferred_provider: .None
+        preferred_family: .None
+        preferred_account_alias: .None
+        excluded_providers: Vec.new()
+        repo_owner: .None
+        repo_name: .None
+        git_ref: .None
+        workflow_id: .None
+        project_ref: .None
+        fmrl_explicit_approved: false
+        fmrl_account_alias: .None
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaCallerAuth {
+    pub service_id: str
+    pub owner_id: str
+    pub auth_token: str
+}
+
+@derive(Show)
+pub struct WorkloadSubmission {
+    pub auth: KarmaCallerAuth
+    pub idempotency_key: Option<str>
+    pub workload_kind: kloks_blood.karma.KarmaWorkloadKind
+    pub runtime: str
+    pub entrypoint: str
+    pub source_code: Option<str>
+    pub input_refs: Vec<KarmaDataRef>
+    pub resources: KarmaResourceRequirements
+    pub env_vars: Vec<kloks_blood.karma.KarmaEnvVar>
+    pub secret_refs: Vec<KarmaSecretRef>
+    pub required_provider_scopes: Vec<str>
+    pub expected_artifacts: Vec<KarmaArtifactExpectation>
+    pub timeout_ms: u64
+    pub async_preferred: bool
+    pub max_retries: u64
+    pub routing: KarmaRoutingConstraints
+}
+
+@derive(Show, std.Json)
+pub struct KarmaResourceCandidate {
+    pub candidate_id: str
+    pub provider: str
+    pub account_alias: str
+    pub profile_id: str
+    pub adapter_id: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub supported_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>
+    pub healthy: bool
+    pub available_quota: u64
+    pub max_cpu_millicores: u64
+    pub max_memory_mb: u64
+    pub supports_gpu: bool
+    pub repo_scoped_only: bool
+    pub lightweight_edge_only: bool
+    pub reliability_score: f64
+    pub cost_score: f64
+    pub latency_score: f64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaRoutingRecord {
+    pub decision_id: str
+    pub candidate_id: str
+    pub provider: str
+    pub account_alias: str
+    pub profile_id: str
+    pub adapter_id: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub gravity_score: f64
+    pub admitted_candidates: u64
+    pub filtered_candidates: u64
+    pub routing_mode: str
+}
+
+@derive(Show, std.Json)
+pub struct KarmaProviderExecutionRef {
+    pub provider: str
+    pub external_run_id: str
+    pub adapter_id: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub account_alias: str
+    pub grant_id: str
+    pub reference_url: Option<str>
+    pub dispatched_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaCallerPolicy {
+    pub service_id: str
+    pub auth_token: str
+    pub allowed_owners: Vec<str>
+    pub allowed_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>
+    pub max_timeout_ms: u64
+    pub enabled: bool
+}
+
+@derive(Show, std.Json)
+pub struct KarmaWorkerDescriptor {
+    pub worker_id: str
+    pub supported_families: Vec<kloks_blood.karma.KarmaAdapterFamily>
+    pub supported_providers: Vec<str>
+    pub max_concurrency: u64
+    pub active_jobs: u64
+    pub healthy: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaLogLevel {
+    Info
+    Warn
+    Error
+}
+
+@derive(Show, std.Json)
+pub struct KarmaLogEntry {
+    pub execution_id: str
+    pub seq: u64
+    pub timestamp_ms: u64
+    pub level: KarmaLogLevel
+    pub stream: str
+    pub message: str
+}
+
+@derive(Show, std.Json)
+pub struct KarmaArtifactRecord {
+    pub artifact_id: str
+    pub execution_id: str
+    pub owner_id: str
+    pub name: str
+    pub storage_ref: str
+    pub sha256_hex: str
+    pub size_bytes: u64
+    pub media_type: str
+    pub verified: bool
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaExecutionRecord {
+    pub contract_version: str
+    pub execution_id: str
+    pub owner_id: str
+    pub caller_service_id: str
+    pub idempotency_key: Option<str>
+    pub workload_kind: kloks_blood.karma.KarmaWorkloadKind
+    pub runtime: str
+    pub entrypoint: str
+    pub status: KarmaLifecycleState
+    pub routing: KarmaRoutingRecord
+    pub provider_ref: Option<KarmaProviderExecutionRef>
+    pub grant_id: str
+    pub exit_code: Option<i64>
+    pub output_summary: Option<str>
+    pub output_refs: Vec<str>
+    pub artifact_ids: Vec<str>
+    pub attempt_count: u64
+    pub max_retries: u64
+    pub worker_id: Option<str>
+    pub error_code: Option<KarmaErrorCode>
+    pub error_message: Option<str>
+    pub cancel_reason: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub started_at_ms: Option<u64>
+    pub completed_at_ms: Option<u64>
+    pub timeout_at_ms: u64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaQueueEventStatus {
+    Pending
+    Claimed
+    Completed
+    DeadLetter
+}
+
+@derive(Show, std.Json)
+pub struct KarmaQueueEvent {
+    pub event_id: str
+    pub execution_id: str
+    pub owner_id: str
+    pub provider: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub status: KarmaQueueEventStatus
+    pub claimed_by_worker: Option<str>
+    pub lease_expires_at_ms: u64
+    pub attempt: u64
+    pub max_retries: u64
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaAuditEntry {
+    pub audit_id: str
+    pub timestamp_ms: u64
+    pub execution_id: str
+    pub owner_id: str
+    pub actor_service_id: str
+    pub action: str
+    pub outcome: str
+    pub provider: Option<str>
+    pub detail: str
+}
+
+@derive(Show, std.Json)
+pub struct KarmaExecutionResult {
+    pub execution_id: str
+    pub accepted: bool
+    pub status: KarmaLifecycleState
+    pub routing: KarmaRoutingRecord
+    pub provider_ref: Option<KarmaProviderExecutionRef>
+    pub exit_code: Option<i64>
+    pub output_summary: Option<str>
+    pub output_refs: Vec<str>
+    pub logs: Vec<KarmaLogEntry>
+    pub artifacts: Vec<KarmaArtifactRecord>
+    pub attempt_count: u64
+    pub error_code: Option<KarmaErrorCode>
+    pub error_message: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub completed_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct KarmaHealthStatus {
+    pub contract_version: str
+    pub healthy: bool
+    pub registered_resources: u64
+    pub healthy_resources: u64
+    pub registered_workers: u64
+    pub healthy_workers: u64
+    pub pending_queue_events: u64
+    pub total_executions: u64
+}
+
+pub fn is_valid_sha256_hex(hex: str) -> bool {
+    if hex.len() != 64u64 {
+        return false
+    }
+    for c in hex.chars() {
+        let is_digit = c >= 48u32 && c <= 57u32
+        let is_lower = c >= 97u32 && c <= 102u32
+        let is_upper = c >= 65u32 && c <= 70u32
+        if !is_digit && !is_lower && !is_upper {
+            return false
+        }
+    }
+    true
+}
+
+pub fn verify_artifact_record(
+    artifact: KarmaArtifactRecord,
+    expected_owner_id: str,
+    max_bytes: u64,
+) -> () fails { KarmaEngineError } {
+    if artifact.artifact_id.trim().len() == 0u64 || artifact.storage_ref.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.ArtifactRetrievalFailure, "Artifact missing ID or durable storage reference", false)
+    }
+    if artifact.owner_id != expected_owner_id {
+        fail KarmaEngineError.new(.OwnerAccessDenied, "Artifact owner mismatch", false)
+    }
+    if !is_valid_sha256_hex(artifact.sha256_hex) {
+        fail KarmaEngineError.new(.ArtifactRetrievalFailure, "Artifact SHA-256 digest is invalid", false)
+    }
+    let limit = if max_bytes > 0u64 && max_bytes < KARMA_MAX_ARTIFACT_BYTES {
+        max_bytes
+    } else {
+        KARMA_MAX_ARTIFACT_BYTES
+    }
+    if artifact.size_bytes > limit {
+        fail KarmaEngineError.new(.ArtifactRetrievalFailure, "Artifact exceeds configured size limit", false)
+    }
+    ()
+}
+
+pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
+    if sub.auth.service_id.trim().len() == 0u64 || sub.auth.auth_token.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.UnauthorizedCaller, "Caller service_id and auth_token are required", false)
+    }
+    if sub.auth.owner_id.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.InvalidWorkload, "Workload owner_id is required", false)
+    }
+    if sub.runtime.trim().len() == 0u64 || sub.entrypoint.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.InvalidWorkload, "Workload runtime and entrypoint are required", false)
+    }
+    if sub.source_code is .Some(src) {
+        if src.len() > KARMA_MAX_INLINE_SOURCE_BYTES {
+            fail KarmaEngineError.new(.InvalidWorkload, "Inline source_code exceeds KARMA_MAX_INLINE_SOURCE_BYTES", false)
+        }
+    }
+    if sub.timeout_ms > KARMA_MAX_TIMEOUT_MS {
+        fail KarmaEngineError.new(.InvalidWorkload, "Requested timeout exceeds KARMA_MAX_TIMEOUT_MS", false)
+    }
+    if sub.max_retries > KARMA_MAX_RETRIES_LIMIT {
+        fail KarmaEngineError.new(.InvalidWorkload, "Requested max_retries exceeds limit", false)
+    }
+    for i in 0..sub.env_vars.len() {
+        if kloks_blood.karma.is_secret_like_env(sub.env_vars[i].key, sub.env_vars[i].value) {
+            fail KarmaEngineError.new(
+                .PolicyViolation,
+                "Plaintext secret rejected in env_vars; use secret_refs instead",
+                false,
+            )
+        }
+    }
+    for i in 0..sub.secret_refs.len() {
+        let sref = sub.secret_refs[i]
+        if sref.env_name.trim().len() == 0u64 || sref.credential_alias.trim().len() == 0u64 {
+            fail KarmaEngineError.new(.InvalidWorkload, "Secret reference requires non-empty env_name and credential_alias", false)
+        }
+        if kloks_blood.karma.is_secret_like_env("value", sref.credential_alias) {
+            fail KarmaEngineError.new(.PolicyViolation, "Secret reference alias appears to contain a raw credential", false)
+        }
+    }
+    if sub.routing.preferred_provider is .Some(pref) {
+        let norm = kloks_blood.karma.normalize_provider_name(pref)
+        if kloks_blood.karma.is_excluded_provider(norm) {
+            fail KarmaEngineError.new(.PolicyViolation, "GitHub Codespaces is categorically excluded by Karma policy", false)
+        }
+        if kloks_blood.karma.is_fmrl_provider(norm) {
+            if !sub.routing.fmrl_explicit_approved {
+                fail KarmaEngineError.new(.PolicyViolation, "FMRL is a last resort and requires explicit user approval", false)
+            }
+            if sub.routing.fmrl_account_alias is .None {
+                fail KarmaEngineError.new(.PolicyViolation, "FMRL requires explicit user account selection", false)
+            }
+        }
+        if kloks_blood.karma.is_supabase_provider(norm) && !sub.resources.lightweight_edge {
+            fail KarmaEngineError.new(.PolicyViolation, "Supabase is forbidden for heavy compute workloads", false)
+        }
+        if kloks_blood.karma.classify_provider_family(norm) == .RepoHostedCi && !sub.resources.repo_scoped {
+            fail KarmaEngineError.new(.PolicyViolation, "Repository CI is restricted to repo-scoped workloads", false)
+        }
+    }
+    ()
+}
