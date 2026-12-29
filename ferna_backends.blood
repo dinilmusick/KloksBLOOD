@@ -149,7 +149,7 @@ impl EnvironmentBackend for MockEnvironmentBackend {
                 .Ephemeral => false
             }
         }
-        let terra_ref = if needs_terra {
+        let terra_ref: Option<kloks_blood.ferna_contract.TerraBoundaryRef> = if needs_terra {
             .Some(kloks_blood.ferna_contract.TerraBoundaryRef {
                 requires_terra_lifecycle: true
                 burrow_id: .None
@@ -853,7 +853,7 @@ fn acquire_repo_grant<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let grant_id = access.grant.grant_id.clone()
+    let grant_id = access.grant_id.clone()
     let resolver = try {
         gw.pandora.resolver_for_grant(
             kloks_blood.pandora_contract.ServiceAuthContext {
@@ -882,16 +882,7 @@ fn revoke_repo_grant<
     now_ms: u64,
 ) -> () {
     let _ = try {
-        gw.pandora.revoke_grant(
-            kloks_blood.pandora_contract.ServiceAuthContext {
-                service_id: gw.ferna_service_id.clone()
-                owner_id: owner_id.clone()
-                auth_token: gw.ferna_pandora_token.clone()
-            },
-            grant_id,
-            "ferna repo operation completed",
-            now_ms,
-        )?
+        gw.pandora.revoke_grant(owner_id, grant_id, now_ms)?
     } catch {
         _ => {}
     }
@@ -1288,7 +1279,7 @@ pub fn list_github_branches_via_pandora<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let grant_id = access.grant.grant_id.clone()
+    let grant_id = access.grant_id.clone()
     let resolver = try {
         pandora.resolver_for_grant(
             kloks_blood.pandora_contract.ServiceAuthContext {
@@ -1318,31 +1309,13 @@ pub fn list_github_branches_via_pandora<
     } catch {
         pe => {
             let _ = try {
-                pandora.revoke_grant(
-                    kloks_blood.pandora_contract.ServiceAuthContext {
-                        service_id: auth.service_id.clone()
-                        owner_id: auth.owner_id.clone()
-                        auth_token: auth.auth_token.clone()
-                    },
-                    grant_id.clone(),
-                    "ferna github call failed",
-                    now_ms,
-                )?
+                pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
             } catch { _ => {} }
             fail map_provider_err("github", pe)
         }
     }
     let _ = try {
-        pandora.revoke_grant(
-            kloks_blood.pandora_contract.ServiceAuthContext {
-                service_id: auth.service_id.clone()
-                owner_id: auth.owner_id.clone()
-                auth_token: auth.auth_token.clone()
-            },
-            grant_id,
-            "ferna github call completed",
-            now_ms,
-        )?
+        pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
     } catch { _ => {} }
     let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
     for i in 0u64..resp.data.len() {
@@ -1389,7 +1362,7 @@ pub fn list_gitlab_branches_via_pandora<
     } catch {
         pe => fail map_pandora_err(pe)
     }
-    let grant_id = access.grant.grant_id.clone()
+    let grant_id = access.grant_id.clone()
     let resolver = try {
         pandora.resolver_for_grant(
             kloks_blood.pandora_contract.ServiceAuthContext {
@@ -1418,31 +1391,13 @@ pub fn list_gitlab_branches_via_pandora<
     } catch {
         pe => {
             let _ = try {
-                pandora.revoke_grant(
-                    kloks_blood.pandora_contract.ServiceAuthContext {
-                        service_id: auth.service_id.clone()
-                        owner_id: auth.owner_id.clone()
-                        auth_token: auth.auth_token.clone()
-                    },
-                    grant_id.clone(),
-                    "ferna gitlab call failed",
-                    now_ms,
-                )?
+                pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
             } catch { _ => {} }
             fail map_provider_err("gitlab", pe)
         }
     }
     let _ = try {
-        pandora.revoke_grant(
-            kloks_blood.pandora_contract.ServiceAuthContext {
-                service_id: auth.service_id.clone()
-                owner_id: auth.owner_id.clone()
-                auth_token: auth.auth_token.clone()
-            },
-            grant_id,
-            "ferna gitlab call completed",
-            now_ms,
-        )?
+        pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
     } catch { _ => {} }
     let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
     for i in 0u64..resp.data.len() {
