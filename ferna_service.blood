@@ -2596,9 +2596,9 @@ pub fn FernaService.execute_workflow_node<
                     }
                     project_id: input.project_id.clone()
                     provider: provider
-                    account_alias: match input.account_alias { .Some(a) => a.clone() .None => "" }
-                    repo_owner: match input.repo_owner { .Some(o) => o.clone() .None => "" }
-                    repo_name: match input.repo_name { .Some(n) => n.clone() .None => "" }
+                    account_alias: match input.account_alias { .Some(a) => a.clone(), .None => "" }
+                    repo_owner: match input.repo_owner { .Some(o) => o.clone(), .None => "" }
+                    repo_name: match input.repo_name { .Some(n) => n.clone(), .None => "" }
                     project_path_or_id: ""
                     branch: kloks_blood.ferna_storage.clone_opt_str(input.repo_branch)
                 },
@@ -2630,9 +2630,9 @@ pub fn FernaService.execute_workflow_node<
                     project_id: input.project_id.clone()
                     idempotency_key: .None
                     env_id: kloks_blood.ferna_storage.clone_opt_str(input.env_id)
-                    version: match input.version { .Some(v) => v.clone() .None => "0.1.0" }
+                    version: match input.version { .Some(v) => v.clone(), .None => "0.1.0" }
                     format: "tar.gz"
-                    entrypoint: match input.entrypoint { .Some(ep) => ep.clone() .None => "package" }
+                    entrypoint: match input.entrypoint { .Some(ep) => ep.clone(), .None => "package" }
                     timeout_ms: 60000u64
                 },
                 now_ms,
@@ -2693,7 +2693,7 @@ pub fn FernaService.execute_workflow_node<
                     idempotency_key: .None
                     operation: dev_op
                     env_id: kloks_blood.ferna_storage.clone_opt_str(input.env_id)
-                    entrypoint: match input.entrypoint { .Some(ep) => ep.clone() .None => "run" }
+                    entrypoint: match input.entrypoint { .Some(ep) => ep.clone(), .None => "run" }
                     runtime: .None
                     script_content: kloks_blood.ferna_storage.clone_opt_str(input.script_content)
                     env_vars: kloks_blood.ferna_storage.clone_config_vec(input.env_vars)
