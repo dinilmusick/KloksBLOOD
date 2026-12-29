@@ -50,7 +50,7 @@ pub fn KarmaStatus.is_terminal(s: KarmaStatus) -> bool {
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum KarmaWorkloadKind {
     Code
     Script
@@ -60,7 +60,7 @@ pub enum KarmaWorkloadKind {
     Deploy
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum KarmaAdapterFamily {
     AtaxRemoteNative
     CloudSandbox
@@ -70,7 +70,7 @@ pub enum KarmaAdapterFamily {
     PersistentHosting
 }
 
-@derive(Show)
+@derive(Show, std.Json)
 pub struct KarmaEnvVar {
     pub key: str
     pub value: str
