@@ -21,7 +21,7 @@ fn make_test_ferna() -> kloks_blood.ferna_service.FernaService<
     kloks_blood.ferna_backends.MockRepoGateway,
     kloks_blood.ferna_backends.MockEnvironmentBackend,
 > {
-    let mut svc = kloks_blood.ferna_service.FernaService.new(
+    let svc = kloks_blood.ferna_service.FernaService.new(
         kloks_blood.ferna_storage.InMemoryFernaStore.new(),
         kloks_blood.ferna_backends.MockKarmaGateway.new(),
         kloks_blood.ferna_backends.MockRepoGateway.new(),
@@ -93,7 +93,7 @@ fn sample_blood_project_req(name: str) -> kloks_blood.ferna_contract.CreateProje
 // ---------------------------------------------------------------------------
 
 test "ferna project creation discovery config stack and dependencies" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("kloks-demo"), 1000u64)?
     } catch { _ => panic("create_project failed") }
@@ -192,7 +192,7 @@ test "ferna project creation discovery config stack and dependencies" {
 // ---------------------------------------------------------------------------
 
 test "ferna repository attach branch commit file pr and sync across github and gitlab" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("repo-proj"), 2000u64)?
     } catch { _ => panic("create_project failed") }
@@ -305,7 +305,7 @@ test "ferna repository attach branch commit file pr and sync across github and g
 }
 
 test "ferna uses real PandoraService and GitHubService plus GitLabService provider services" {
-    let mut pandora = kloks_blood.pandora_service.PandoraService.new(
+    let pandora = kloks_blood.pandora_service.PandoraService.new(
         kloks_blood.pandora_storage.InMemoryPandoraStore.new(),
         kloks_blood.pandora_service.NoopProviderVerifier {},
         kloks_blood.pandora_storage.DeterministicKms.new("ferna-kms-key"),
@@ -410,7 +410,7 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
     }
 
     // Call real GitHubService via Pandora grant
-    let mut gh_http = kloks_blood.provider_http.MockHttpTransport.new()
+    let gh_http = kloks_blood.provider_http.MockHttpTransport.new()
     gh_http.enqueue_response(kloks_blood.provider_http.HttpResponse {
         status: 200u64
         headers: Vec.new()
@@ -448,7 +448,7 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
     assert gh_branches[0u64].name == "main"
 
     // Call real GitLabService via Pandora grant
-    let mut gl_http = kloks_blood.provider_http.MockHttpTransport.new()
+    let gl_http = kloks_blood.provider_http.MockHttpTransport.new()
     gl_http.enqueue_response(kloks_blood.provider_http.HttpResponse {
         status: 200u64
         headers: Vec.new()
@@ -487,7 +487,7 @@ test "ferna uses real PandoraService and GitHubService plus GitLabService provid
 // ---------------------------------------------------------------------------
 
 test "ferna environment lifecycle and persistent terra boundary handoff" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("env-proj"), 3000u64)?
     } catch { _ => panic("create_project failed") }
@@ -581,7 +581,7 @@ test "ferna environment lifecycle and persistent terra boundary handoff" {
 // ---------------------------------------------------------------------------
 
 test "ferna changeset propose apply conflict detection and code analysis" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("code-proj"), 4000u64)?
     } catch { _ => panic("create_project failed") }
@@ -719,7 +719,7 @@ impl kloks_blood.karma_adapters.KarmaExternalAdapter for StubExternalAdapter {
 
 test "ferna delegates build and test execution through real KarmaEngine" {
     // 1. Setup Pandora with Daytona account for Karma
-    let mut pandora = kloks_blood.pandora_service.PandoraService.new(
+    let pandora = kloks_blood.pandora_service.PandoraService.new(
         kloks_blood.pandora_storage.InMemoryPandoraStore.new(),
         kloks_blood.pandora_service.NoopProviderVerifier {},
         kloks_blood.pandora_storage.DeterministicKms.new("karma-kms-key"),
@@ -784,7 +784,7 @@ test "ferna delegates build and test execution through real KarmaEngine" {
         kloks_blood.provider_http.MockHttpTransport.new(),
         StubExternalAdapter {},
     )
-    let mut karma = kloks_blood.karma_engine.KarmaEngine.new(
+    let karma = kloks_blood.karma_engine.KarmaEngine.new(
         kloks_blood.karma_storage.InMemoryKarmaStore.new(),
         move pandora,
         move dispatcher,
@@ -839,7 +839,7 @@ test "ferna delegates build and test execution through real KarmaEngine" {
         "ferna-karma-tok",
         "worker-1",
     )
-    let mut ferna = kloks_blood.ferna_service.FernaService.new(
+    let ferna = kloks_blood.ferna_service.FernaService.new(
         kloks_blood.ferna_storage.InMemoryFernaStore.new(),
         move karma_gw,
         kloks_blood.ferna_backends.MockRepoGateway.new(),
@@ -887,7 +887,7 @@ test "ferna delegates build and test execution through real KarmaEngine" {
 // ---------------------------------------------------------------------------
 
 test "ferna build failure debugging diagnostics retry and reexecute after fix" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     svc.compute.fail_next_n = 1u64
     svc.compute.fail_log_line = "error[E0425]: src/main.blood:14: unresolved symbol `missing_fn`"
     svc.compute.emit_secret_in_logs = true
@@ -986,7 +986,7 @@ test "ferna build failure debugging diagnostics retry and reexecute after fix" {
 // ---------------------------------------------------------------------------
 
 test "ferna packaging artifact integrity verification and corrupt rejection" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("pkg-proj"), 7000u64)?
     } catch { _ => panic("create_project failed") }
@@ -1042,7 +1042,7 @@ test "ferna packaging artifact integrity verification and corrupt rejection" {
 }
 
 test "ferna composed pipeline and active task cancellation" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("pipe-proj"), 7500u64)?
     } catch { _ => panic("create_project failed") }
@@ -1116,7 +1116,7 @@ test "ferna composed pipeline and active task cancellation" {
 // ---------------------------------------------------------------------------
 
 test "ferna enforces owner isolation auth failures and secret rejection" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("alice-private"), 8000u64)?
     } catch { _ => panic("create_project failed") }
@@ -1201,7 +1201,7 @@ test "ferna enforces owner isolation auth failures and secret rejection" {
 // ---------------------------------------------------------------------------
 
 test "ferna durable snapshot persistence recovery and workflow node boundary" {
-    let mut svc = make_test_ferna()
+    let svc = make_test_ferna()
     let proj = try {
         svc.create_project(sample_blood_project_req("persist-proj"), 9000u64)?
     } catch { _ => panic("create_project failed") }
@@ -1241,7 +1241,7 @@ test "ferna durable snapshot persistence recovery and workflow node boundary" {
         kloks_blood.ferna_storage.InMemoryFernaStore.from_snapshot_json(snap_json)?
     } catch { _ => panic("from_snapshot_json failed") }
 
-    let mut svc2 = kloks_blood.ferna_service.FernaService.new(
+    let svc2 = kloks_blood.ferna_service.FernaService.new(
         move restored_store,
         kloks_blood.ferna_backends.MockKarmaGateway.new(),
         kloks_blood.ferna_backends.MockRepoGateway.new(),
