@@ -1,0 +1,368 @@
+namespace kloks_blood.provider_services_tests
+
+priv fn grant_bearer(
+    provider_id: str,
+    account_alias: str,
+    secret: str,
+    scopes: Vec<str>,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "pandora-${provider_id}-${account_alias}",
+        provider_id: provider_id.clone(),
+        account_alias: account_alias.clone(),
+        account_id: "acct-${provider_id}-${account_alias}",
+        scheme: .BearerToken,
+        header_name: "Authorization",
+        secret_value: secret.clone(),
+        secondary_secret: .None,
+        granted_scopes: scopes.clone(),
+        issued_at_ms: 1000u64,
+        expires_at_ms: .None,
+        revoked: false,
+    }
+}
+
+priv fn grant_gitlab(
+    account_alias: str,
+    secret: str,
+    scopes: Vec<str>,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "pandora-gitlab-${account_alias}",
+        provider_id: "gitlab",
+        account_alias: account_alias.clone(),
+        account_id: "acct-gitlab-${account_alias}",
+        scheme: .PrivateTokenHeader,
+        header_name: "PRIVATE-TOKEN",
+        secret_value: secret.clone(),
+        secondary_secret: .None,
+        granted_scopes: scopes.clone(),
+        issued_at_ms: 1000u64,
+        expires_at_ms: .None,
+        revoked: false,
+    }
+}
+
+priv fn grant_b2(
+    account_alias: str,
+    key_id: str,
+    app_key: str,
+    scopes: Vec<str>,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "pandora-b2-${account_alias}",
+        provider_id: "backblaze",
+        account_alias: account_alias.clone(),
+        account_id: "acct-b2-${account_alias}",
+        scheme: .BasicKeyPair,
+        header_name: "Authorization",
+        secret_value: key_id.clone(),
+        secondary_secret: .Some(app_key.clone()),
+        granted_scopes: scopes.clone(),
+        issued_at_ms: 1000u64,
+        expires_at_ms: .None,
+        revoked: false,
+    }
+}
+
+// ============================================================================
+// 1. GITHUB SERVICE TESTS
+// ============================================================================
+
+test "github core operations, pagination, and actions workflows" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("github", "primary", "mock_gh_tok_primary", ["*"]))
+
+    // 1. verify_account
+    transport.enqueue_json(200u64, "{\"id\":101,\"login\":\"octocat\",\"name\":\"The Octocat\",\"type\":\"User\"}")
+    // 2. list_repositories with Link next header
+    transport.enqueue_response(
+        200u64,
+        [
+            kloks_blood.provider_http.HttpHeader {
+                name: "Link",
+                value: "<https://api.github.com/user/repos?page=2&per_page=1>; rel=\"next\"",
+            },
+        ],
+        "[{\"id\":1,\"name\":\"KloksBLOOD\",\"full_name\":\"DINILMUSICK/KloksBLOOD\",\"private\":false,\"default_branch\":\"main\",\"html_url\":\"https://github.com/DINILMUSICK/KloksBLOOD\"}]",
+    )
+    // 3. create_repository
+    transport.enqueue_json(201u64, "{\"id\":2,\"name\":\"new-repo\",\"full_name\":\"octocat/new-repo\",\"private\":true,\"default_branch\":\"main\"}")
+    // 4. list_branches
+    transport.enqueue_json(200u64, "[{\"name\":\"main\",\"protected\":true,\"commit\":{\"sha\":\"abc123\"}}]")
+    // 5. list_commits
+    transport.enqueue_json(200u64, "[{\"sha\":\"abc123\",\"commit\":{\"message\":\"initial commit\"}}]")
+    // 6. get_file_content
+    transport.enqueue_json(200u64, "{\"name\":\"README.md\",\"path\":\"README.md\",\"sha\":\"sha1\",\"size\":12,\"type\":\"file\",\"content\":\"SGVsbG8=\",\"encoding\":\"base64\"}")
+    // 7. create_pull_request
+    transport.enqueue_json(201u64, "{\"id\":10,\"number\":42,\"title\":\"feat: providers\",\"state\":\"open\"}")
+    // 8. create_issue
+    transport.enqueue_json(201u64, "{\"id\":20,\"number\":7,\"title\":\"Track provider tests\",\"state\":\"open\"}")
+    // 9. list_workflows
+    transport.enqueue_json(200u64, "{\"total_count\":1,\"workflows\":[{\"id\":99,\"name\":\"CI\",\"path\":\".github/workflows/ci.yml\",\"state\":\"active\"}]}")
+    // 10. list_workflow_runs
+    transport.enqueue_json(200u64, "{\"total_count\":1,\"workflow_runs\":[{\"id\":501,\"name\":\"CI\",\"status\":\"completed\",\"conclusion\":\"success\"}]}")
+    // 11. dispatch_workflow
+    transport.enqueue_response(204u64, [], "")
+    // 12. create_release
+    transport.enqueue_json(201u64, "{\"id\":77,\"tag_name\":\"v0.4.0\",\"name\":\"v0.4.0\",\"draft\":false,\"prerelease\":false}")
+    // 13. list_artifacts
+    transport.enqueue_json(200u64, "{\"total_count\":1,\"artifacts\":[{\"id\":88,\"name\":\"build-logs\",\"size_in_bytes\":1024,\"expired\":false}]}")
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move pandora)
+
+    let acct = gh.verify_account("primary", 1000u64)?
+    assert acct.external_id == "101"
+    assert acct.display_name == "The Octocat"
+    assert acct.verified
+
+    let repos = gh.list_repositories("primary", .Some(kloks_blood.provider_contract.PageRequest.first(1u64)), 1000u64)?
+    assert repos.data.len() == 1u64
+    assert repos.data[0u64].name == "KloksBLOOD"
+    if repos.page_info is .Some(pi) {
+        assert pi.has_more
+    } else {
+        assert false
+    }
+
+    let created = gh.create_repository(
+        "primary",
+        kloks_blood.github.CreateRepositoryInput {
+            name: "new-repo",
+            description: .Some("test"),
+            r#private: true,
+            auto_init: true,
+        },
+        1000u64,
+    )?
+    assert created.data.name == "new-repo"
+
+    let branches = gh.list_branches("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert branches.data.len() == 1u64
+    assert branches.data[0u64].name == "main"
+
+    let commits = gh.list_commits("primary", "octocat", "new-repo", .Some("main"), .None, 1000u64)?
+    assert commits.data.len() == 1u64
+    assert commits.data[0u64].sha == "abc123"
+
+    let file = gh.get_file_content("primary", "octocat", "new-repo", "README.md", .Some("main"), 1000u64)?
+    assert file.data.name == "README.md"
+
+    let pr = gh.create_pull_request(
+        "primary",
+        "octocat",
+        "new-repo",
+        kloks_blood.github.CreatePullRequestInput {
+            title: "feat: providers",
+            head: "feat/providers",
+            base: "main",
+            body: .Some("Implements 6 providers"),
+            draft: false,
+        },
+        1000u64,
+    )?
+    assert pr.data.number == 42u64
+
+    let issue = gh.create_issue(
+        "primary",
+        "octocat",
+        "new-repo",
+        kloks_blood.github.CreateIssueInput {
+            title: "Track provider tests",
+            body: .Some("Deterministic tests"),
+        },
+        1000u64,
+    )?
+    assert issue.data.number == 7u64
+
+    let wfs = gh.list_workflows("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert wfs.data.len() == 1u64
+    assert wfs.data[0u64].name == "CI"
+
+    let runs = gh.list_workflow_runs("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert runs.data.len() == 1u64
+    assert runs.data[0u64].conclusion == .Some("success")
+
+    let disp = gh.dispatch_workflow("primary", "octocat", "new-repo", "ci.yml", "main", 1000u64)?
+    assert disp.state == .Succeeded
+
+    let rel = gh.create_release(
+        "primary",
+        "octocat",
+        "new-repo",
+        kloks_blood.github.CreateReleaseInput {
+            tag_name: "v0.4.0",
+            target_commitish: .Some("main"),
+            name: .Some("v0.4.0"),
+            body: .Some("Release notes"),
+            draft: false,
+            prerelease: false,
+        },
+        1000u64,
+    )?
+    assert rel.data.tag_name == "v0.4.0"
+
+    let arts = gh.list_artifacts("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert arts.data.len() == 1u64
+    assert arts.data[0u64].name == "build-logs"
+}
+
+test "github handles malformed json, rate limit exhaustion, and invalid credentials" {
+    let secret = "mock_gh_bad_secret_999"
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("github", "acct", secret, ["*"]))
+
+    // 1. Malformed JSON
+    transport.enqueue_json(200u64, "{not-valid-json")
+    // 2. 401 Invalid credentials echoing secret
+    transport.enqueue_response(401u64, [], "Bad credentials for ${secret}")
+    // 3. 429 Rate limited (no retry policy)
+    transport.enqueue_response(429u64, [kloks_blood.provider_http.HttpHeader { name: "Retry-After", value: "60" }], "{\"message\":\"API rate limit exceeded\"}")
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move pandora)
+    gh.client.with_retry_policy(kloks_blood.provider_contract.RetryPolicy.no_retry())
+
+    if (try gh.list_repositories("acct", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .MalformedResponse
+    } else {
+        assert false
+    }
+
+    if (try gh.verify_account("acct", 1000u64)) is .Err(e) {
+        assert e.kind == .AuthInvalid
+        assert !e.message.contains(secret)
+    } else {
+        assert false
+    }
+
+    if (try gh.list_repositories("acct", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .RateLimited
+        assert e.retryable
+    } else {
+        assert false
+    }
+}
+
+// ============================================================================
+// 2. GITLAB SERVICE TESTS
+// ============================================================================
+
+test "gitlab core operations, PRIVATE-TOKEN auth, pagination, and pipelines" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_gitlab("gl-main", "mock_gl_token_abc", ["*"]))
+
+    // 1. verify_account
+    transport.enqueue_json(200u64, "{\"id\":55,\"username\":\"devuser\",\"name\":\"Dev User\",\"state\":\"active\"}")
+    // 2. list_projects with X-Next-Page header
+    transport.enqueue_response(
+        200u64,
+        [
+            kloks_blood.provider_http.HttpHeader { name: "X-Next-Page", value: "2" },
+            kloks_blood.provider_http.HttpHeader { name: "X-Total", value: "10" },
+        ],
+        "[{\"id\":301,\"name\":\"kloks\",\"path_with_namespace\":\"group/kloks\",\"default_branch\":\"main\",\"visibility\":\"private\"}]",
+    )
+    // 3. list_branches
+    transport.enqueue_json(200u64, "[{\"name\":\"main\",\"default\":true,\"protected\":true,\"commit\":{\"id\":\"deadbeef\"}}]")
+    // 4. create_merge_request
+    transport.enqueue_json(201u64, "{\"id\":1001,\"iid\":12,\"title\":\"Add providers\",\"state\":\"opened\",\"source_branch\":\"feat/providers\",\"target_branch\":\"main\"}")
+    // 5. trigger_pipeline
+    transport.enqueue_json(201u64, "{\"id\":7001,\"status\":\"pending\",\"ref\":\"main\",\"sha\":\"deadbeef\"}")
+    // 6. get_pipeline_status
+    transport.enqueue_json(200u64, "{\"id\":7001,\"status\":\"success\",\"ref\":\"main\",\"sha\":\"deadbeef\"}")
+    // 7. list_pipeline_jobs
+    transport.enqueue_json(200u64, "[{\"id\":8001,\"name\":\"test\",\"stage\":\"test\",\"status\":\"success\",\"artifacts_file\":{\"filename\":\"artifacts.zip\",\"size\":2048}}]")
+    // 8. list_releases
+    transport.enqueue_json(200u64, "[{\"tag_name\":\"v1.0.0\",\"name\":\"Release 1.0\",\"description\":\"Initial\"}]")
+
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move pandora)
+
+    let acct = gl.verify_account("gl-main", 1000u64)?
+    assert acct.external_id == "55"
+    assert acct.display_name == "Dev User"
+
+    let projects = gl.list_projects("gl-main", .Some(kloks_blood.provider_contract.PageRequest.first(5u64)), 1000u64)?
+    assert projects.data.len() == 1u64
+    assert projects.data[0u64].path_with_namespace == "group/kloks"
+    if projects.page_info is .Some(pi) {
+        assert pi.has_more
+        assert pi.next_cursor == .Some("2")
+    } else {
+        assert false
+    }
+
+    let branches = gl.list_branches("gl-main", "group/kloks", .None, 1000u64)?
+    assert branches.data.len() == 1u64
+
+    let mr = gl.create_merge_request(
+        "gl-main",
+        "group/kloks",
+        kloks_blood.gitlab.CreateMergeRequestInput {
+            source_branch: "feat/providers",
+            target_branch: "main",
+            title: "Add providers",
+            description: .Some("Provider modules"),
+        },
+        1000u64,
+    )?
+    assert mr.data.iid == 12u64
+
+    let pipe = gl.trigger_pipeline("gl-main", "group/kloks", "main", 1000u64)?
+    assert pipe.data.id == 7001u64
+
+    let status = gl.get_pipeline_status("gl-main", "group/kloks", 7001u64, 1000u64)?
+    assert status.data.status == "success"
+
+    let jobs = gl.list_pipeline_jobs("gl-main", "group/kloks", 7001u64, .None, 1000u64)?
+    assert jobs.data.len() == 1u64
+    assert jobs.data[0u64].name == "test"
+
+    let rels = gl.list_releases("gl-main", "group/kloks", .None, 1000u64)?
+    assert rels.data.len() == 1u64
+
+    // Verify PRIVATE-TOKEN header was injected
+    let saw_private_token = false
+    for hdr in gl.client.transport.recorded[0u64].headers {
+        if hdr.name == "PRIVATE-TOKEN" && hdr.value == "mock_gl_token_abc" {
+            saw_private_token = true
+        }
+    }
+    assert saw_private_token
+}
+
+test "gitlab handles 403 permission denied, timeout, and malformed response" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_gitlab("gl-err", "mock_gl_err_tok", ["*"]))
+
+    transport.enqueue_response(403u64, [], "{\"message\":\"403 Forbidden\"}")
+    transport.enqueue_fault(.Timeout)
+    transport.enqueue_json(200u64, "<<<invalid>>>")
+
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move pandora)
+    gl.client.with_retry_policy(kloks_blood.provider_contract.RetryPolicy.no_retry())
+
+    if (try gl.list_projects("gl-err", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .PermissionDenied
+    } else {
+        assert false
+    }
+
+    if (try gl.list_projects("gl-err", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .Timeout
+    } else {
+        assert false
+    }
+
+    if (try gl.list_projects("gl-err", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .MalformedResponse
+    } else {
+        assert false
+    }
+}
+
+// ============================================================================
+// __SPLIT_TESTS_PART2__
