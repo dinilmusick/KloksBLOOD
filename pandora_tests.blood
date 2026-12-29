@@ -1,0 +1,599 @@
+namespace kloks_blood.pandora_tests
+
+// Comprehensive deterministic tests for Pandora (Account Registry, Secure Credential Vault,
+// Account Access Broker, 6-provider verification, consumer integrations, persistence/recovery,
+// property-based tests, and exhaustive finite-state verification).
+
+priv fn make_test_pandora() -> kloks_blood.pandora_service.PandoraService<
+    kloks_blood.pandora_storage.MemoryPandoraStore,
+    kloks_blood.pandora_storage.InMemoryKms,
+    kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+> {
+    let store = kloks_blood.pandora_storage.MemoryPandoraStore.new()
+    let kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+        "kms-master-v1",
+        "pandora-test-master-key-material-32bytes!",
+        100u64,
+    )
+    let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
+    kloks_blood.pandora_service.PandoraService.new(move store, move kms, move cipher)
+}
+
+priv fn register_basic_account(
+    mut svc: kloks_blood.pandora_service.PandoraService<
+        kloks_blood.pandora_storage.MemoryPandoraStore,
+        kloks_blood.pandora_storage.InMemoryKms,
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+    >,
+    owner_id: str,
+    provider_id: str,
+    alias: str,
+    cat: kloks_blood.pandora_contract.ServiceCategory,
+    scheme: kloks_blood.provider_contract.AuthScheme,
+    header_name: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    svc.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: owner_id.clone()
+            provider_id: provider_id.clone()
+            alias: alias.clone()
+            label: "${provider_id}-${alias}"
+            categories: [cat]
+            auth_scheme: scheme
+            header_name: header_name.clone()
+            capability_refs: ["${provider_id}.verify_account"]
+            metadata: [kloks_blood.pandora_contract.MetadataEntry { key: "env", value: "test" }]
+            organization: .Some("kloks-org")
+        },
+        now_ms,
+    )?
+}
+
+// ============================================================================
+// 1. MULTI-ACCOUNT REGISTRY, DISCOVERY, UPDATE & REMOVAL
+// ============================================================================
+
+test "pandora account registry supports multiple accounts per provider and discovery" {
+    let pandora = make_test_pandora()
+
+    let gh_personal = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "github",
+        "personal",
+        .SourceControl,
+        .BearerToken,
+        "Authorization",
+        1000u64,
+    )?
+    let gh_org = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "github",
+        "org-prod",
+        .SourceControl,
+        .BearerToken,
+        "Authorization",
+        1010u64,
+    )?
+    let cf_edge = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "cloudflare",
+        "edge-prod",
+        .Deployment,
+        .BearerToken,
+        "Authorization",
+        1020u64,
+    )?
+
+    assert gh_personal.account_id != gh_org.account_id
+    assert gh_personal.provider_id == "github"
+    assert gh_org.provider_id == "github"
+
+    // Duplicate (owner, provider, alias) must be rejected
+    let dup = try register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "github",
+        "personal",
+        .SourceControl,
+        .BearerToken,
+        "Authorization",
+        1030u64,
+    )
+    match dup {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .AccountAlreadyExists
+    }
+
+    // Discover by provider returns both GitHub accounts
+    let q_gh = kloks_blood.pandora_contract.AccountDiscoveryQuery.for_owner("owner-alice")
+    q_gh.provider_id = .Some("github")
+    let gh_list = pandora.discover_accounts(q_gh)?
+    assert gh_list.len() == 2u64
+
+    // Discover by category returns only Deployment account
+    let q_dep = kloks_blood.pandora_contract.AccountDiscoveryQuery.for_owner("owner-alice")
+    q_dep.category = .Some(.Deployment)
+    let dep_list = pandora.discover_accounts(q_dep)?
+    assert dep_list.len() == 1u64
+    assert dep_list[0].account_id == cf_edge.account_id
+
+    // Update account label and disable it
+    let updated = pandora.update_account(
+        kloks_blood.pandora_contract.UpdateAccountRequest {
+            owner_id: "owner-alice"
+            account_id: gh_org.account_id.clone()
+            label: .Some("GitHub Org Primary")
+            status: .Some(.Disabled)
+            categories: .None
+            capability_refs: .None
+            metadata: .None
+            organization: .None
+        },
+        1040u64,
+    )?
+    assert updated.label == "GitHub Org Primary"
+    assert updated.status == .Disabled
+
+    // Disabled account excluded by default
+    let q_active = kloks_blood.pandora_contract.AccountDiscoveryQuery.for_owner("owner-alice")
+    q_active.provider_id = .Some("github")
+    let active_gh = pandora.discover_accounts(q_active)?
+    assert active_gh.len() == 1u64
+    assert active_gh[0].alias == "personal"
+
+    // Remove account succeeds
+    let removed = pandora.remove_account("owner-alice", gh_org.account_id, 1050u64)?
+    assert removed
+    let all = pandora.list_accounts("owner-alice")?
+    assert all.len() == 2u64
+}
+
+// ============================================================================
+// 2. SECURE CREDENTIAL VAULT: ENCRYPTION, TAMPER DETECTION, ROTATION, REVOCATION
+// ============================================================================
+
+test "pandora vault encrypts credentials, detects AAD/tag tampering, and supports rotation" {
+    let pandora = make_test_pandora()
+    let acc = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "github",
+        "primary",
+        .SourceControl,
+        .BearerToken,
+        "Authorization",
+        2000u64,
+    )?
+
+    let raw_secret = "ghp_super_secret_token_v1_998877"
+    let cred_ref = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc.account_id.clone()
+            secret_value: raw_secret.clone()
+            secondary_secret: .None
+            scopes: ["repo:read", "repo:write"]
+            expires_at_ms: .Some(50000u64)
+        },
+        2010u64,
+    )?
+    assert cred_ref.version == 1u64
+    assert cred_ref.status == .Active
+    assert cred_ref.key_id == "kms-master-v1"
+
+    // Stored envelope must NEVER contain plaintext secret or KMS key material
+    let stored_opt = pandora.store.get_credential(cred_ref.credential_id)?
+    assert stored_opt is .Some(_)
+    if stored_opt is .Some(stored) {
+        assert !stored.envelope.ciphertext_hex.contains(raw_secret)
+        assert !stored.envelope.ciphertext_hex.contains("pandora-test-master-key")
+        assert stored.envelope.key_id == "kms-master-v1"
+    }
+
+    // Register a consumer service and issue a grant
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "ferna"
+            display_name: "Ferna Repo Service"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+            allowed_providers: ["github"]
+            allowed_categories: [.SourceControl]
+            allowed_scopes: ["repo:read", "repo:write"]
+            max_grant_ttl_ms: 10000u64
+        },
+        2020u64,
+    )?
+
+    let access = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "ferna"
+                owner_id: "owner-alice"
+                auth_token: "ferna-auth-token-12345"
+            }
+            provider_id: "github"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("primary")
+            purpose: "read repository tree"
+            required_scopes: ["repo:read"]
+            requested_ttl_ms: 5000u64
+            idempotency_key: .Some("ferna-req-1")
+        },
+        2030u64,
+    )?
+    assert access.authorized
+    assert access.grant is .Some(_)
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+
+    // Rotate KMS master key and re-encrypt active credential under kms-master-v2
+    let _ = pandora.kms.register_key("kms-master-v2", "pandora-second-master-key-32bytes!", 2040u64)?
+    let rekeyed = pandora.reencrypt_active_credential("owner-alice", acc.account_id, 2050u64)?
+    assert rekeyed.key_id == "kms-master-v2"
+
+    // Resolving grant still yields original secret decrypted with kms-master-v2
+    let resolved = pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+        },
+        grant_id.clone(),
+        2060u64,
+    )?
+    assert resolved.secret_value == raw_secret
+    assert resolved.granted_scopes.len() == 1u64
+    assert resolved.granted_scopes[0] == "repo:read"
+
+    // Rotate credential to v2 and revoke existing grants
+    let rotated = pandora.rotate_credential(
+        kloks_blood.pandora_contract.RotateCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc.account_id.clone()
+            new_secret_value: "ghp_rotated_secret_v2_445566"
+            new_secondary_secret: .None
+            scopes: .None
+            expires_at_ms: .Some(90000u64)
+            revoke_existing_grants: true
+        },
+        2070u64,
+    )?
+    assert rotated.version == 2u64
+    assert rotated.status == .Active
+
+    // Prior grant must now be revoked
+    let old_resolve = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+        },
+        grant_id,
+        2080u64,
+    )
+    match old_resolve {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .GrantRevoked
+    }
+
+    // Tamper with stored ciphertext tag -> decryption must fail closed
+    let tamper_rec_opt = pandora.store.get_credential(rotated.credential_id)?
+    if tamper_rec_opt is .Some(tampered) {
+        let mut_rec = tampered.clone()
+        mut_rec.envelope.tag_hex = "00000000000000000000000000000000"
+        pandora.store.save_credential(mut_rec)?
+    }
+    let access2 = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "ferna"
+                owner_id: "owner-alice"
+                auth_token: "ferna-auth-token-12345"
+            }
+            provider_id: "github"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("primary")
+            purpose: "check tamper"
+            required_scopes: ["repo:read"]
+            requested_ttl_ms: 5000u64
+            idempotency_key: .None
+        },
+        2090u64,
+    )?
+    let gid2 = match access2.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+    let tamper_res = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+        },
+        gid2,
+        2100u64,
+    )
+    match tamper_res {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .DecryptionFailed
+    }
+}
+
+// ============================================================================
+// 3. OWNER ISOLATION, UNAUTHORIZED ACCESS, SCOPE & EXPIRY ENFORCEMENT
+// ============================================================================
+
+test "pandora enforces owner isolation, service auth, least privilege, expiry, and idempotency" {
+    let pandora = make_test_pandora()
+    let acc_a = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "cloudflare",
+        "prod",
+        .Deployment,
+        .BearerToken,
+        "Authorization",
+        3000u64,
+    )?
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc_a.account_id.clone()
+            secret_value: "cf_secret_alice_token"
+            secondary_secret: .None
+            scopes: ["workers:read", "workers:write"]
+            expires_at_ms: .Some(10000u64)
+        },
+        3010u64,
+    )?
+
+    // Owner Bob cannot read, update, remove, or list credentials for Alice's account
+    let bob_read = try pandora.get_account("owner-bob", acc_a.account_id)
+    match bob_read {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .OwnerAccessDenied
+    }
+    let bob_refs = try pandora.list_credential_refs("owner-bob", acc_a.account_id)
+    match bob_refs {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .OwnerAccessDenied
+    }
+
+    // Register Terra for Alice (limited to cloudflare + workers:read only)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "terra"
+            display_name: "Terra Deployment"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+            allowed_providers: ["cloudflare"]
+            allowed_categories: [.Deployment]
+            allowed_scopes: ["workers:read"]
+            max_grant_ttl_ms: 4000u64
+        },
+        3020u64,
+    )?
+    // Register Hydra for Alice (cannot steal Terra's grants)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "hydra"
+            display_name: "Hydra Storage"
+            owner_id: "owner-alice"
+            auth_token: "hydra-secret-auth-888"
+            allowed_providers: ["backblaze"]
+            allowed_categories: [.ObjectStorage]
+            allowed_scopes: ["b2:read"]
+            max_grant_ttl_ms: 4000u64
+        },
+        3025u64,
+    )?
+
+    // Bad auth token rejected
+    let bad_auth = try pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "wrong-token-000"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "deploy"
+            required_scopes: ["workers:read"]
+            requested_ttl_ms: 2000u64
+            idempotency_key: .None
+        },
+        3030u64,
+    )
+    match bad_auth {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .ServiceUnauthorized
+    }
+
+    // Disallowed provider rejected (Hydra asking for Cloudflare)
+    let bad_prov = try pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "hydra"
+                owner_id: "owner-alice"
+                auth_token: "hydra-secret-auth-888"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "unauthorized"
+            required_scopes: ["b2:read"]
+            requested_ttl_ms: 2000u64
+            idempotency_key: .None
+        },
+        3035u64,
+    )
+    match bad_prov {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .ServiceUnauthorized
+    }
+
+    // Scope escalation rejected (Terra asking for workers:write)
+    let bad_scope = try pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "terra-secret-auth-999"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "escalate"
+            required_scopes: ["workers:write"]
+            requested_ttl_ms: 2000u64
+            idempotency_key: .None
+        },
+        3040u64,
+    )
+    match bad_scope {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .InsufficientScope
+    }
+
+    // Valid least-privilege request with idempotency key (TTL capped at 4000ms)
+    let ok1 = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "terra-secret-auth-999"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "read workers"
+            required_scopes: ["workers:read"]
+            requested_ttl_ms: 99999u64
+            idempotency_key: .Some("idem-terra-1")
+        },
+        3050u64,
+    )?
+    let ok2 = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "terra-secret-auth-999"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "read workers"
+            required_scopes: ["workers:read"]
+            requested_ttl_ms: 99999u64
+            idempotency_key: .Some("idem-terra-1")
+        },
+        3060u64,
+    )?
+    let g1 = match ok1.grant {
+        .Some(g) => g
+        .None => { assert false; return () }
+    }
+    let g2 = match ok2.grant {
+        .Some(g) => g
+        .None => { assert false; return () }
+    }
+    assert g1.grant_id == g2.grant_id
+    assert g1.expires_at_ms == 7050u64 // 3050 + max_grant_ttl_ms (4000)
+
+    // Cross-service grant theft rejected (Hydra trying to resolve Terra's grant)
+    let theft = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "hydra"
+            owner_id: "owner-alice"
+            auth_token: "hydra-secret-auth-888"
+        },
+        g1.grant_id.clone(),
+        3100u64,
+    )
+    match theft {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .ServiceUnauthorized
+    }
+
+    // Grant valid before expiry, expired at >= expires_at_ms
+    let v_ok = pandora.validate_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "terra"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+        },
+        g1.grant_id.clone(),
+        5000u64,
+    )?
+    assert v_ok.valid
+    assert v_ok.remaining_ttl_ms == 2050u64
+
+    let v_exp = pandora.validate_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "terra"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+        },
+        g1.grant_id.clone(),
+        7050u64,
+    )?
+    assert !v_exp.valid
+    assert v_exp.status == .Expired
+
+    let exp_res = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "terra"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+        },
+        g1.grant_id,
+        7050u64,
+    )
+    match exp_res {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .GrantExpired
+    }
+}
+
+// ============================================================================
+// 4. INTEGRATION WITH ALL 6 PROVIDER SERVICES + UNSUPPORTED & FAILURE CASES
+// ============================================================================
+
+test "pandora verifies accounts through all six KloksBLOOD provider services" {
+    let pandora = make_test_pandora()
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+
+    // Queue deterministic responses for all 6 providers in verification order
+    // 1. GitHub GET /user
+    transport.enqueue_json(200u64, r#"{"id":101,"login":"octocat","name":"The Octocat"}"#)
+    // 2. GitLab GET /user
+    transport.enqueue_json(200u64, r#"{"id":202,"username":"gl-dev","name":"GitLab Dev"}"#)
+    // 3. Backblaze POST /b2api/v3/b2_authorize_account
+    transport.enqueue_json(
+        200u64,
+        r#"{"accountId":"b2-acct-303","authorizationToken":"b2-sess-tok","apiInfo":{"storageApi":{"apiUrl":"https://api001.backblazeb2.com","downloadUrl":"https://f001.backblazeb2.com","recommendedPartSize":104857600,"absoluteMinimumPartSize":5000000}}}"#,
+    )
+    // 4. Cloudflare GET /user/tokens/verify
+    transport.enqueue_json(
+        200u64,
+        r#"{"success":true,"errors":[],"messages":[],"result":{"id":"cf-tok-404","status":"active"}}"#,
+    )
+    // 5. Neon GET /users/me
+    transport.enqueue_json(
+        200u64,
+        r#"{"id":"neon-user-505","email":"dev@kloks.io","name":"Neon Dev"}"#,
+    )
+    // 6. Supabase GET /organizations
+    transport.enqueue_json(
+        200u64,
+        r#"[{"id":"supa-org-606","name":"Kloks Org"}]"#,
+    )
+
+    let verifier = kloks_blood.pandora_service.KloksProviderVerifier.new(move transport)
+
+    let gh = register_basic_account(mut pandora, "owner-1", "github", "gh-main", .SourceControl, .BearerToken, "Authorization", 4000u64)?
+    let gl = register_basic_account(mut pandora, "owner-1", "gitlab", "gl-main", .SourceControl, .PrivateTokenHeader, "PRIVATE-TOKEN", 4001u64)?
+// __PANDORA_TESTS_PART_2__
