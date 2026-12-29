@@ -1,0 +1,641 @@
+namespace kloks_blood.ferna_storage
+
+// Kloks Ferna — Durable Development State Persistence & Supabase Adapter
+//
+// Follows the established KloksBLOOD persistence architecture:
+//   - `FernaStore` trait for durable projects, repositories, environments,
+//     changesets, development tasks, diagnostics, artifacts, and audit logs.
+//   - `InMemoryFernaStore` with fault injection and JSON snapshot export/restore.
+//   - `SupabaseFernaPersistenceClient` + `FERNA_SUPABASE_SCHEMA_SQL` (with RLS
+//     owner isolation) for production PostgreSQL/Supabase persistence.
+
+pub const FERNA_SUPABASE_SCHEMA_SQL: str = "
+CREATE TABLE IF NOT EXISTS ferna_projects (
+    project_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    stack_profile TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_projects ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_projects_owner_isolation ON ferna_projects
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_repositories (
+    repo_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    account_alias TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    synced_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_repositories ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_repositories_owner_isolation ON ferna_repositories
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_environments (
+    env_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    state TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_environments ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_environments_owner_isolation ON ferna_environments
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_changesets (
+    changeset_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_changesets ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_changesets_owner_isolation ON ferna_changesets
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_tasks (
+    task_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    idempotency_key TEXT,
+    operation TEXT NOT NULL,
+    state TEXT NOT NULL,
+    karma_execution_id TEXT,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE (owner_id, idempotency_key)
+);
+ALTER TABLE ferna_tasks ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_tasks_owner_isolation ON ferna_tasks
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_diagnostics (
+    diagnostic_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES ferna_tasks(task_id) ON DELETE CASCADE,
+    karma_execution_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    classification TEXT NOT NULL,
+    payload_json JSONB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ferna_artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES ferna_tasks(task_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    hydra_storage_ref TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_artifacts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_artifacts_owner_isolation ON ferna_artifacts
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_audit_logs (
+    audit_id TEXT PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    owner_id TEXT NOT NULL,
+    project_id TEXT,
+    actor_service_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+"
+
+// ---------------------------------------------------------------------------
+// 1. Explicit Clone Helpers (Blood Ownership Hygiene)
+// ---------------------------------------------------------------------------
+
+pub fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+pub fn clone_str_vec(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(xs[i].clone())
+    }
+    out
+}
+
+pub fn clone_config_entry(
+    e: kloks_blood.ferna_contract.ProjectConfigEntry,
+) -> kloks_blood.ferna_contract.ProjectConfigEntry {
+    kloks_blood.ferna_contract.ProjectConfigEntry {
+        key: e.key.clone()
+        value: e.value.clone()
+    }
+}
+
+pub fn clone_config_vec(
+    xs: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>,
+) -> Vec<kloks_blood.ferna_contract.ProjectConfigEntry> {
+    let out: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(clone_config_entry(xs[i]))
+    }
+    out
+}
+
+pub fn clone_dependency(
+    d: kloks_blood.ferna_contract.ProjectDependency,
+) -> kloks_blood.ferna_contract.ProjectDependency {
+    kloks_blood.ferna_contract.ProjectDependency {
+        name: d.name.clone()
+        version_spec: d.version_spec.clone()
+        dev_only: d.dev_only
+        source: d.source.clone()
+    }
+}
+
+pub fn clone_dependency_vec(
+    xs: Vec<kloks_blood.ferna_contract.ProjectDependency>,
+) -> Vec<kloks_blood.ferna_contract.ProjectDependency> {
+    let out: Vec<kloks_blood.ferna_contract.ProjectDependency> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(clone_dependency(xs[i]))
+    }
+    out
+}
+
+pub fn clone_file_entry(
+    f: kloks_blood.ferna_contract.ProjectFileEntry,
+) -> kloks_blood.ferna_contract.ProjectFileEntry {
+    kloks_blood.ferna_contract.ProjectFileEntry {
+        path: f.path.clone()
+        sha256_hex: f.sha256_hex.clone()
+        size_bytes: f.size_bytes
+        content: f.content.clone()
+    }
+}
+
+pub fn clone_file_vec(
+    xs: Vec<kloks_blood.ferna_contract.ProjectFileEntry>,
+) -> Vec<kloks_blood.ferna_contract.ProjectFileEntry> {
+    let out: Vec<kloks_blood.ferna_contract.ProjectFileEntry> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(clone_file_entry(xs[i]))
+    }
+    out
+}
+
+pub fn clone_project(
+    p: kloks_blood.ferna_contract.ProjectRecord,
+) -> kloks_blood.ferna_contract.ProjectRecord {
+    kloks_blood.ferna_contract.ProjectRecord {
+        project_id: p.project_id.clone()
+        owner_id: p.owner_id.clone()
+        name: p.name.clone()
+        description: p.description.clone()
+        root_path: p.root_path.clone()
+        stack_profile: p.stack_profile.clone()
+        language: p.language
+        framework: p.framework
+        config: clone_config_vec(p.config)
+        metadata: clone_config_vec(p.metadata)
+        dependencies: clone_dependency_vec(p.dependencies)
+        attached_repo_id: clone_opt_str(p.attached_repo_id)
+        active_env_id: clone_opt_str(p.active_env_id)
+        files: clone_file_vec(p.files)
+        created_at_ms: p.created_at_ms
+        updated_at_ms: p.updated_at_ms
+    }
+}
+
+pub fn clone_repository(
+    r: kloks_blood.ferna_contract.RepositoryRef,
+) -> kloks_blood.ferna_contract.RepositoryRef {
+    kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: r.repo_id.clone()
+        project_id: r.project_id.clone()
+        owner_id: r.owner_id.clone()
+        provider: r.provider
+        account_alias: r.account_alias.clone()
+        repo_owner: r.repo_owner.clone()
+        repo_name: r.repo_name.clone()
+        project_path_or_id: r.project_path_or_id.clone()
+        clone_url: r.clone_url.clone()
+        default_branch: r.default_branch.clone()
+        checked_out_branch: r.checked_out_branch.clone()
+        last_commit_sha: clone_opt_str(r.last_commit_sha)
+        synced_at_ms: r.synced_at_ms
+    }
+}
+
+pub fn clone_toolchain(
+    t: kloks_blood.ferna_contract.ToolchainSpec,
+) -> kloks_blood.ferna_contract.ToolchainSpec {
+    kloks_blood.ferna_contract.ToolchainSpec {
+        runtime: t.runtime.clone()
+        version: t.version.clone()
+        packages: clone_str_vec(t.packages)
+    }
+}
+
+pub fn clone_opt_terra(
+    t: Option<kloks_blood.ferna_contract.TerraBoundaryRef>,
+) -> Option<kloks_blood.ferna_contract.TerraBoundaryRef> {
+    match t {
+        .Some(v) => .Some(kloks_blood.ferna_contract.TerraBoundaryRef {
+            requires_terra_lifecycle: v.requires_terra_lifecycle
+            burrow_id: clone_opt_str(v.burrow_id)
+            deployment_profile: v.deployment_profile.clone()
+            handoff_reason: v.handoff_reason.clone()
+        })
+        .None => .None
+    }
+}
+
+pub fn clone_environment(
+    e: kloks_blood.ferna_contract.DevelopmentEnvironment,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment {
+    kloks_blood.ferna_contract.DevelopmentEnvironment {
+        env_id: e.env_id.clone()
+        project_id: e.project_id.clone()
+        owner_id: e.owner_id.clone()
+        name: e.name.clone()
+        backend: e.backend
+        persistence_mode: e.persistence_mode
+        stack_profile: e.stack_profile.clone()
+        toolchain: clone_toolchain(e.toolchain)
+        attached_repo_id: clone_opt_str(e.attached_repo_id)
+        checked_out_branch: clone_opt_str(e.checked_out_branch)
+        state: e.state
+        backend_instance_id: e.backend_instance_id.clone()
+        workspace_path: e.workspace_path.clone()
+        terra_boundary: clone_opt_terra(e.terra_boundary)
+        created_at_ms: e.created_at_ms
+        updated_at_ms: e.updated_at_ms
+    }
+}
+
+pub fn clone_file_change(
+    c: kloks_blood.ferna_contract.FileChange,
+) -> kloks_blood.ferna_contract.FileChange {
+    kloks_blood.ferna_contract.FileChange {
+        path: c.path.clone()
+        kind: c.kind
+        base_sha256: clone_opt_str(c.base_sha256)
+        new_sha256: clone_opt_str(c.new_sha256)
+        new_content: clone_opt_str(c.new_content)
+        diff_summary: c.diff_summary.clone()
+    }
+}
+
+pub fn clone_changeset(
+    cs: kloks_blood.ferna_contract.ChangesetRecord,
+) -> kloks_blood.ferna_contract.ChangesetRecord {
+    let chs: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    for i in 0u64..cs.changes.len() {
+        chs.push(clone_file_change(cs.changes[i]))
+    }
+    kloks_blood.ferna_contract.ChangesetRecord {
+        changeset_id: cs.changeset_id.clone()
+        project_id: cs.project_id.clone()
+        owner_id: cs.owner_id.clone()
+        task_id: clone_opt_str(cs.task_id)
+        operation_kind: cs.operation_kind
+        summary: cs.summary.clone()
+        status: cs.status
+        changes: move chs
+        created_at_ms: cs.created_at_ms
+        applied_at_ms: cs.applied_at_ms
+    }
+}
+
+pub fn clone_task(
+    t: kloks_blood.ferna_contract.FernaTaskRecord,
+) -> kloks_blood.ferna_contract.FernaTaskRecord {
+    kloks_blood.ferna_contract.FernaTaskRecord {
+        task_id: t.task_id.clone()
+        project_id: t.project_id.clone()
+        owner_id: t.owner_id.clone()
+        caller_service_id: t.caller_service_id.clone()
+        idempotency_key: clone_opt_str(t.idempotency_key)
+        operation: t.operation
+        state: t.state
+        progress_pct: t.progress_pct
+        progress_message: t.progress_message.clone()
+        env_id: clone_opt_str(t.env_id)
+        repo_id: clone_opt_str(t.repo_id)
+        karma_execution_id: clone_opt_str(t.karma_execution_id)
+        changeset_id: clone_opt_str(t.changeset_id)
+        prior_task_id: clone_opt_str(t.prior_task_id)
+        input_refs: clone_str_vec(t.input_refs)
+        output_refs: clone_str_vec(t.output_refs)
+        artifact_ids: clone_str_vec(t.artifact_ids)
+        exit_code: t.exit_code
+        redacted_logs: clone_str_vec(t.redacted_logs)
+        attempt_count: t.attempt_count
+        max_retries: t.max_retries
+        error_code: t.error_code
+        error_message: clone_opt_str(t.error_message)
+        created_at_ms: t.created_at_ms
+        updated_at_ms: t.updated_at_ms
+        completed_at_ms: t.completed_at_ms
+    }
+}
+
+pub fn clone_diagnostic(
+    d: kloks_blood.ferna_contract.DiagnosticRecord,
+) -> kloks_blood.ferna_contract.DiagnosticRecord {
+    kloks_blood.ferna_contract.DiagnosticRecord {
+        diagnostic_id: d.diagnostic_id.clone()
+        task_id: d.task_id.clone()
+        karma_execution_id: d.karma_execution_id.clone()
+        file_path: clone_opt_str(d.file_path)
+        line: d.line
+        severity: d.severity
+        classification: d.classification
+        code: d.code.clone()
+        message: d.message.clone()
+        proposed_fix: clone_opt_str(d.proposed_fix)
+    }
+}
+
+pub fn clone_artifact(
+    a: kloks_blood.ferna_contract.PackageArtifactRecord,
+) -> kloks_blood.ferna_contract.PackageArtifactRecord {
+    kloks_blood.ferna_contract.PackageArtifactRecord {
+        artifact_id: a.artifact_id.clone()
+        project_id: a.project_id.clone()
+        task_id: a.task_id.clone()
+        owner_id: a.owner_id.clone()
+        name: a.name.clone()
+        version: a.version.clone()
+        format: a.format.clone()
+        hydra_storage_ref: a.hydra_storage_ref.clone()
+        sha256_hex: a.sha256_hex.clone()
+        size_bytes: a.size_bytes
+        media_type: a.media_type.clone()
+        verified: a.verified
+        karma_execution_id: a.karma_execution_id.clone()
+        created_at_ms: a.created_at_ms
+    }
+}
+
+pub fn clone_audit(
+    a: kloks_blood.ferna_contract.FernaAuditEntry,
+) -> kloks_blood.ferna_contract.FernaAuditEntry {
+    kloks_blood.ferna_contract.FernaAuditEntry {
+        audit_id: a.audit_id.clone()
+        timestamp_ms: a.timestamp_ms
+        owner_id: a.owner_id.clone()
+        project_id: clone_opt_str(a.project_id)
+        actor_service_id: a.actor_service_id.clone()
+        action: a.action.clone()
+        outcome: a.outcome.clone()
+        detail: a.detail.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Durable Store Trait
+// ---------------------------------------------------------------------------
+
+pub trait FernaStore {
+    fn save_project(
+        mut store: Self,
+        project: kloks_blood.ferna_contract.ProjectRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_project(
+        store: Self,
+        project_id: str,
+    ) -> Option<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_projects_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn count_projects(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_repository(
+        mut store: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_repository(
+        store: Self,
+        repo_id: str,
+    ) -> Option<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_repositories_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_environment(
+        mut store: Self,
+        env: kloks_blood.ferna_contract.DevelopmentEnvironment,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_environment(
+        store: Self,
+        env_id: str,
+    ) -> Option<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_environments_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_environments_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn count_environments(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_changeset(
+        mut store: Self,
+        cs: kloks_blood.ferna_contract.ChangesetRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_changeset(
+        store: Self,
+        changeset_id: str,
+    ) -> Option<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_changesets_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_task(
+        mut store: Self,
+        task: kloks_blood.ferna_contract.FernaTaskRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_task(
+        store: Self,
+        task_id: str,
+    ) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn find_task_by_idempotency(
+        store: Self,
+        owner_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_tasks_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_tasks_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn count_tasks(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_diagnostic(
+        mut store: Self,
+        diag: kloks_blood.ferna_contract.DiagnosticRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_diagnostics_by_task(
+        store: Self,
+        task_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.DiagnosticRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_artifact(
+        mut store: Self,
+        artifact: kloks_blood.ferna_contract.PackageArtifactRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_artifact(
+        store: Self,
+        artifact_id: str,
+    ) -> Option<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_artifacts_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn append_audit(
+        mut store: Self,
+        entry: kloks_blood.ferna_contract.FernaAuditEntry,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_audit_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.FernaAuditEntry> fails { kloks_blood.ferna_contract.FernaError }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Serializable Snapshot & Deterministic In-Memory Store
+// ---------------------------------------------------------------------------
+
+@derive(Show, std.Json)
+pub struct FernaStoreSnapshot {
+    pub projects: Vec<kloks_blood.ferna_contract.ProjectRecord>
+    pub repositories: Vec<kloks_blood.ferna_contract.RepositoryRef>
+    pub environments: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment>
+    pub changesets: Vec<kloks_blood.ferna_contract.ChangesetRecord>
+    pub tasks: Vec<kloks_blood.ferna_contract.FernaTaskRecord>
+    pub diagnostics: Vec<kloks_blood.ferna_contract.DiagnosticRecord>
+    pub artifacts: Vec<kloks_blood.ferna_contract.PackageArtifactRecord>
+    pub audit_logs: Vec<kloks_blood.ferna_contract.FernaAuditEntry>
+}
+
+pub struct InMemoryFernaStore {
+    pub projects: Vec<kloks_blood.ferna_contract.ProjectRecord>
+    pub repositories: Vec<kloks_blood.ferna_contract.RepositoryRef>
+    pub environments: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment>
+    pub changesets: Vec<kloks_blood.ferna_contract.ChangesetRecord>
+    pub tasks: Vec<kloks_blood.ferna_contract.FernaTaskRecord>
+    pub diagnostics: Vec<kloks_blood.ferna_contract.DiagnosticRecord>
+    pub artifacts: Vec<kloks_blood.ferna_contract.PackageArtifactRecord>
+    pub audit_logs: Vec<kloks_blood.ferna_contract.FernaAuditEntry>
+    pub fail_reads: bool
+    pub fail_writes: bool
+}
+
+pub fn InMemoryFernaStore.new() -> InMemoryFernaStore {
+    InMemoryFernaStore {
+        projects: Vec.new()
+        repositories: Vec.new()
+        environments: Vec.new()
+        changesets: Vec.new()
+        tasks: Vec.new()
+        diagnostics: Vec.new()
+        artifacts: Vec.new()
+        audit_logs: Vec.new()
+        fail_reads: false
+        fail_writes: false
+    }
+}
+
+pub fn InMemoryFernaStore.export_snapshot_json(
+    store: InMemoryFernaStore,
+) -> str fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let ps: Vec<kloks_blood.ferna_contract.ProjectRecord> = Vec.new()
+    for i in 0u64..store.projects.len() {
+        ps.push(clone_project(store.projects[i]))
+    }
+    let rs: Vec<kloks_blood.ferna_contract.RepositoryRef> = Vec.new()
+    for i in 0u64..store.repositories.len() {
+        rs.push(clone_repository(store.repositories[i]))
+    }
+    let es: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> = Vec.new()
+    for i in 0u64..store.environments.len() {
+        es.push(clone_environment(store.environments[i]))
+    }
+    let cs: Vec<kloks_blood.ferna_contract.ChangesetRecord> = Vec.new()
+    for i in 0u64..store.changesets.len() {
+        cs.push(clone_changeset(store.changesets[i]))
+    }
+    let ts: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
+    for i in 0u64..store.tasks.len() {
+        ts.push(clone_task(store.tasks[i]))
+    }
+    let ds: Vec<kloks_blood.ferna_contract.DiagnosticRecord> = Vec.new()
+    for i in 0u64..store.diagnostics.len() {
+        ds.push(clone_diagnostic(store.diagnostics[i]))
+    }
+    let arts: Vec<kloks_blood.ferna_contract.PackageArtifactRecord> = Vec.new()
+    for i in 0u64..store.artifacts.len() {
+        arts.push(clone_artifact(store.artifacts[i]))
+    }
+    let auds: Vec<kloks_blood.ferna_contract.FernaAuditEntry> = Vec.new()
+    for i in 0u64..store.audit_logs.len() {
+        auds.push(clone_audit(store.audit_logs[i]))
+    }
+    std.json.encode(FernaStoreSnapshot {
+        projects: move ps
+        repositories: move rs
+        environments: move es
+        changesets: move cs
+        tasks: move ts
+        diagnostics: move ds
+        artifacts: move arts
+        audit_logs: move auds
+    })
+}
+
+// __FERNA_STORAGE_PART2__
