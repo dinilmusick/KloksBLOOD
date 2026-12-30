@@ -46,12 +46,7 @@ priv fn invoke_poseidon_candidate(
 ) -> kloks_blood.indra_providers.CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
     let inst_id = match model.instance_id {
         .Some(id) => id
-        .None => fail kloks_blood.indra_contract.IndraError.new(
-            .NoCompatibleProvider,
-            "Local Poseidon model is missing instance_id",
-            .Some("poseidon"),
-            false,
-        )
+        .None => fail kloks_blood.indra_contract.IndraError.new(.NoCompatibleProvider, "Local Poseidon model is missing instance_id", .Some("poseidon"), false)
     }
     let p_req = kloks_blood.poseidon_contract.PoseidonInferenceRequest {
         request_id: req.request_id.clone()
@@ -71,9 +66,7 @@ priv fn invoke_poseidon_candidate(
     match res {
         .Ok(resp) => {
             let chunks: Vec<str> = Vec.new()
-            for c in resp.chunks {
-                chunks.push(c.delta_text.clone())
-            }
+            for c in resp.chunks { chunks.push(c.delta_text.clone()) }
             kloks_blood.indra_providers.CloudExecutionResult {
                 output_text: resp.output_text
                 stream_chunks: move chunks
@@ -101,63 +94,19 @@ priv fn execute_selected_candidate<R: kloks_blood.provider_contract.PandoraCrede
     }
     let prov = match svc.registry.find_provider(model.provider_id.clone()) {
         .Some(p) => p
-        .None => fail kloks_blood.indra_contract.IndraError.new(
-            .NoCompatibleProvider,
-            "Selected cloud provider is not registered",
-            .Some(model.provider_id.clone()),
-            false,
-        )
+        .None => fail kloks_blood.indra_contract.IndraError.new(.NoCompatibleProvider, "Selected cloud provider is not registered", .Some(model.provider_id.clone()), false)
     }
     kloks_blood.indra_providers.execute_cloud_inference(resolver, prov, model, req)
 }
 
-pub fn IndraService.infer<R: kloks_blood.provider_contract.PandoraCredentialResolver>(
+priv fn finalize_inference_response(
     mut svc: IndraService,
-    resolver: R,
     req: kloks_blood.indra_contract.IndraInferenceRequest,
-) -> kloks_blood.indra_contract.IndraInferenceResponse fails { kloks_blood.indra_contract.IndraError } {
-    if req.prompt.trim().is_empty() || req.max_tokens == 0u64 {
-        fail kloks_blood.indra_contract.IndraError.new(.InvalidRequest, "Prompt and max_tokens must be non-empty", .None, false)
-    }
-    let catalogue = svc.discover_catalogue(req.now_ms)
-    let ranking = svc.rank_candidates(req)
-    let gravity = kloks_blood.indra_scoring.route_candidates_with_gravity(
-        ranking,
-        req.profile,
-        svc.routing_mode,
-        0.5f64,
-        false,
-    )?
-    let selected_model = match find_model_by_key(catalogue, gravity.selected_candidate_key) {
-        .Some(m) => m
-        .None => fail kloks_blood.indra_contract.IndraError.new(.RoutingFailed, "Routed candidate missing from catalogue", .None, false)
-    }
-    let exec_res = try execute_selected_candidate(mut svc, resolver, selected_model, req)
-    let final_model = selected_model
-    let final_gravity = gravity
-    let exec = match exec_res {
-        .Ok(v) => v
-        .Err(first_err) => {
-            if !req.allow_fallback {
-                fail first_err
-            }
-            let remaining = exclude_candidate_key(ranking, final_gravity.selected_candidate_key)
-            let fb_gravity = kloks_blood.indra_scoring.route_candidates_with_gravity(
-                remaining,
-                req.profile,
-                svc.routing_mode,
-                0.5f64,
-                true,
-            )?
-            let fb_model = match find_model_by_key(catalogue, fb_gravity.selected_candidate_key) {
-                .Some(m) => m
-                .None => fail first_err
-            }
-            final_model = fb_model
-            final_gravity = fb_gravity
-            execute_selected_candidate(mut svc, resolver, final_model, req)?
-        }
-    }
+    final_model: kloks_blood.indra_contract.IndraModelRecord,
+    final_gravity: kloks_blood.indra_contract.GravityRoutingDecision,
+    exec: kloks_blood.indra_providers.CloudExecutionResult,
+    ranking: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
+) -> kloks_blood.indra_contract.IndraInferenceResponse {
     let (rank_pos, rationale) = find_breakdown_info(ranking, final_gravity.selected_candidate_key)
     let obs = kloks_blood.indra_contract.IndraObservabilityRecord {
         trace_request_id: req.request_id.clone()
@@ -186,4 +135,40 @@ pub fn IndraService.infer<R: kloks_blood.provider_contract.PandoraCredentialReso
         ranking: move ranking
         observability: obs
     }
+}
+
+pub fn IndraService.infer<R: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut svc: IndraService,
+    resolver: R,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+) -> kloks_blood.indra_contract.IndraInferenceResponse fails { kloks_blood.indra_contract.IndraError } {
+    if req.prompt.trim().is_empty() || req.max_tokens == 0u64 {
+        fail kloks_blood.indra_contract.IndraError.new(.InvalidRequest, "Prompt and max_tokens must be non-empty", .None, false)
+    }
+    let catalogue = svc.discover_catalogue(req.now_ms)
+    let ranking = svc.rank_candidates(req)
+    let gravity = kloks_blood.indra_scoring.route_candidates_with_gravity(ranking, req.profile, svc.routing_mode, 0.5f64, false)?
+    let selected_model = match find_model_by_key(catalogue, gravity.selected_candidate_key) {
+        .Some(m) => m
+        .None => fail kloks_blood.indra_contract.IndraError.new(.RoutingFailed, "Routed candidate missing from catalogue", .None, false)
+    }
+    let exec_res = try execute_selected_candidate(mut svc, resolver, selected_model, req)
+    let final_model = selected_model
+    let final_gravity = gravity
+    let exec = match exec_res {
+        .Ok(v) => v
+        .Err(first_err) => {
+            if !req.allow_fallback { fail first_err }
+            let remaining = exclude_candidate_key(ranking, final_gravity.selected_candidate_key)
+            let fb_gravity = kloks_blood.indra_scoring.route_candidates_with_gravity(remaining, req.profile, svc.routing_mode, 0.5f64, true)?
+            let fb_model = match find_model_by_key(catalogue, fb_gravity.selected_candidate_key) {
+                .Some(m) => m
+                .None => fail first_err
+            }
+            final_model = fb_model
+            final_gravity = fb_gravity
+            execute_selected_candidate(mut svc, resolver, final_model, req)?
+        }
+    }
+    finalize_inference_response(mut svc, req, final_model, final_gravity, exec, move ranking)
 }
