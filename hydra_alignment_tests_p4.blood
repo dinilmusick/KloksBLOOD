@@ -70,12 +70,11 @@ fn setup_karma_for_hydra(
     kloks_blood.pandora_storage.AuthenticatedStreamCipher,
     StubKarmaDispatcher,
 > fails { kloks_blood.pandora_contract.PandoraError, kloks_blood.gravity.GravityError, kloks_blood.karma_contract.KarmaEngineError } {
-    let pstore = kloks_blood.pandora_storage.MemoryPandoraStore.new()
-    let kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key(
-        "karma-h-kms", "karma-hydra-test-master-key-32bytes!!!", now_ms,
+    let kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key("karma-h-kms", "karma-hydra-test-master-key-32bytes!!!", now_ms)
+    let pandora = kloks_blood.pandora_service.PandoraService.new(
+        move kloks_blood.pandora_storage.MemoryPandoraStore.new(), move kms,
+        move kloks_blood.pandora_storage.AuthenticatedStreamCipher.new(),
     )
-    let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
-    let pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
     let _ = pandora.register_service(
         kloks_blood.pandora_contract.RegisterServiceRequest {
             service_id: "karma-engine", display_name: "Karma", owner_id: "owner-1",
@@ -84,8 +83,7 @@ fn setup_karma_for_hydra(
         },
         now_ms,
     )?
-    let cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
-    cats.push(.Compute)
+    let cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = [.Compute]
     let acc = pandora.register_account(
         kloks_blood.pandora_contract.RegisterAccountRequest {
             owner_id: "owner-1", provider_id: "atax_remote", alias: "remote-1", label: "Remote",
@@ -104,20 +102,24 @@ fn setup_karma_for_hydra(
     let grav = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
     let eng = kloks_blood.karma_engine.KarmaEngine.new(
         move kloks_blood.karma_storage.InMemoryKarmaStore.new(), move grav, move pandora, move StubKarmaDispatcher {},
-        "karma-engine", "owner-1", "karma-tok",
+        "karma-engine", "karma-tok",
     )
     eng.register_caller(kloks_blood.karma_contract.KarmaCallerPolicy {
-        service_id: "hydra-service", owner_id: "owner-1", auth_token: "hydra-karma-tok",
-        allowed_kinds: [.Script, .Artifact], max_timeout_ms: 60000u64, max_concurrent_runs: 4u64,
-    })
+        service_id: "hydra-service", auth_token: "hydra-karma-tok", allowed_owners: ["owner-1"],
+        allowed_kinds: [.Script, .Artifact], max_timeout_ms: 60000u64, enabled: true,
+    })?
+    eng.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-1", supported_families: Vec.new(), supported_providers: Vec.new(),
+        max_concurrency: 4u64, active_jobs: 0u64, healthy: true,
+    })?
     eng.register_resource(kloks_blood.karma_contract.KarmaResourceCandidate {
         candidate_id: "res-1", provider: "atax_remote", account_alias: "remote-1",
-        profile_id: "p1", adapter_id: "a1", family: .AtaxRemoteNative,
-        supported_kinds: [.Script, .Artifact], supported_runtimes: ["python"],
-        required_scopes: ["compute:exec"], reliability_score: 0.95f64, cost_score: 0.9f64,
-        latency_score: 0.9f64, healthy: true, max_cpu_millicores: 2000u64, max_memory_mb: 2048u64,
-        max_timeout_ms: 60000u64, supports_async: true, supports_artifacts: true,
-    })
+        profile_id: "p1", adapter_id: "a1", adapter_family: .AtaxRemoteNative,
+        supported_kinds: [.Script, .Artifact], healthy: true, available_quota: 10u64,
+        max_cpu_millicores: 2000u64, max_memory_mb: 2048u64, supports_gpu: false,
+        repo_scoped_only: false, lightweight_edge_only: false,
+        reliability_score: 0.95f64, cost_score: 0.9f64, latency_score: 0.9f64,
+    })?
     eng
 }
 
