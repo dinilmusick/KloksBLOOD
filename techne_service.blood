@@ -1,0 +1,132 @@
+namespace kloks_blood.techne_service
+
+// Canonical Techne Workflow Service Facade (`techne.v1`).
+// Enforces caller authorization, owner/tenant isolation, validation,
+// composition, editing, and persistence delegation.
+
+pub struct TechneService<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+> {
+    pub store: S
+    pub dispatch_store: D
+    pub registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry
+    pub executor: E
+    pub policies: Vec<kloks_blood.techne_contract.TechneCallerPolicy>
+    pub expected_service_token: str
+}
+
+pub fn TechneService.new<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    move store: S,
+    move dispatch_store: D,
+    move executor: E,
+    expected_service_token: str,
+) -> TechneService<S, D, E> fails { kloks_blood.techne_contract.TechneError } {
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    kloks_blood.techne_adapter_registry.register_default_kloks_adapters(mut reg)?
+    TechneService {
+        store: store
+        dispatch_store: dispatch_store
+        registry: reg
+        executor: executor
+        policies: Vec.new()
+        expected_service_token: expected_service_token.clone()
+    }
+}
+
+pub fn TechneService.add_caller_policy<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    mut svc: TechneService<S, D, E>,
+    policy: kloks_blood.techne_contract.TechneCallerPolicy,
+) -> () {
+    svc.policies.push(kloks_blood.techne_contract.TechneCallerPolicy {
+        service_id: policy.service_id.clone()
+        allowed_owners: kloks_blood.techne_contract.clone_str_vec(policy.allowed_owners)
+        allow_distributed: policy.allow_distributed
+        allow_side_effects: policy.allow_side_effects
+    })
+}
+
+pub fn TechneService.authorize<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    svc: TechneService<S, D, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    require_distributed: bool,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    if caller.auth_token.len() == 0 || caller.auth_token != svc.expected_service_token {
+        fail kloks_blood.techne_contract.TechneError.new(.Unauthorized, "invalid caller service token", false)
+    }
+    let i: u64 = 0u64
+    while i < svc.policies.len() {
+        let p = svc.policies[i]
+        if p.service_id == caller.service_id {
+            if require_distributed && !p.allow_distributed {
+                fail kloks_blood.techne_contract.TechneError.new(.Unauthorized, "caller not permitted for distributed dispatch", false)
+            }
+            if p.allowed_owners.len() == 0 {
+                return
+            }
+            let j: u64 = 0u64
+            while j < p.allowed_owners.len() {
+                if p.allowed_owners[j] == caller.owner_id {
+                    return
+                }
+                j = j + 1u64
+            }
+            fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "caller not authorized for requested owner_id", false)
+        }
+        i = i + 1u64
+    }
+    fail kloks_blood.techne_contract.TechneError.new(.Unauthorized, "unregistered caller service_id", false)
+}
+
+pub fn TechneService.save_workflow<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    mut svc: TechneService<S, D, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    expected_revision: Option<u64>,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    TechneService.authorize(svc, caller, false)?
+    if def.owner_id != caller.owner_id {
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "workflow owner_id must match caller owner_id", false)
+    }
+    let norm = kloks_blood.techne_graph.normalize_workflow_definition(def)
+    let validation = kloks_blood.techne_graph.validate_workflow_definition(norm)
+    if !validation.valid {
+        let code: kloks_blood.techne_contract.TechneErrorCode = if validation.errors.len() > 0u64 { validation.errors[0].code } else { .InvalidDefinition }
+        let msg = if validation.errors.len() > 0 { validation.errors[0].message } else { "workflow validation failed" }
+        fail kloks_blood.techne_contract.TechneError.new(code, msg, false)
+    }
+    let _nested = kloks_blood.techne_composition.resolve_and_validate_nested(svc.store, norm, caller.owner_id, now_ms)?
+    svc.store.save_definition(norm, expected_revision)?
+}
+
+pub fn TechneService.validate_workflow<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    svc: TechneService<S, D, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+) -> kloks_blood.techne_contract.WorkflowValidationResult fails { kloks_blood.techne_contract.TechneError } {
+    TechneService.authorize(svc, caller, false)?
+    let norm = kloks_blood.techne_graph.normalize_workflow_definition(def)
+    kloks_blood.techne_graph.validate_workflow_definition(norm)
+}
