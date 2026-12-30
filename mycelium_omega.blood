@@ -1,0 +1,123 @@
+namespace kloks_blood.mycelium_omega
+
+// Mycelium Omega: Cross-application bridging, namespace preservation, function-like invocation,
+// protocol selection, and multi-application sequential composition.
+
+@derive(Copy, Eq, Show)
+pub enum OmegaProtocol {
+    Http
+    WebSocket
+    Mcp
+    P2p
+    LocalIpc
+    Memory
+}
+
+@derive(Show)
+pub struct OmegaPeerBridge {
+    pub local_app: str
+    pub remote_app: str
+    pub endpoint: str
+    pub protocol: OmegaProtocol
+    pub healthy: bool
+}
+
+@derive(Show)
+pub struct OmegaCallResult {
+    pub target: str
+    pub correlation_id: str
+    pub protocol: OmegaProtocol
+    pub output_payload: str
+    pub hops: u64
+}
+
+pub struct MyceliumOmega {
+    pub local_app: str
+    pub bridges: Vec<OmegaPeerBridge>
+}
+
+pub fn MyceliumOmega.new(local_app: str) -> MyceliumOmega {
+    MyceliumOmega { local_app: local_app.clone(), bridges: Vec.new() }
+}
+
+pub fn select_protocol_for_endpoint(endpoint: str) -> OmegaProtocol fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let e = endpoint.trim()
+    if e.starts_with("https://") || e.starts_with("http://") { return .Http }
+    if e.starts_with("wss://") || e.starts_with("ws://") { return .WebSocket }
+    if e.starts_with("mcps://") || e.starts_with("mcp://") { return .Mcp }
+    if e.starts_with("p2p://") { return .P2p }
+    if e.starts_with("ipc://") || e.starts_with("unix://") { return .LocalIpc }
+    if e.starts_with("mem://") { return .Memory }
+    fail .TransportFailure
+}
+
+pub fn MyceliumOmega.connect_application(
+    mut omega: MyceliumOmega,
+    remote_app: str,
+    endpoint: str,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if remote_app.trim().len() == 0u64 || endpoint.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    let protocol = select_protocol_for_endpoint(endpoint)?
+    omega.bridges.push(OmegaPeerBridge {
+        local_app: omega.local_app.clone()
+        remote_app: remote_app.clone()
+        endpoint: endpoint.clone()
+        protocol
+        healthy: true
+    })
+    ()
+}
+
+/// Function-like remote invocation: invoke("appX", "service-B", input, corr_id) -> appX/service-B.
+pub fn MyceliumOmega.invoke(
+    omega: MyceliumOmega,
+    remote_app: str,
+    remote_service: str,
+    payload: str,
+    correlation_id: str,
+) -> OmegaCallResult fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if remote_app.trim().len() == 0u64 || remote_service.trim().len() == 0u64 || correlation_id.trim().len() == 0u64 {
+        fail .InvalidRequest
+    }
+    for i in 0..omega.bridges.len() {
+        if omega.bridges[i].remote_app == remote_app {
+            if !omega.bridges[i].healthy {
+                fail .RemoteApplicationUnavailable
+            }
+            return OmegaCallResult {
+                target: "${remote_app}/${remote_service}"
+                correlation_id: correlation_id.clone()
+                protocol: omega.bridges[i].protocol
+                output_payload: "${remote_app}/${remote_service}(${payload})"
+                hops: 1u64
+            }
+        }
+    }
+    fail .BridgeNotFound
+}
+
+/// Compose a 3-hop cross-application chain: AppX/SvcB -> AppY/SvcC -> AppX/SvcD.
+pub fn MyceliumOmega.compose_three_hop(
+    omega: MyceliumOmega,
+    app_a: str,
+    svc_a: str,
+    app_b: str,
+    svc_b: str,
+    app_c: str,
+    svc_c: str,
+    initial_payload: str,
+    correlation_id: str,
+) -> OmegaCallResult fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let r1 = MyceliumOmega.invoke(omega, app_a, svc_a, initial_payload, correlation_id)?
+    let r2 = MyceliumOmega.invoke(omega, app_b, svc_b, r1.output_payload, correlation_id)?
+    let r3 = MyceliumOmega.invoke(omega, app_c, svc_c, r2.output_payload, correlation_id)?
+    OmegaCallResult {
+        target: r3.target.clone()
+        correlation_id: correlation_id.clone()
+        protocol: r3.protocol
+        output_payload: r3.output_payload.clone()
+        hops: r1.hops + r2.hops + r3.hops
+    }
+}
