@@ -153,8 +153,8 @@ pub fn IndraService.infer<R: kloks_blood.provider_contract.PandoraCredentialReso
         .None => fail kloks_blood.indra_contract.IndraError.new(.RoutingFailed, "Routed candidate missing from catalogue", .None, false)
     }
     let exec_res = try execute_selected_candidate(mut svc, resolver, selected_model, req)
-    let mut final_model = selected_model
-    let mut final_gravity = gravity
+    let final_model = selected_model
+    let final_gravity = gravity
     let exec = match exec_res {
         .Ok(v) => v
         .Err(first_err) => {
