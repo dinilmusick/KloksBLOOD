@@ -82,7 +82,7 @@ pub fn HydraService.select_storage_resource<
     let eligible: Vec<HydraStorageCandidate> = Vec.new()
     let g_candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
     for c in svc.storage_candidates {
-        if candidate_is_eligible(c.clone(), req.clone()) {
+        if candidate_is_eligible(c, req) {
             eligible.push(c.clone())
             g_candidates.push(to_gravity_candidate(c))
         }
