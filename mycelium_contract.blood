@@ -1,0 +1,66 @@
+namespace kloks_blood.mycelium_contract
+
+// Mycelium Alpha is the in-memory service coordination network.
+// Fiber owns discovery/routing; Pods own service-instance supervision.
+
+@derive(Copy, Eq, Show)
+pub enum ServiceInstanceState {
+    Starting
+    Ready
+    Draining
+    Unavailable
+    Failed
+    Stopped
+}
+
+@derive(Copy, Eq, Show)
+pub enum PodState {
+    Starting
+    Ready
+    Degraded
+    Unavailable
+    Stopping
+    Stopped
+}
+
+@derive(Copy, Eq, Show)
+pub enum MyceliumError {
+    EmptyIdentifier
+    DuplicatePod
+    DuplicateInstance
+    PodNotFound
+    InstanceNotFound
+    InvalidPodCapacity
+    InvalidDesiredInstances
+    InstanceNotRoutable
+    NoAvailableInstance
+    InFlightUnderflow
+}
+
+@derive(Show)
+pub struct PodDescriptor {
+    pub pod_id: str
+    pub service_type: str
+    pub state: PodState
+    pub min_instances: u64
+    pub max_instances: u64
+    pub desired_instances: u64
+}
+
+@derive(Show)
+pub struct ServiceInstanceDescriptor {
+    pub instance_id: str
+    pub pod_id: str
+    pub service_type: str
+    pub state: ServiceInstanceState
+    pub in_flight: u64
+    pub capacity: u64
+}
+
+@derive(Show)
+pub struct FiberRoute {
+    pub service_type: str
+    pub pod_id: str
+    pub instance_id: str
+    pub in_flight_after_route: u64
+}
