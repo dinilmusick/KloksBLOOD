@@ -8,7 +8,7 @@ namespace kloks_blood.hydra_service
 // explicitly rejected from Karma and MUST execute through Hydra + Provider Services.
 
 pub fn is_routine_storage_operation(op_name: str) -> bool {
-    let lower = op_name.lower()
+    let lower = kloks_blood.provider_contract.ascii_lower(op_name)
     lower == "upload"
         || lower == "download"
         || lower == "list"
