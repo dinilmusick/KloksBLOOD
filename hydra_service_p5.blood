@@ -52,11 +52,11 @@ fn candidate_is_eligible(c: HydraStorageCandidate, req: HydraStorageSelectionReq
 fn to_gravity_candidate(c: HydraStorageCandidate) -> kloks_blood.gravity.MagniCandidate {
     let cap_ratio = if c.total_bytes == 0u64 { 0.0f64 } else { c.available_bytes.to_f64() / c.total_bytes.to_f64() }
     let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
-    attrs.push(kloks_blood.gravity.MagniAttr { name: "durability", value: .Number(c.durability_score) })
-    attrs.push(kloks_blood.gravity.MagniAttr { name: "capacity", value: .Number(cap_ratio) })
-    attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .Number(c.latency_score) })
-    attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .Number(c.cost_score) })
-    attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .Bool(c.healthy) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "durability", value: .NumberVal(c.durability_score) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "capacity", value: .NumberVal(cap_ratio) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(c.latency_score) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .NumberVal(c.cost_score) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(c.healthy) })
     kloks_blood.gravity.MagniCandidate { id: c.candidate_id, attrs: attrs }
 }
 
@@ -68,7 +68,7 @@ pub fn HydraService.register_storage_candidate<
     mut svc: HydraService<PS, PK, PC>,
     candidate: HydraStorageCandidate,
 ) -> () {
-    svc.storage_candidates.push(candidate)
+    svc.storage_candidates.push(candidate.clone())
 }
 
 pub fn HydraService.select_storage_resource<
@@ -168,5 +168,5 @@ pub fn HydraService.select_mirror_destination<
         require_multipart: require_multipart
         required_storage_class: .None
     }
-    svc.select_storage_resource(req)
+    svc.select_storage_resource(req)?
 }
