@@ -1,0 +1,188 @@
+namespace kloks_blood.techne_adapter_registry
+
+// Versioned Workflow Module Node Adapter Registry (contractVersion: 1).
+// Supports register, unregister, discover, resolve, and validate across all
+// canonical categories (techne, neura, hydra, ferna, terra, agora).
+
+@derive(Show, std.Json)
+pub struct WorkflowNodeAdapterDescriptor {
+    pub contract_version: u64
+    pub adapter_id: str
+    pub category: kloks_blood.techne_contract.ModuleCategory
+    pub node_kinds: Vec<str>
+    pub operations: Vec<str>
+    pub emits: Vec<kloks_blood.techne_contract.PortValueType>
+    pub accepts: Vec<kloks_blood.techne_contract.PortValueType>
+    pub supports_cancellation: bool
+    pub requires_confirmation: bool
+}
+
+@derive(Show, std.Json)
+pub struct AdapterExecutionContext {
+    pub run_id: str
+    pub workflow_id: str
+    pub owner_id: str
+    pub node: kloks_blood.techne_contract.WorkflowNode
+    pub inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>
+    pub confirmed: bool
+    pub cancelled: bool
+    pub now_ms: u64
+    pub credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>
+    pub artifact_refs: Vec<kloks_blood.techne_contract.HydraArtifactRef>
+}
+
+@derive(Show, std.Json)
+pub struct AdapterExecutionOutput {
+    pub status: str
+    pub outputs: Vec<kloks_blood.techne_contract.KeyValueEntry>
+    pub artifact_refs: Vec<kloks_blood.techne_contract.HydraArtifactRef>
+    pub summary: str
+    pub redacted: bool
+}
+
+pub trait WorkflowNodeExecutor {
+    fn execute_node(
+        mut exec: Self,
+        ctx: AdapterExecutionContext,
+    ) -> AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError }
+}
+
+pub struct WorkflowAdapterRegistry {
+    pub adapters: Vec<WorkflowNodeAdapterDescriptor>
+}
+
+pub fn WorkflowAdapterRegistry.new() -> WorkflowAdapterRegistry {
+    WorkflowAdapterRegistry { adapters: Vec.new() }
+}
+
+pub fn clone_adapter_descriptor(d: WorkflowNodeAdapterDescriptor) -> WorkflowNodeAdapterDescriptor {
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    for i in 0..d.emits.len() {
+        emits.push(d.emits[i])
+    }
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    for i in 0..d.accepts.len() {
+        accepts.push(d.accepts[i])
+    }
+    WorkflowNodeAdapterDescriptor {
+        contract_version: d.contract_version
+        adapter_id: d.adapter_id.clone()
+        category: d.category
+        node_kinds: kloks_blood.techne_contract.clone_str_vec(d.node_kinds)
+        operations: kloks_blood.techne_contract.clone_str_vec(d.operations)
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: d.supports_cancellation
+        requires_confirmation: d.requires_confirmation
+    }
+}
+
+pub fn WorkflowAdapterRegistry.register(
+    mut reg: WorkflowAdapterRegistry,
+    adapter: WorkflowNodeAdapterDescriptor,
+    allow_override: bool,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    if adapter.contract_version != kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .UnsupportedAdapter,
+            "Unsupported adapter contract_version ${adapter.contract_version}",
+            false,
+        )
+    }
+    if adapter.adapter_id.trim().len() == 0u64 || adapter.node_kinds.len() == 0u64 {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .InvalidDefinition,
+            "Adapter must declare adapter_id and at least one node_kind",
+            false,
+        )
+    }
+    for i in 0..reg.adapters.len() {
+        if reg.adapters[i].adapter_id == adapter.adapter_id {
+            if !allow_override {
+                fail kloks_blood.techne_contract.TechneError.new(
+                    .InvalidDefinition,
+                    "Adapter '${adapter.adapter_id}' is already registered",
+                    false,
+                )
+            }
+            reg.adapters[i] = clone_adapter_descriptor(adapter)
+            return ()
+        }
+    }
+    reg.adapters.push(clone_adapter_descriptor(adapter))
+    ()
+}
+
+pub fn WorkflowAdapterRegistry.unregister(
+    mut reg: WorkflowAdapterRegistry,
+    adapter_id: str,
+) -> bool {
+    let next: Vec<WorkflowNodeAdapterDescriptor> = Vec.new()
+    let removed = false
+    for i in 0..reg.adapters.len() {
+        if reg.adapters[i].adapter_id == adapter_id {
+            removed = true
+        } else {
+            next.push(clone_adapter_descriptor(reg.adapters[i]))
+        }
+    }
+    reg.adapters = move next
+    removed
+}
+
+pub fn WorkflowAdapterRegistry.discover_by_category(
+    reg: WorkflowAdapterRegistry,
+    category: kloks_blood.techne_contract.ModuleCategory,
+) -> Vec<WorkflowNodeAdapterDescriptor> {
+    let out: Vec<WorkflowNodeAdapterDescriptor> = Vec.new()
+    for i in 0..reg.adapters.len() {
+        if reg.adapters[i].category == category {
+            out.push(clone_adapter_descriptor(reg.adapters[i]))
+        }
+    }
+    move out
+}
+
+pub fn WorkflowAdapterRegistry.resolve(
+    reg: WorkflowAdapterRegistry,
+    category: kloks_blood.techne_contract.ModuleCategory,
+    node_kind: str,
+    operation: str,
+) -> WorkflowNodeAdapterDescriptor fails { kloks_blood.techne_contract.TechneError } {
+    let norm_kind = kloks_blood.techne_graph.normalize_node_kind(node_kind)
+    let norm_op = operation.trim().lower()
+    let matched_kind = false
+    for i in 0..reg.adapters.len() {
+        let a = reg.adapters[i]
+        if a.category != category {
+            continue
+        }
+        if str_vec_contains(a.node_kinds, norm_kind) {
+            matched_kind = true
+            if norm_op.len() == 0u64 || str_vec_contains(a.operations, norm_op) {
+                return clone_adapter_descriptor(a)
+            }
+        }
+    }
+    if matched_kind {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .UnsupportedOperation,
+            "Unsupported operation '${norm_op}' for node kind '${norm_kind}'",
+            false,
+        )
+    }
+    fail kloks_blood.techne_contract.TechneError.new(
+        .UnsupportedAdapter,
+        "No registered adapter for category '${kloks_blood.techne_contract.ModuleCategory.canonical_name(category)}' and kind '${norm_kind}'",
+        false,
+    )
+}
+
+priv fn str_vec_contains(items: Vec<str>, target: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == target {
+            return true
+        }
+    }
+    false
+}
