@@ -1,0 +1,160 @@
+namespace kloks_blood.mycelium
+
+// Mycelium Alpha's first in-memory implementation.
+// Fiber performs service discovery and least-loaded eligible-instance routing.
+// Pod records describe the service-type boundary and desired instance capacity.
+// Actual process/thread creation is deliberately delegated to a host runtime adapter.
+
+use kloks_blood.mycelium_contract as contract
+
+pub struct MyceliumAlpha {
+    pub pods: Vec<contract.PodDescriptor>
+    pub instances: Vec<contract.ServiceInstanceDescriptor>
+}
+
+pub fn MyceliumAlpha.new() -> MyceliumAlpha {
+    MyceliumAlpha {
+        pods: Vec.new()
+        instances: Vec.new()
+    }
+}
+
+fn find_pod_index(alpha: MyceliumAlpha, pod_id: str) -> Option<u64> {
+    for i in 0..alpha.pods.len() {
+        if alpha.pods[i].pod_id == pod_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_instance_index(alpha: MyceliumAlpha, instance_id: str) -> Option<u64> {
+    for i in 0..alpha.instances.len() {
+        if alpha.instances[i].instance_id == instance_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn MyceliumAlpha.register_pod(
+    mut alpha: MyceliumAlpha,
+    pod: contract.PodDescriptor,
+) -> () fails { contract.MyceliumError } {
+    if pod.pod_id.trim().len() == 0u64 || pod.service_type.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    if find_pod_index(alpha, pod.pod_id) is .Some(_) {
+        fail .DuplicatePod
+    }
+    if pod.min_instances > pod.max_instances {
+        fail .InvalidPodCapacity
+    }
+    if pod.desired_instances < pod.min_instances || pod.desired_instances > pod.max_instances {
+        fail .InvalidDesiredInstances
+    }
+    alpha.pods.push(move pod)
+    ()
+}
+
+pub fn MyceliumAlpha.register_instance(
+    mut alpha: MyceliumAlpha,
+    instance: contract.ServiceInstanceDescriptor,
+) -> () fails { contract.MyceliumError } {
+    if instance.instance_id.trim().len() == 0u64 || instance.pod_id.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    if find_instance_index(alpha, instance.instance_id) is .Some(_) {
+        fail .DuplicateInstance
+    }
+    let pod_idx = match find_pod_index(alpha, instance.pod_id) {
+        .Some(i) => i
+        .None => fail .PodNotFound
+    }
+    if alpha.pods[pod_idx].service_type != instance.service_type {
+        fail .InstanceNotRoutable
+    }
+    alpha.instances.push(move instance)
+    ()
+}
+
+pub fn MyceliumAlpha.set_pod_state(
+    mut alpha: MyceliumAlpha,
+    pod_id: str,
+    state: contract.PodState,
+) -> () fails { contract.MyceliumError } {
+    let idx = match find_pod_index(alpha, pod_id) {
+        .Some(i) => i
+        .None => fail .PodNotFound
+    }
+    alpha.pods[idx].state = state
+    ()
+}
+
+pub fn MyceliumAlpha.set_instance_state(
+    mut alpha: MyceliumAlpha,
+    instance_id: str,
+    state: contract.ServiceInstanceState,
+) -> () fails { contract.MyceliumError } {
+    let idx = match find_instance_index(alpha, instance_id) {
+        .Some(i) => i
+        .None => fail .InstanceNotFound
+    }
+    alpha.instances[idx].state = state
+    ()
+}
+
+/// Fiber selects the least-loaded Ready instance belonging to a Ready Pod.
+/// It reserves one in-flight slot; callers must release it when the call ends.
+pub fn MyceliumAlpha.route(
+    mut alpha: MyceliumAlpha,
+    service_type: str,
+) -> contract.FiberRoute fails { contract.MyceliumError } {
+    if service_type.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    let selected: Option<u64> = .None
+    for i in 0..alpha.instances.len() {
+        let inst = alpha.instances[i]
+        let pod_idx = match find_pod_index(alpha, inst.pod_id) {
+            .Some(p) => p
+            .None => continue
+        }
+        if alpha.pods[pod_idx].state != .Ready || inst.state != .Ready {
+            continue
+        }
+        if inst.service_type != service_type || inst.in_flight >= inst.capacity {
+            continue
+        }
+        selected = match selected {
+            .Some(best) => if inst.in_flight < alpha.instances[best].in_flight { .Some(i) } else { .Some(best) }
+            .None => .Some(i)
+        }
+    }
+    let idx = match selected {
+        .Some(i) => i
+        .None => fail .NoAvailableInstance
+    }
+    alpha.instances[idx].in_flight += 1u64
+    contract.FiberRoute {
+        service_type: alpha.instances[idx].service_type.clone()
+        pod_id: alpha.instances[idx].pod_id.clone()
+        instance_id: alpha.instances[idx].instance_id.clone()
+        in_flight_after_route: alpha.instances[idx].in_flight
+    }
+}
+
+pub fn MyceliumAlpha.release(
+    mut alpha: MyceliumAlpha,
+    instance_id: str,
+) -> () fails { contract.MyceliumError } {
+    let idx = match find_instance_index(alpha, instance_id) {
+        .Some(i) => i
+        .None => fail .InstanceNotFound
+    }
+    if alpha.instances[idx].in_flight == 0u64 {
+        fail .InFlightUnderflow
+    }
+    alpha.instances[idx].in_flight -= 1u64
+    ()
+}
