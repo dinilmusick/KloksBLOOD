@@ -18,7 +18,7 @@ priv fn build_poseidon_node(
     }
     let inst = kloks_blood.poseidon_service.PoseidonInstance.new(
         id.clone(),
-        "Poseidon Node " + id,
+        "Poseidon Node ${id}",
         "http://10.0.0.20:11434",
         "lab-gpu",
         .Vllm,
@@ -40,8 +40,8 @@ priv fn build_poseidon_node(
         max_output_tokens: 4096u64
     }
     let storage = kloks_blood.poseidon_contract.PoseidonStorageRef {
-        local_cache_path: "/models/" + model_id
-        hydra_artifact_uri: .Some("hydra://models/" + model_id)
+        local_cache_path: "/models/${model_id}"
+        hydra_artifact_uri: .Some("hydra://models/${model_id}")
         checksum_sha256: .Some("sha256-ok")
         artifact_size_mb: 4500u64
         quantization: "Q4_K_M"
@@ -111,7 +111,7 @@ priv fn build_pandora_resolver() -> kloks_blood.provider_contract.MockPandoraRes
     let resolver = kloks_blood.provider_contract.MockPandoraResolver.new()
     let scopes: Vec<str> = Vec.new()
     scopes.push("ai:generate")
-    resolver.add_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
+    resolver.register_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
         grant_id: "g-gem-1"
         provider_id: "google_gemini"
         account_alias: "prod-gemini"
@@ -136,10 +136,10 @@ priv fn make_req(
     max_tokens: u64,
 ) -> kloks_blood.indra_contract.IndraInferenceRequest {
     kloks_blood.indra_contract.IndraInferenceRequest {
-        request_id: req_id
+        request_id: req_id.clone()
         operation_class: .Generation
         profile: profile
-        prompt: prompt
+        prompt: prompt.clone()
         system_prompt: .None
         requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
         preferred_provider_id: .None
