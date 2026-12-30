@@ -1,0 +1,146 @@
+namespace kloks_blood.ferna_tests
+
+test "ferna composed pipeline and active task cancellation" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("pipe-proj"), 7500u64)?
+
+    let steps: Vec<kloks_blood.ferna_contract.DevOperationKind> = Vec.new()
+    steps.push(.Lint)
+    steps.push(.Build)
+    steps.push(.Test)
+    let results = svc.run_composed_pipeline(
+        kloks_blood.ferna_contract.ComposedPipelineRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .Some("ci-pipe-1")
+            env_id: .None
+            steps: move steps
+            timeout_ms: 60000u64
+            max_retries: 1u64
+        },
+        7600u64,
+    )?
+    assert results.len() == 3u64
+    assert results[0u64].state == .Succeeded
+    assert results[2u64].state == .Succeeded
+
+    // Save an in-flight Running task to verify cancellation propagates to Karma
+    let _ = kloks_blood.ferna_storage.FernaStore.save_task(
+        mut svc.store,
+        kloks_blood.ferna_contract.FernaTaskRecord {
+            task_id: "ftask-inflight"
+            project_id: proj.project_id.clone()
+            owner_id: "owner-alice"
+            caller_service_id: "ext-cli"
+            idempotency_key: .None
+            operation: .Test
+            state: .Running
+            progress_pct: 50u64
+            progress_message: "Running tests"
+            env_id: .None
+            repo_id: .None
+            karma_execution_id: .Some("krm-inflight-1")
+            changeset_id: .None
+            prior_task_id: .None
+            input_refs: Vec.new()
+            output_refs: Vec.new()
+            artifact_ids: Vec.new()
+            exit_code: .None
+            redacted_logs: Vec.new()
+            attempt_count: 1u64
+            max_retries: 0u64
+            error_code: .None
+            error_message: .None
+            created_at_ms: 7700u64
+            updated_at_ms: 7700u64
+            completed_at_ms: .None
+        },
+    )?
+
+    let cancelled = svc.cancel_task(alice_auth(), "ftask-inflight", 7750u64)?
+    assert cancelled.state == .Cancelled
+    assert svc.compute.cancel_count == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// 8. Security, Owner Isolation, Auth Failures & Secret Redaction
+// ---------------------------------------------------------------------------
+
+test "ferna enforces owner isolation auth failures and secret rejection" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("alice-private"), 8000u64)?
+
+    // Bob cannot access Alice's project
+    let bob_err = try {
+        let _ = svc.get_project(bob_auth(), proj.project_id.clone())?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert bob_err == .OwnerAccessDenied
+
+    // Invalid auth token rejected
+    let bad_auth = kloks_blood.ferna_contract.FernaCallerAuth {
+        service_id: "ext-cli"
+        owner_id: "owner-alice"
+        auth_token: "wrong-token"
+    }
+    let unauth_err = try {
+        let _ = svc.get_project(bad_auth, proj.project_id.clone())?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert unauth_err == .UnauthorizedCaller
+
+    // Raw secret in env vars rejected
+    let bad_env: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    bad_env.push(kloks_blood.ferna_contract.ProjectConfigEntry {
+        key: "GITHUB_TOKEN"
+        value: "ghp_rawSecretShouldBeRejected12345"
+    })
+    let sec_err = try {
+        let _ = svc.execute_dev_task(
+            kloks_blood.ferna_contract.DevTaskRequest {
+                auth: alice_auth()
+                project_id: proj.project_id.clone()
+                idempotency_key: .None
+                operation: .Build
+                env_id: .None
+                entrypoint: "build"
+                runtime: .Some("blood")
+                script_content: .None
+                env_vars: move bad_env
+                secret_refs: Vec.new()
+                timeout_ms: 30000u64
+                max_retries: 0u64
+                prior_task_id: .None
+                changeset_id: .None
+            },
+            8100u64,
+        )?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert sec_err == .SecretDetected
+
+    // Pandora auth failure propagates cleanly
+    svc.repo_gateway.fail_auth = true
+    let pandora_err = try {
+        let _ = svc.discover_repositories(
+            kloks_blood.ferna_contract.DiscoverRepositoriesRequest {
+                auth: alice_auth()
+                provider: .GitHub
+                account_alias: "DINILMUSICK"
+                page: 1u64
+                per_page: 10u64
+            },
+            8200u64,
+        )?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert pandora_err == .PandoraAuthFailed
+}

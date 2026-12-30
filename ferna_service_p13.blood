@@ -1,0 +1,154 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.execute_dev_task<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.DevTaskRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    kloks_blood.ferna_contract.validate_env_vars_clean(req.env_vars)?
+    match req.script_content {
+        .Some(sc) => {
+            if kloks_blood.ferna_contract.contains_embedded_secret(sc) {
+                fail kloks_blood.ferna_contract.FernaError.new(
+                    .SecretDetected,
+                    "Script content contains raw secret material",
+                    false,
+                )
+            }
+        }
+        .None => {}
+    }
+
+    // Idempotency check
+    match req.idempotency_key {
+        .Some(ikey) => {
+            let existing = kloks_blood.ferna_storage.FernaStore.find_task_by_idempotency(
+                svc.store,
+                req.auth.owner_id,
+                ikey,
+            )?
+            match existing {
+                .Some(t) => return t
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let resolved_env_id: Option<str> = match req.env_id {
+        .Some(eid) => {
+            let env = require_owned_environment(svc, eid, req.auth.owner_id)?
+            if env.state == .Terminated {
+                fail kloks_blood.ferna_contract.FernaError.new(
+                    .EnvironmentNotReady,
+                    "Target development environment is terminated",
+                    false,
+                )
+            }
+            .Some(env.env_id)
+        }
+        .None => kloks_blood.ferna_storage.clone_opt_str(proj.active_env_id)
+    }
+
+    let repo_owner: Option<str> = .None
+    let repo_name: Option<str> = .None
+    let git_ref: Option<str> = .None
+    match proj.attached_repo_id {
+        .Some(rid) => {
+            let r_opt = kloks_blood.ferna_storage.FernaStore.get_repository(svc.store, rid)?
+            match r_opt {
+                .Some(r) => {
+                    repo_owner = .Some(r.repo_owner)
+                    repo_name = .Some(r.repo_name)
+                    git_ref = .Some(r.checked_out_branch)
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+
+    let task_id = next_id(mut svc, "ftask")
+    let task = kloks_blood.ferna_contract.FernaTaskRecord {
+        task_id: task_id.clone()
+        project_id: proj.project_id.clone()
+        owner_id: req.auth.owner_id.clone()
+        caller_service_id: req.auth.service_id.clone()
+        idempotency_key: kloks_blood.ferna_storage.clone_opt_str(req.idempotency_key)
+        operation: req.operation
+        state: .Created
+        progress_pct: 0u64
+        progress_message: "Development task created"
+        env_id: move resolved_env_id
+        repo_id: kloks_blood.ferna_storage.clone_opt_str(proj.attached_repo_id)
+        karma_execution_id: .None
+        changeset_id: kloks_blood.ferna_storage.clone_opt_str(req.changeset_id)
+        prior_task_id: kloks_blood.ferna_storage.clone_opt_str(req.prior_task_id)
+        input_refs: Vec.new()
+        output_refs: Vec.new()
+        artifact_ids: Vec.new()
+        exit_code: .None
+        redacted_logs: Vec.new()
+        attempt_count: 1u64
+        max_retries: req.max_retries
+        error_code: .None
+        error_message: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        completed_at_ms: .None
+    }
+    kloks_blood.ferna_storage.FernaStore.save_task(mut svc.store, kloks_blood.ferna_storage.clone_task(task))?
+
+    // Explicit lifecycle progression: Created -> Accepted -> Preparing -> Running
+    task = transition_task(move task, .Accepted, 10u64, "Task accepted", now_ms)?
+    task = transition_task(move task, .Preparing, 25u64, "Preparing Karma workload", now_ms)?
+    task = transition_task(move task, .Running, 50u64, "Delegated execution to Karma", now_ms)?
+    kloks_blood.ferna_storage.FernaStore.save_task(mut svc.store, kloks_blood.ferna_storage.clone_task(task))?
+
+    let runtime = match req.runtime {
+        .Some(rt) => rt.clone()
+        .None => proj.stack_profile.clone()
+    }
+    let ksub = kloks_blood.ferna_backends.FernaComputeSubmission {
+        owner_id: req.auth.owner_id.clone()
+        idempotency_key: .Some("ferna-${task_id}-a1")
+        operation: req.operation
+        runtime: move runtime
+        entrypoint: req.entrypoint.clone()
+        script_content: kloks_blood.ferna_storage.clone_opt_str(req.script_content)
+        repo_scoped: repo_owner is .Some(_)
+        repo_owner: move repo_owner
+        repo_name: move repo_name
+        git_ref: move git_ref
+        env_vars: kloks_blood.ferna_storage.clone_config_vec(req.env_vars)
+        secret_refs: kloks_blood.ferna_storage.clone_str_vec(req.secret_refs)
+        timeout_ms: if req.timeout_ms == 0u64 { 60000u64 } else { req.timeout_ms }
+        max_retries: req.max_retries
+        expected_artifact_name: if req.operation == .Package { .Some("${proj.name}.tar.gz") } else { .None }
+        now_ms: now_ms
+    }
+
+    let compute_res = try {
+        kloks_blood.ferna_backends.FernaComputeGateway.execute_workload(mut svc.compute, ksub)?
+    } catch {
+        fe => {
+            task.error_code = .Some(fe.code)
+            task.error_message = .Some(kloks_blood.ferna_contract.redact_ferna_text(fe.message))
+            task = transition_task(move task, .Failed, 100u64, fe.message, now_ms)?
+            kloks_blood.ferna_storage.FernaStore.save_task(
+                mut svc.store,
+                kloks_blood.ferna_storage.clone_task(task),
+            )?
+            return task
+        }
+    }
+
+    finalize_dev_task_result(mut svc, move task, req, proj, compute_res, now_ms)?
+}

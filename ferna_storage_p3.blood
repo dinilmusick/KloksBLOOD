@@ -1,0 +1,87 @@
+namespace kloks_blood.ferna_storage
+
+pub fn clone_task(
+    t: kloks_blood.ferna_contract.FernaTaskRecord,
+) -> kloks_blood.ferna_contract.FernaTaskRecord {
+    kloks_blood.ferna_contract.FernaTaskRecord {
+        task_id: t.task_id.clone()
+        project_id: t.project_id.clone()
+        owner_id: t.owner_id.clone()
+        caller_service_id: t.caller_service_id.clone()
+        idempotency_key: clone_opt_str(t.idempotency_key)
+        operation: t.operation
+        state: t.state
+        progress_pct: t.progress_pct
+        progress_message: t.progress_message.clone()
+        env_id: clone_opt_str(t.env_id)
+        repo_id: clone_opt_str(t.repo_id)
+        karma_execution_id: clone_opt_str(t.karma_execution_id)
+        changeset_id: clone_opt_str(t.changeset_id)
+        prior_task_id: clone_opt_str(t.prior_task_id)
+        input_refs: clone_str_vec(t.input_refs)
+        output_refs: clone_str_vec(t.output_refs)
+        artifact_ids: clone_str_vec(t.artifact_ids)
+        exit_code: t.exit_code
+        redacted_logs: clone_str_vec(t.redacted_logs)
+        attempt_count: t.attempt_count
+        max_retries: t.max_retries
+        error_code: t.error_code
+        error_message: clone_opt_str(t.error_message)
+        created_at_ms: t.created_at_ms
+        updated_at_ms: t.updated_at_ms
+        completed_at_ms: t.completed_at_ms
+    }
+}
+
+pub fn clone_diagnostic(
+    d: kloks_blood.ferna_contract.DiagnosticRecord,
+) -> kloks_blood.ferna_contract.DiagnosticRecord {
+    kloks_blood.ferna_contract.DiagnosticRecord {
+        diagnostic_id: d.diagnostic_id.clone()
+        task_id: d.task_id.clone()
+        karma_execution_id: d.karma_execution_id.clone()
+        file_path: clone_opt_str(d.file_path)
+        line: d.line
+        severity: d.severity
+        classification: d.classification
+        code: d.code.clone()
+        message: d.message.clone()
+        proposed_fix: clone_opt_str(d.proposed_fix)
+    }
+}
+
+pub fn clone_artifact(
+    a: kloks_blood.ferna_contract.PackageArtifactRecord,
+) -> kloks_blood.ferna_contract.PackageArtifactRecord {
+    kloks_blood.ferna_contract.PackageArtifactRecord {
+        artifact_id: a.artifact_id.clone()
+        project_id: a.project_id.clone()
+        task_id: a.task_id.clone()
+        owner_id: a.owner_id.clone()
+        name: a.name.clone()
+        version: a.version.clone()
+        format: a.format.clone()
+        hydra_storage_ref: a.hydra_storage_ref.clone()
+        sha256_hex: a.sha256_hex.clone()
+        size_bytes: a.size_bytes
+        media_type: a.media_type.clone()
+        verified: a.verified
+        karma_execution_id: a.karma_execution_id.clone()
+        created_at_ms: a.created_at_ms
+    }
+}
+
+pub fn clone_audit(
+    a: kloks_blood.ferna_contract.FernaAuditEntry,
+) -> kloks_blood.ferna_contract.FernaAuditEntry {
+    kloks_blood.ferna_contract.FernaAuditEntry {
+        audit_id: a.audit_id.clone()
+        timestamp_ms: a.timestamp_ms
+        owner_id: a.owner_id.clone()
+        project_id: clone_opt_str(a.project_id)
+        actor_service_id: a.actor_service_id.clone()
+        action: a.action.clone()
+        outcome: a.outcome.clone()
+        detail: a.detail.clone()
+    }
+}

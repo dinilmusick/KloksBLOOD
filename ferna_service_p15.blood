@@ -1,0 +1,177 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.run_composed_pipeline<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.ComposedPipelineRequest,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    if req.steps.len() == 0u64 {
+        fail kloks_blood.ferna_contract.FernaError.new(.InvalidRequest, "Pipeline must contain at least one step", false)
+    }
+    let results: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
+    for i in 0u64..req.steps.len() {
+        let step_op = req.steps[i]
+        let ep = match step_op {
+            .Compile => "compile"
+            .Build => "build"
+            .Test => "test"
+            .Lint => "lint"
+            .Format => "format"
+            .TypeCheck => "typecheck"
+            .StaticAnalysis => "static-analysis"
+            .DependencyValidate => "dep-validate"
+            .Package => "package"
+            .RunScript => "script"
+            .ComposedPipeline => "pipeline"
+        }
+        let step_key: Option<str> = match req.idempotency_key {
+            .Some(k) => .Some("${k}-step-${i}")
+            .None => .None
+        }
+        let t = FernaService.execute_dev_task(
+            mut svc,
+            kloks_blood.ferna_contract.DevTaskRequest {
+                auth: kloks_blood.ferna_contract.FernaCallerAuth {
+                    service_id: req.auth.service_id.clone()
+                    owner_id: req.auth.owner_id.clone()
+                    auth_token: req.auth.auth_token.clone()
+                }
+                project_id: req.project_id.clone()
+                idempotency_key: move step_key
+                operation: step_op
+                env_id: kloks_blood.ferna_storage.clone_opt_str(req.env_id)
+                entrypoint: ep
+                runtime: .None
+                script_content: .None
+                env_vars: Vec.new()
+                secret_refs: Vec.new()
+                timeout_ms: req.timeout_ms
+                max_retries: req.max_retries
+                prior_task_id: .None
+                changeset_id: .None
+            },
+            now_ms + i * 100u64,
+        )?
+        let failed = t.state == .Failed || t.state == .Cancelled
+        results.push(move t)
+        if failed {
+            break
+        }
+    }
+    results
+}
+
+// ---------------------------------------------------------------------------
+// F. Debugging & Re-Execution After Modification
+// ---------------------------------------------------------------------------
+
+pub fn FernaService.inspect_diagnostics<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    task_id: str,
+) -> kloks_blood.ferna_contract.DebugReport fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let task = FernaService.get_task(svc, auth, task_id)?
+    let diags = kloks_blood.ferna_storage.FernaStore.list_diagnostics_by_task(svc.store, task.task_id)?
+    let err_count = 0u64
+    let warn_count = 0u64
+    let primary = kloks_blood.ferna_contract.ErrorClassification.UnknownError
+    let suggestions: Vec<str> = Vec.new()
+    for i in 0u64..diags.len() {
+        match diags[i].severity {
+            .Error => {
+                if err_count == 0u64 {
+                    primary = diags[i].classification
+                }
+                err_count = err_count + 1u64
+            }
+            .Warning => { warn_count = warn_count + 1u64 }
+            .Info => {}
+        }
+        match diags[i].proposed_fix {
+            .Some(f) => { suggestions.push(f.clone()) }
+            .None => {}
+        }
+    }
+    let kexec_id = match task.karma_execution_id {
+        .Some(id) => id.clone()
+        .None => "none"
+    }
+    kloks_blood.ferna_contract.DebugReport {
+        task_id: task.task_id.clone()
+        project_id: task.project_id.clone()
+        karma_execution_id: move kexec_id
+        exit_code: task.exit_code
+        error_count: err_count
+        warning_count: warn_count
+        primary_classification: primary
+        diagnostics: move diags
+        redacted_log_excerpt: task.redacted_logs
+        suggested_actions: move suggestions
+    }
+}
+
+pub fn FernaService.reexecute_after_modification<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    failed_task_id: str,
+    changeset_id: Option<str>,
+    entrypoint: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let prior = FernaService.get_task(svc, auth, failed_task_id)?
+    match changeset_id {
+        .Some(cid) => {
+            let cs = FernaService.inspect_changeset(svc, auth, cid)?
+            if cs.status != .Applied {
+                fail kloks_blood.ferna_contract.FernaError.new(
+                    .InvalidRequest,
+                    "Changeset must be Applied before re-executing failed task",
+                    false,
+                )
+            }
+        }
+        .None => {}
+    }
+    FernaService.execute_dev_task(
+        mut svc,
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: kloks_blood.ferna_contract.FernaCallerAuth {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            }
+            project_id: prior.project_id.clone()
+            idempotency_key: .None
+            operation: prior.operation
+            env_id: kloks_blood.ferna_storage.clone_opt_str(prior.env_id)
+            entrypoint: entrypoint.clone()
+            runtime: .None
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 60000u64
+            max_retries: prior.max_retries
+            prior_task_id: .Some(prior.task_id)
+            changeset_id: kloks_blood.ferna_storage.clone_opt_str(changeset_id)
+        },
+        now_ms,
+    )?
+}

@@ -1,0 +1,174 @@
+namespace kloks_blood.ferna_tests
+
+test "ferna delegates build and test execution through real KarmaEngine" {
+    // 1. Setup Pandora with Daytona account for Karma
+    let pandora = kloks_blood.pandora_service.PandoraService.new(
+        kloks_blood.pandora_storage.MemoryPandoraStore.new(),
+        kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+            "karma-kms-key",
+            "karma-test-master-key-material-32bytes!",
+            10u64,
+        ),
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher.new(),
+    )
+    let k_provs: Vec<str> = Vec.new()
+    k_provs.push("daytona")
+    let k_scopes: Vec<str> = Vec.new()
+    k_scopes.push("sandbox:run")
+    let k_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    k_cats.push(.Compute)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "karma-core"
+            display_name: "Karma Core"
+            owner_id: "owner-alice"
+            auth_token: "karma-pandora-tok"
+            allowed_providers: move k_provs
+            allowed_categories: move k_cats
+            allowed_scopes: move k_scopes
+            max_grant_ttl_ms: 600000u64
+        },
+        10u64,
+    )?
+
+    let d_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    d_cats.push(.Compute)
+    let d_acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: "owner-alice"
+            provider_id: "daytona"
+            alias: "DAYTONA_MAIN"
+            label: "Daytona Sandbox"
+            categories: move d_cats
+            auth_scheme: .BearerToken
+            header_name: "Authorization"
+            capability_refs: ["daytona.execute"]
+            metadata: Vec.new()
+            organization: .Some("kloks-org")
+        },
+        20u64,
+    )?
+    let d_scopes: Vec<str> = Vec.new()
+    d_scopes.push("sandbox:run")
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: d_acc.account_id
+            secret_value: "daytona_secret_token_value"
+            secondary_secret: .None
+            scopes: move d_scopes
+            expires_at_ms: .Some(99999999u64)
+        },
+        30u64,
+    )?
+
+    // 2. Setup real KarmaEngine
+    let dispatcher = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(StubExternalAdapter {})
+    let gravity = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    let karma = kloks_blood.karma_engine.KarmaEngine.new(
+        kloks_blood.karma_storage.InMemoryKarmaStore.new(),
+        move gravity,
+        move pandora,
+        move dispatcher,
+        "karma-core",
+        "karma-pandora-tok",
+    )
+    let f_owners: Vec<str> = Vec.new()
+    f_owners.push("owner-alice")
+    let k_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    k_kinds.push(.Code)
+    k_kinds.push(.Script)
+    k_kinds.push(.Command)
+    k_kinds.push(.BuildTest)
+    k_kinds.push(.Artifact)
+    let _ = karma.register_caller(kloks_blood.karma_contract.KarmaCallerPolicy {
+        service_id: "ferna-engine"
+        auth_token: "ferna-karma-tok"
+        allowed_owners: move f_owners
+        allowed_kinds: move k_kinds
+        max_timeout_ms: 600000u64
+        enabled: true
+    })?
+
+    let cand_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    cand_kinds.push(.Code)
+    cand_kinds.push(.Script)
+    cand_kinds.push(.Command)
+    cand_kinds.push(.BuildTest)
+    cand_kinds.push(.Artifact)
+    let _ = karma.register_resource(kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: "cand-daytona-1"
+        provider: "daytona"
+        account_alias: "DAYTONA_MAIN"
+        profile_id: "profile-daytona"
+        adapter_id: "adapter-daytona-v1"
+        adapter_family: .CloudSandbox
+        supported_kinds: move cand_kinds
+        healthy: true
+        available_quota: 100u64
+        max_cpu_millicores: 4000u64
+        max_memory_mb: 8192u64
+        supports_gpu: false
+        repo_scoped_only: false
+        lightweight_edge_only: false
+        reliability_score: 0.95f64
+        cost_score: 0.9f64
+        latency_score: 0.9f64
+    })?
+
+    let w_fams: Vec<kloks_blood.karma.KarmaAdapterFamily> = Vec.new()
+    w_fams.push(.CloudSandbox)
+    let w_provs: Vec<str> = Vec.new()
+    w_provs.push("daytona")
+    let _ = karma.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-1"
+        supported_families: move w_fams
+        supported_providers: move w_provs
+        max_concurrency: 4u64
+        active_jobs: 0u64
+        healthy: true
+    })?
+
+    // 3. Wire FernaService -> KloksKarmaGateway -> real KarmaEngine
+    let karma_gw = kloks_blood.ferna_backends.KloksKarmaGateway.new(
+        move karma,
+        "ferna-engine",
+        "ferna-karma-tok",
+        "worker-1",
+    )
+    let ferna = kloks_blood.ferna_service.FernaService.new(
+        kloks_blood.ferna_storage.InMemoryFernaStore.new(),
+        move karma_gw,
+        kloks_blood.ferna_backends.MockRepoGateway.new(),
+        kloks_blood.ferna_backends.MockEnvironmentBackend.new(),
+    )
+    let f_caller_owners: Vec<str> = Vec.new()
+    f_caller_owners.push("owner-alice")
+    let _ = ferna.register_caller("ext-cli", "tok-alice-123", f_caller_owners, true, true)?
+
+    let proj = ferna.create_project(sample_blood_project_req("karma-backed-proj"), 5000u64)?
+
+    let build_task = ferna.execute_dev_task(
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .Some("build-1")
+            operation: .Build
+            env_id: .None
+            entrypoint: "blood check"
+            runtime: .Some("blood")
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 60000u64
+            max_retries: 1u64
+            prior_task_id: .None
+            changeset_id: .None
+        },
+        5100u64,
+    )?
+
+    assert build_task.state == .Succeeded
+    assert build_task.karma_execution_id is .Some(_)
+    assert kloks_blood.ferna_backends.FernaComputeGateway.delegated_count(ferna.compute) == 1u64
+}

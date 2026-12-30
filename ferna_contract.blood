@@ -1,0 +1,176 @@
+namespace kloks_blood.ferna_contract
+
+// Kloks Ferna — Independent Coding & Development Service Contract (ferna.v1)
+//
+// Architectural Invariant:
+//   - Ferna owns software development semantics & lifecycle (projects, repos,
+//     dev environments / Furnaces, coding changesets, builds, tests, lint,
+//     debugging, packaging, and durable development tasks).
+//   - Karma owns generalized computational execution (never duplicated here;
+//     Ferna never invokes Gravity directly).
+//   - Pandora owns provider accounts & least-privilege scoped credential grants
+//     (Ferna never stores permanent credentials).
+//   - Provider services (`github.blood`, `gitlab.blood`) own external VCS APIs.
+//   - Hydra owns artifact storage & replication (Ferna tracks verified refs).
+//   - Terra owns persistent deployment infrastructure (clean boundary handoff).
+
+pub const FERNA_CONTRACT_VERSION: str = "ferna.v1"
+
+pub const FERNA_WORKFLOW_NODE_KIND: str = "ferna_furnace"
+
+pub const FERNA_MODULE_CATEGORY: str = "ferna"
+
+pub const FERNA_MAX_FILE_BYTES: u64 = 1048576u64
+
+pub const FERNA_MAX_ARTIFACT_BYTES: u64 = 52428800u64
+
+pub const FERNA_MAX_CHANGESET_FILES: u64 = 256u64
+
+// ---------------------------------------------------------------------------
+// 1. Development Task Lifecycle State Machine
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FernaTaskState {
+    Created
+    Accepted
+    Preparing
+    Running
+    Validating
+    Succeeded
+    Failed
+    Cancelled
+}
+
+pub fn FernaTaskState.is_terminal(s: FernaTaskState) -> bool {
+    match s {
+        .Succeeded => true
+        .Failed => true
+        .Cancelled => true
+        _ => false
+    }
+}
+
+pub fn FernaTaskState.is_active(s: FernaTaskState) -> bool {
+    !FernaTaskState.is_terminal(s)
+}
+
+pub fn FernaTaskState.can_transition_to(
+    from: FernaTaskState,
+    to: FernaTaskState,
+) -> bool {
+    match from {
+        .Created => match to {
+            .Accepted => true
+            .Failed => true
+            .Cancelled => true
+            _ => false
+        }
+        .Accepted => match to {
+            .Preparing => true
+            .Failed => true
+            .Cancelled => true
+            _ => false
+        }
+        .Preparing => match to {
+            .Running => true
+            .Failed => true
+            .Cancelled => true
+            _ => false
+        }
+        .Running => match to {
+            .Validating => true
+            .Succeeded => true
+            .Failed => true
+            .Cancelled => true
+            _ => false
+        }
+        .Validating => match to {
+            .Succeeded => true
+            .Failed => true
+            .Cancelled => true
+            _ => false
+        }
+        .Succeeded => false
+        .Failed => false
+        .Cancelled => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Structured Error Contract & Secret Hygiene
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FernaErrorCode {
+    InvalidRequest
+    InvalidTransition
+    UnauthorizedCaller
+    OwnerAccessDenied
+    ProjectNotFound
+    ProjectAlreadyExists
+    RepositoryNotAttached
+    RepositoryConflict
+    EnvironmentNotFound
+    EnvironmentNotReady
+    ChangesetNotFound
+    ChangesetConflict
+    TaskNotFound
+    RetryNotAllowed
+    ArtifactNotFound
+    ArtifactInvalid
+    KarmaExecutionFailed
+    PandoraAuthFailed
+    ProviderFailed
+    PolicyViolation
+    SecretDetected
+    UnsupportedBackend
+    StorageError
+}
+
+@derive(Show, std.Json)
+pub struct FernaError {
+    pub code: FernaErrorCode
+    pub message: str
+    pub retryable: bool
+    pub source_service: Option<str>
+    pub detail: Option<str>
+}
+
+pub fn redact_ferna_text(raw: str) -> str {
+    kloks_blood.karma_contract.redact_sensitive_text(raw)
+}
+
+pub fn redact_ferna_with_secrets(raw: str, secrets: Vec<str>) -> str {
+    kloks_blood.karma_contract.redact_with_known_secrets(raw, secrets)
+}
+
+pub fn is_forbidden_secret_key(key: str) -> bool {
+    let lower = kloks_blood.provider_contract.ascii_lower(key)
+    if lower == "secret_ref" || lower == "credential_ref" || lower == "token_ref"
+        || lower == "auth_reference" || lower == "account_alias"
+    {
+        return false
+    }
+    lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("access_key")
+        || lower.contains("private_key")
+        || lower.contains("bearer")
+        || lower.contains("token")
+        || lower.contains("authorization")
+}
+
+pub fn contains_embedded_secret(value: str) -> bool {
+    value.contains("ghp_")
+        || value.contains("github_pat_")
+        || value.contains("glpat-")
+        || value.contains("sk-")
+        || value.contains("Bearer ")
+        || value.contains("bearer ")
+        || value.contains("BEGIN PRIVATE KEY")
+        || value.contains("BEGIN RSA PRIVATE KEY")
+}

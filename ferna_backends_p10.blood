@@ -1,0 +1,92 @@
+namespace kloks_blood.ferna_backends
+
+pub fn list_gitlab_branches_via_pandora<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+>(
+    mut pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>,
+    move transport: T,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("read_repository")
+    let access = try {
+        pandora.request_account_access(
+            kloks_blood.pandora_contract.AccountAccessRequest {
+                auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                    service_id: auth.service_id.clone()
+                    owner_id: auth.owner_id.clone()
+                    auth_token: auth.auth_token.clone()
+                }
+                provider_id: "gitlab"
+                selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(repo.account_alias)
+                purpose: "ferna.gitlab.list_branches:${repo.repo_name}"
+                required_scopes: move scopes
+                requested_ttl_ms: 60000u64
+                idempotency_key: .None
+            },
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id.clone()
+        .None => fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            "Pandora did not issue a scoped grant",
+            false,
+        )
+    }
+    let resolver = try {
+        pandora.resolver_for_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            },
+            grant_id.clone(),
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let gl = kloks_blood.gitlab.GitLabService.new(
+        move transport,
+        move resolver,
+    )
+    let resp = try {
+        gl.list_branches(
+            repo.account_alias.clone(),
+            repo.project_path_or_id.clone(),
+            .None,
+            now_ms,
+        )?
+    } catch {
+        pe => {
+            let _ = try {
+                let _ = pandora.revoke_grant(auth.owner_id, grant_id.clone(), now_ms)?
+                true
+            } catch { kloks_blood.pandora_contract.PandoraError { .. } => false }
+            fail map_provider_err("gitlab", pe)
+        }
+    }
+    let _ = try {
+        let _ = pandora.revoke_grant(auth.owner_id, grant_id, now_ms)?
+        true
+    } catch { kloks_blood.pandora_contract.PandoraError { .. } => false }
+    let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
+    for i in 0u64..resp.data.len() {
+        out.push(kloks_blood.ferna_contract.BranchInfo {
+            name: resp.data[i].name.clone()
+            commit_sha: resp.data[i].commit.id.clone()
+            is_protected: resp.data[i].protected
+        })
+    }
+    out
+}

@@ -1,0 +1,153 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.terminate_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    env_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let pol = authorize_caller(svc, auth)?
+    if !pol.allow_environment_termination {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .PolicyViolation,
+            "Caller is not authorized to terminate environments",
+            false,
+        )
+    }
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let state = kloks_blood.ferna_backends.EnvironmentBackend.terminate_env(
+        mut svc.env_backend,
+        env.backend_instance_id.clone(),
+        now_ms,
+    )?
+    env.state = state
+    env.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_environment(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_environment(env),
+    )?
+    record_audit(
+        mut svc,
+        auth.owner_id,
+        .Some(env.project_id.clone()),
+        auth.service_id,
+        "env.terminate",
+        "ok",
+        "Terminated environment ${env.env_id}",
+        now_ms,
+    )?
+    env
+}
+
+// ---------------------------------------------------------------------------
+// D. Coding Operations, Changesets & Static Code Analysis
+// ---------------------------------------------------------------------------
+
+fn find_project_file(
+    files: Vec<kloks_blood.ferna_contract.ProjectFileEntry>,
+    path: str,
+) -> Option<kloks_blood.ferna_contract.ProjectFileEntry> {
+    for i in 0u64..files.len() {
+        if files[i].path == path {
+            return .Some(kloks_blood.ferna_storage.clone_file_entry(files[i]))
+        }
+    }
+    .None
+}
+
+pub fn FernaService.propose_changeset<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.ProposeChangesetRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.ChangesetRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    if req.changes.len() == 0u64 || req.changes.len() > kloks_blood.ferna_contract.FERNA_MAX_CHANGESET_FILES {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .InvalidRequest,
+            "Changeset must contain between 1 and 256 file changes",
+            false,
+        )
+    }
+
+    let normalized: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    for i in 0u64..req.changes.len() {
+        let ch = req.changes[i]
+        kloks_blood.ferna_contract.validate_file_path_safe(ch.path)?
+        match ch.new_content {
+            .Some(body) => {
+                if body.len() > kloks_blood.ferna_contract.FERNA_MAX_FILE_BYTES {
+                    fail kloks_blood.ferna_contract.FernaError.new(.PolicyViolation, "File content exceeds size limit", false)
+                }
+                if kloks_blood.ferna_contract.contains_embedded_secret(body) {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .SecretDetected,
+                        "Changeset contains embedded raw secrets",
+                        false,
+                    )
+                }
+            }
+            .None => {}
+        }
+
+        let existing = find_project_file(proj.files, ch.path)
+        let base_sha: Option<str> = match ch.base_sha256 {
+            .Some(b) => .Some(b.clone())
+            .None => match existing {
+                .Some(ef) => .Some(ef.sha256_hex.clone())
+                .None => .None
+            }
+        }
+        let new_sha: Option<str> = match ch.new_content {
+            .Some(body) => .Some(kloks_blood.ferna_contract.compute_digest_hex64(body))
+            .None => .None
+        }
+        normalized.push(kloks_blood.ferna_contract.FileChange {
+            path: ch.path.clone()
+            kind: ch.kind
+            base_sha256: move base_sha
+            new_sha256: move new_sha
+            new_content: kloks_blood.ferna_storage.clone_opt_str(ch.new_content)
+            diff_summary: ch.diff_summary.clone()
+        })
+    }
+
+    let cs_id = next_id(mut svc, "chg")
+    let cs = kloks_blood.ferna_contract.ChangesetRecord {
+        changeset_id: cs_id.clone()
+        project_id: proj.project_id.clone()
+        owner_id: req.auth.owner_id.clone()
+        task_id: .None
+        operation_kind: req.operation_kind
+        summary: kloks_blood.ferna_contract.redact_ferna_text(req.summary)
+        status: .Proposed
+        changes: move normalized
+        created_at_ms: now_ms
+        applied_at_ms: .None
+    }
+    kloks_blood.ferna_storage.FernaStore.save_changeset(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_changeset(cs),
+    )?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(proj.project_id),
+        req.auth.service_id,
+        "coding.propose_changeset",
+        "ok",
+        "Proposed changeset ${cs_id}",
+        now_ms,
+    )?
+    cs
+}

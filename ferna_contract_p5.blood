@@ -1,0 +1,171 @@
+namespace kloks_blood.ferna_contract
+
+@derive(Show, std.Json)
+pub struct CodeAnalysisFinding {
+    pub file_path: str
+    pub line: u64
+    pub severity: DiagnosticSeverity
+    pub rule_id: str
+    pub message: str
+}
+
+@derive(Show, std.Json)
+pub struct CodeAnalysisReport {
+    pub project_id: str
+    pub files_scanned: u64
+    pub total_lines: u64
+    pub findings: Vec<CodeAnalysisFinding>
+    pub summary: str
+}
+
+// ---------------------------------------------------------------------------
+// 8. E / F / G — Build, Validation, Debugging & Packaging Contracts
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DevOperationKind {
+    Compile
+    Build
+    Test
+    Lint
+    Format
+    TypeCheck
+    StaticAnalysis
+    DependencyValidate
+    Package
+    RunScript
+    ComposedPipeline
+}
+
+@derive(Show, std.Json)
+pub struct DevTaskRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub idempotency_key: Option<str>
+    pub operation: DevOperationKind
+    pub env_id: Option<str>
+    pub entrypoint: str
+    pub runtime: Option<str>
+    pub script_content: Option<str>
+    pub env_vars: Vec<ProjectConfigEntry>
+    pub secret_refs: Vec<str>
+    pub timeout_ms: u64
+    pub max_retries: u64
+    pub prior_task_id: Option<str>
+    pub changeset_id: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct ComposedPipelineRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub idempotency_key: Option<str>
+    pub env_id: Option<str>
+    pub steps: Vec<DevOperationKind>
+    pub timeout_ms: u64
+    pub max_retries: u64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ErrorClassification {
+    CompileError
+    TypeError
+    TestFailure
+    LintViolation
+    DependencyError
+    TimeoutError
+    AuthorizationError
+    EnvironmentError
+    UnknownError
+}
+
+@derive(Show, std.Json)
+pub struct DiagnosticRecord {
+    pub diagnostic_id: str
+    pub task_id: str
+    pub karma_execution_id: str
+    pub file_path: Option<str>
+    pub line: Option<u64>
+    pub severity: DiagnosticSeverity
+    pub classification: ErrorClassification
+    pub code: str
+    pub message: str
+    pub proposed_fix: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct DebugReport {
+    pub task_id: str
+    pub project_id: str
+    pub karma_execution_id: str
+    pub exit_code: Option<i64>
+    pub error_count: u64
+    pub warning_count: u64
+    pub primary_classification: ErrorClassification
+    pub diagnostics: Vec<DiagnosticRecord>
+    pub redacted_log_excerpt: Vec<str>
+    pub suggested_actions: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct PackageProjectRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub idempotency_key: Option<str>
+    pub env_id: Option<str>
+    pub version: str
+    pub format: str
+    pub entrypoint: str
+    pub timeout_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct PackageArtifactRecord {
+    pub artifact_id: str
+    pub project_id: str
+    pub task_id: str
+    pub owner_id: str
+    pub name: str
+    pub version: str
+    pub format: str
+    pub hydra_storage_ref: str
+    pub sha256_hex: str
+    pub size_bytes: u64
+    pub media_type: str
+    pub verified: bool
+    pub karma_execution_id: str
+    pub created_at_ms: u64
+}
+
+pub fn verify_package_artifact(
+    artifact: PackageArtifactRecord,
+    expected_owner_id: str,
+) -> () fails { FernaError } {
+    if artifact.owner_id != expected_owner_id {
+        fail FernaError.new(.OwnerAccessDenied, "Artifact owner does not match caller", false)
+    }
+    if artifact.artifact_id.len() == 0u64 || artifact.name.len() == 0u64 {
+        fail FernaError.new(.ArtifactInvalid, "Artifact id and name are required", false)
+    }
+    if !artifact.hydra_storage_ref.starts_with("hydra://") {
+        fail FernaError.new(
+            .ArtifactInvalid,
+            "Artifact storage reference must be a Hydra URI (hydra://...)",
+            false,
+        )
+    }
+    if !kloks_blood.karma_contract.is_valid_sha256_hex(artifact.sha256_hex) {
+        fail FernaError.new(
+            .ArtifactInvalid,
+            "Artifact SHA-256 integrity digest is invalid",
+            false,
+        )
+    }
+    if artifact.size_bytes == 0u64 || artifact.size_bytes > FERNA_MAX_ARTIFACT_BYTES {
+        fail FernaError.new(
+            .ArtifactInvalid,
+            "Artifact size is outside permitted bounds",
+            false,
+        )
+    }
+}

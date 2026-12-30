@@ -1,0 +1,150 @@
+namespace kloks_blood.ferna_backends
+
+// ---------------------------------------------------------------------------
+// 2. Karma Compute Delegation Bridge (Zero Gravity Duplication)
+// ---------------------------------------------------------------------------
+
+@derive(Show)
+pub struct FernaComputeSubmission {
+    pub owner_id: str
+    pub idempotency_key: Option<str>
+    pub operation: kloks_blood.ferna_contract.DevOperationKind
+    pub runtime: str
+    pub entrypoint: str
+    pub script_content: Option<str>
+    pub repo_scoped: bool
+    pub repo_owner: Option<str>
+    pub repo_name: Option<str>
+    pub git_ref: Option<str>
+    pub env_vars: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>
+    pub secret_refs: Vec<str>
+    pub timeout_ms: u64
+    pub max_retries: u64
+    pub expected_artifact_name: Option<str>
+    pub now_ms: u64
+}
+
+@derive(Show)
+pub struct FernaComputeResult {
+    pub karma_execution_id: str
+    pub succeeded: bool
+    pub cancelled: bool
+    pub exit_code: Option<i64>
+    pub output_summary: Option<str>
+    pub redacted_logs: Vec<str>
+    pub artifacts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord>
+    pub error_message: Option<str>
+    pub retryable: bool
+}
+
+pub trait FernaComputeGateway {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError }
+
+    fn is_healthy(gw: Self) -> bool
+
+    fn delegated_count(gw: Self) -> u64
+}
+
+pub fn dev_op_to_karma_kind(
+    op: kloks_blood.ferna_contract.DevOperationKind,
+) -> kloks_blood.karma.KarmaWorkloadKind {
+    match op {
+        .Compile => .BuildTest
+        .Build => .BuildTest
+        .Test => .BuildTest
+        .Lint => .BuildTest
+        .Format => .BuildTest
+        .TypeCheck => .BuildTest
+        .StaticAnalysis => .BuildTest
+        .DependencyValidate => .BuildTest
+        .Package => .Artifact
+        .RunScript => .Script
+        .ComposedPipeline => .BuildTest
+    }
+}
+
+pub struct KloksKarmaGateway<
+    S: kloks_blood.karma_storage.KarmaStore + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
+> {
+    pub engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PK, PC, D>
+    pub ferna_service_id: str
+    pub ferna_karma_token: str
+    pub worker_id: str
+    pub execution_count: u64
+}
+
+pub fn KloksKarmaGateway.new<
+    S: kloks_blood.karma_storage.KarmaStore + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
+>(
+    move engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PK, PC, D>,
+    ferna_service_id: str,
+    ferna_karma_token: str,
+    worker_id: str,
+) -> KloksKarmaGateway<S, PS, PK, PC, D> {
+    KloksKarmaGateway<S, PS, PK, PC, D> {
+        engine: move engine
+        ferna_service_id: ferna_service_id.clone()
+        ferna_karma_token: ferna_karma_token.clone()
+        worker_id: worker_id.clone()
+        execution_count: 0u64
+    }
+}
+
+priv fn build_karma_env_vars(sub: FernaComputeSubmission) -> Vec<kloks_blood.karma.KarmaEnvVar> {
+    let env_list: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    for i in 0u64..sub.env_vars.len() {
+        env_list.push(kloks_blood.karma.KarmaEnvVar {
+            key: sub.env_vars[i].key.clone()
+            value: sub.env_vars[i].value.clone()
+        })
+    }
+    env_list
+}
+
+priv fn build_karma_secret_refs(sub: FernaComputeSubmission) -> Vec<kloks_blood.karma_contract.KarmaSecretRef> {
+    let sec_refs: Vec<kloks_blood.karma_contract.KarmaSecretRef> = Vec.new()
+    for i in 0u64..sub.secret_refs.len() {
+        sec_refs.push(kloks_blood.karma_contract.KarmaSecretRef {
+            env_name: "FERNA_SECRET_${i}"
+            credential_alias: sub.secret_refs[i].clone()
+            required_scope: .None
+        })
+    }
+    sec_refs
+}
+
+priv fn build_karma_expected_artifacts(
+    sub: FernaComputeSubmission,
+) -> Vec<kloks_blood.karma_contract.KarmaArtifactExpectation> {
+    let expected_arts: Vec<kloks_blood.karma_contract.KarmaArtifactExpectation> = Vec.new()
+    match sub.expected_artifact_name {
+        .Some(aname) => {
+            expected_arts.push(kloks_blood.karma_contract.KarmaArtifactExpectation {
+                name: aname.clone()
+                media_type: "application/gzip"
+                max_bytes: 104857600u64
+                required: true
+            })
+        }
+        .None => {}
+    }
+    expected_arts
+}

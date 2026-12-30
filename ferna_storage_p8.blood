@@ -1,0 +1,149 @@
+namespace kloks_blood.ferna_storage
+
+priv fn mem_ferna_store_list_artifacts_by_project(
+    store: InMemoryFernaStore,
+    project_id: str,
+) -> Vec<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.PackageArtifactRecord> = Vec.new()
+    for i in 0u64..store.artifacts.len() {
+        if store.artifacts[i].project_id == project_id {
+            out.push(clone_artifact(store.artifacts[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_append_audit(
+    mut store: InMemoryFernaStore,
+    entry: kloks_blood.ferna_contract.FernaAuditEntry,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    store.audit_logs.push(clone_audit(entry))
+}
+
+priv fn mem_ferna_store_list_audit_by_owner(
+    store: InMemoryFernaStore,
+    owner_id: str,
+) -> Vec<kloks_blood.ferna_contract.FernaAuditEntry> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.FernaAuditEntry> = Vec.new()
+    for i in 0u64..store.audit_logs.len() {
+        if store.audit_logs[i].owner_id == owner_id {
+            out.push(clone_audit(store.audit_logs[i]))
+        }
+    }
+    out
+}
+
+impl FernaStore for InMemoryFernaStore {
+    fn save_project( mut store: Self, project: kloks_blood.ferna_contract.ProjectRecord, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_project(mut store, project)? }
+    fn get_project( store: Self, project_id: str, ) -> Option<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_get_project(store, project_id)? }
+    fn list_projects_by_owner( store: Self, owner_id: str, ) -> Vec<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_projects_by_owner(store, owner_id)? }
+    fn count_projects(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_count_projects(store)? }
+    fn save_repository( mut store: Self, repo: kloks_blood.ferna_contract.RepositoryRef, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_repository(mut store, repo)? }
+    fn get_repository( store: Self, repo_id: str, ) -> Option<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_get_repository(store, repo_id)? }
+    fn list_repositories_by_project( store: Self, project_id: str, ) -> Vec<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_repositories_by_project(store, project_id)? }
+    fn save_environment( mut store: Self, env: kloks_blood.ferna_contract.DevelopmentEnvironment, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_environment(mut store, env)? }
+    fn get_environment( store: Self, env_id: str, ) -> Option<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_get_environment(store, env_id)? }
+    fn list_environments_by_owner( store: Self, owner_id: str, ) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_environments_by_owner(store, owner_id)? }
+    fn list_environments_by_project( store: Self, project_id: str, ) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_environments_by_project(store, project_id)? }
+    fn count_environments(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_count_environments(store)? }
+    fn save_changeset( mut store: Self, cs: kloks_blood.ferna_contract.ChangesetRecord, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_changeset(mut store, cs)? }
+    fn get_changeset( store: Self, changeset_id: str, ) -> Option<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_get_changeset(store, changeset_id)? }
+    fn list_changesets_by_project( store: Self, project_id: str, ) -> Vec<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_changesets_by_project(store, project_id)? }
+    fn save_task( mut store: Self, task: kloks_blood.ferna_contract.FernaTaskRecord, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_task(mut store, task)? }
+    fn get_task( store: Self, task_id: str, ) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_get_task(store, task_id)? }
+    fn find_task_by_idempotency( store: Self, owner_id: str, idempotency_key: str, ) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_find_task_by_idempotency(store, owner_id, idempotency_key)? }
+    fn list_tasks_by_owner( store: Self, owner_id: str, ) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_tasks_by_owner(store, owner_id)? }
+    fn list_tasks_by_project( store: Self, project_id: str, ) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_tasks_by_project(store, project_id)? }
+    fn count_tasks(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_count_tasks(store)? }
+    fn save_diagnostic( mut store: Self, diag: kloks_blood.ferna_contract.DiagnosticRecord, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_diagnostic(mut store, diag)? }
+    fn list_diagnostics_by_task( store: Self, task_id: str, ) -> Vec<kloks_blood.ferna_contract.DiagnosticRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_diagnostics_by_task(store, task_id)? }
+    fn save_artifact( mut store: Self, artifact: kloks_blood.ferna_contract.PackageArtifactRecord, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_save_artifact(mut store, artifact)? }
+    fn get_artifact( store: Self, artifact_id: str, ) -> Option<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_get_artifact(store, artifact_id)? }
+    fn list_artifacts_by_project( store: Self, project_id: str, ) -> Vec<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_artifacts_by_project(store, project_id)? }
+    fn append_audit( mut store: Self, entry: kloks_blood.ferna_contract.FernaAuditEntry, ) -> () fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_append_audit(mut store, entry)? }
+    fn list_audit_by_owner( store: Self, owner_id: str, ) -> Vec<kloks_blood.ferna_contract.FernaAuditEntry> fails { kloks_blood.ferna_contract.FernaError } { mem_ferna_store_list_audit_by_owner(store, owner_id)? }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Supabase PostgREST Persistence Client (Durable State Only)
+// ---------------------------------------------------------------------------
+
+pub struct SupabaseFernaConfig {
+    pub rest_url: str
+    pub service_role_key: str
+}
+
+pub struct SupabaseFernaPersistenceClient<T: kloks_blood.provider_http.HttpTransport + std.Storable> {
+    pub config: SupabaseFernaConfig
+    pub transport: T
+}
+
+pub fn SupabaseFernaPersistenceClient.new<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    move config: SupabaseFernaConfig,
+    move transport: T,
+) -> SupabaseFernaPersistenceClient<T> {
+    SupabaseFernaPersistenceClient<T> {
+        config: move config
+        transport: move transport
+    }
+}
+
+pub fn SupabaseFernaPersistenceClient.upsert_task_record<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    mut client: SupabaseFernaPersistenceClient<T>,
+    task: kloks_blood.ferna_contract.FernaTaskRecord,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    let payload_json = std.json.encode(task)
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader {
+        name: "apikey"
+        value: client.config.service_role_key.clone()
+    })
+    headers.push(kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: "Bearer ${client.config.service_role_key}"
+    })
+    headers.push(kloks_blood.provider_http.HttpHeader {
+        name: "Content-Type"
+        value: "application/json"
+    })
+    headers.push(kloks_blood.provider_http.HttpHeader {
+        name: "Prefer"
+        value: "resolution=merge-duplicates"
+    })
+    let req = kloks_blood.provider_http.HttpRequest {
+        method: .Post
+        url: "${client.config.rest_url}/rest/v1/ferna_tasks"
+        headers: move headers
+        body: .Some(move payload_json)
+        timeout_ms: 15000u64
+        trace_id: "ferna-task-${task.task_id}"
+        idempotency_key: .None
+    }
+    let resp = try {
+        kloks_blood.provider_http.HttpTransport.send(mut client.transport, req)?
+    } catch {
+        _ => fail kloks_blood.ferna_contract.FernaError.from_service(
+            .StorageError,
+            "supabase",
+            "Supabase persistence transport error",
+            true,
+        )
+    }
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .StorageError,
+            "supabase",
+            "Supabase persistence returned HTTP ${resp.status_code}",
+            resp.status_code >= 500u64,
+        )
+    }
+}

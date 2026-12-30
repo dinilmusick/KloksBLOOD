@@ -1,0 +1,28 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.inspect_changeset<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    changeset_id: str,
+) -> kloks_blood.ferna_contract.ChangesetRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let found = kloks_blood.ferna_storage.FernaStore.get_changeset(svc.store, changeset_id)?
+    match found {
+        .Some(cs) => {
+            if cs.owner_id != auth.owner_id {
+                fail kloks_blood.ferna_contract.FernaError.new(.OwnerAccessDenied, "Changeset owner mismatch", false)
+            }
+            cs
+        }
+        .None => fail kloks_blood.ferna_contract.FernaError.new(
+            .ChangesetNotFound,
+            "Changeset not found: ${changeset_id}",
+            false,
+        )
+    }
+}

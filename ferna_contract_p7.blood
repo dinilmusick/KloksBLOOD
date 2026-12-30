@@ -1,0 +1,31 @@
+namespace kloks_blood.ferna_contract
+
+// ---------------------------------------------------------------------------
+// 11. Request Validation Helpers
+// ---------------------------------------------------------------------------
+
+pub fn validate_env_vars_clean(vars: Vec<ProjectConfigEntry>) -> () fails { FernaError } {
+    for i in 0u64..vars.len() {
+        let entry = vars[i]
+        if is_forbidden_secret_key(entry.key) || contains_embedded_secret(entry.value) {
+            fail FernaError.new(
+                .SecretDetected,
+                "Raw secrets are forbidden in Ferna configuration or env vars; use Pandora secret_refs",
+                false,
+            )
+        }
+    }
+}
+
+pub fn validate_file_path_safe(path: str) -> () fails { FernaError } {
+    if path.len() == 0u64 {
+        fail FernaError.new(.InvalidRequest, "File path cannot be empty", false)
+    }
+    if path.starts_with("/") || path.contains("..") {
+        fail FernaError.new(
+            .PolicyViolation,
+            "File path must be project-relative without parent traversal",
+            false,
+        )
+    }
+}

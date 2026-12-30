@@ -1,0 +1,151 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.reject_changeset<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    changeset_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.ChangesetRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let cs = FernaService.inspect_changeset(svc, auth, changeset_id)?
+    if cs.status != .Proposed {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .InvalidTransition,
+            "Only Proposed changesets can be rejected",
+            false,
+        )
+    }
+    cs.status = .Rejected
+    kloks_blood.ferna_storage.FernaStore.save_changeset(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_changeset(cs),
+    )?
+    record_audit(
+        mut svc,
+        auth.owner_id,
+        .Some(cs.project_id.clone()),
+        auth.service_id,
+        "coding.reject_changeset",
+        "ok",
+        "Rejected changeset ${cs.changeset_id}",
+        now_ms,
+    )?
+    cs
+}
+
+pub fn FernaService.analyze_code<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+) -> kloks_blood.ferna_contract.CodeAnalysisReport fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let proj = require_owned_project(svc, project_id, auth.owner_id)?
+    let findings: Vec<kloks_blood.ferna_contract.CodeAnalysisFinding> = Vec.new()
+    let total_lines = 0u64
+
+    for i in 0u64..proj.files.len() {
+        let f = proj.files[i]
+        let lines = f.content.split("\n")
+        total_lines = total_lines + lines.len()
+        if f.content.len() == 0u64 {
+            findings.push(kloks_blood.ferna_contract.CodeAnalysisFinding {
+                file_path: f.path.clone()
+                line: 1u64
+                severity: .Info
+                rule_id: "FERNA-EMPTY-FILE"
+                message: "Source file is empty"
+            })
+        }
+        if kloks_blood.ferna_contract.contains_embedded_secret(f.content) {
+            findings.push(kloks_blood.ferna_contract.CodeAnalysisFinding {
+                file_path: f.path.clone()
+                line: 1u64
+                severity: .Error
+                rule_id: "FERNA-SECRET-LEAK"
+                message: "Potential hardcoded secret detected in source file"
+            })
+        }
+        if f.content.contains("TODO") || f.content.contains("FIXME") {
+            findings.push(kloks_blood.ferna_contract.CodeAnalysisFinding {
+                file_path: f.path.clone()
+                line: 1u64
+                severity: .Warning
+                rule_id: "FERNA-TODO-MARKER"
+                message: "Unresolved TODO/FIXME marker found"
+            })
+        }
+    }
+
+    let summary = "Scanned ${proj.files.len()} file(s), ${total_lines} line(s), ${findings.len()} finding(s)"
+    kloks_blood.ferna_contract.CodeAnalysisReport {
+        project_id: proj.project_id.clone()
+        files_scanned: proj.files.len()
+        total_lines: total_lines
+        findings: move findings
+        summary: move summary
+    }
+}
+
+// ---------------------------------------------------------------------------
+// E. Build, Validation & Composed Tasks (Delegated to Karma)
+// ---------------------------------------------------------------------------
+
+fn classify_log_line(line: str) -> (kloks_blood.ferna_contract.ErrorClassification, Option<str>) {
+    let lower = kloks_blood.provider_contract.ascii_lower(line)
+    if lower.contains("unresolved") || lower.contains("syntax_error") || lower.contains("compile") || lower.contains("e0425") {
+        return (.CompileError, .Some("Verify missing imports, symbol names, and syntax at the reported file/line"))
+    }
+    if lower.contains("type mismatch") || lower.contains("typecheck") || lower.contains("expected type") {
+        return (.TypeError, .Some("Align argument and return types with the declared signature"))
+    }
+    if lower.contains("test failed") || lower.contains("assert") || lower.contains("assertion") {
+        return (.TestFailure, .Some("Inspect failing assertion inputs and update implementation or fixture"))
+    }
+    if lower.contains("lint") || lower.contains("warning[") {
+        return (.LintViolation, .Some("Apply linter autofix or refactor flagged symbol"))
+    }
+    if lower.contains("dependency") || lower.contains("package not found") {
+        return (.DependencyError, .Some("Verify project dependency versions and lockfile resolution"))
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return (.TimeoutError, .Some("Increase task timeout_ms or reduce workload scope"))
+    }
+    if lower.contains("unauthorized") || lower.contains("permission") || lower.contains("grant") {
+        return (.AuthorizationError, .Some("Verify Pandora account grant scopes and caller authorization"))
+    }
+    (.UnknownError, .Some("Inspect redacted execution logs for root cause"))
+}
+
+fn transition_task(
+    move task: kloks_blood.ferna_contract.FernaTaskRecord,
+    next: kloks_blood.ferna_contract.FernaTaskState,
+    progress_pct: u64,
+    message: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    if !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(task.state, next) {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .InvalidTransition,
+            "Invalid Ferna task transition",
+            false,
+        )
+    }
+    task.state = next
+    task.progress_pct = progress_pct
+    task.progress_message = kloks_blood.ferna_contract.redact_ferna_text(message)
+    task.updated_at_ms = now_ms
+    if kloks_blood.ferna_contract.FernaTaskState.is_terminal(next) {
+        task.completed_at_ms = .Some(now_ms)
+    }
+    task
+}

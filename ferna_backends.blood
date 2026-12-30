@@ -1,0 +1,105 @@
+namespace kloks_blood.ferna_backends
+
+// Kloks Ferna — Pluggable Backends & Service Integration Bridges
+//
+// 1. `EnvironmentBackend`: normalized development-environment (Furnace) backend
+//    contract supporting ATAX Remote, Daytona, E2B, and clean Terra boundary
+//    handoff for persistent environments.
+// 2. `FernaComputeGateway`: strict Karma delegation boundary. `KloksKarmaGateway`
+//    delegates every computational workload (build, test, lint, script, package)
+//    directly to `kloks_blood.karma_engine.KarmaEngine` (never invoking Gravity).
+// 3. `FernaRepoGateway`: strict Pandora + Provider Service (`github.blood`,
+//    `gitlab.blood`) boundary for repository operations without storing permanent
+//    credentials or duplicating provider APIs inside Ferna.
+
+// ---------------------------------------------------------------------------
+// 1. Development Environment (Furnace) Backend Contract
+// ---------------------------------------------------------------------------
+
+@derive(Show, std.Json)
+pub struct EnvProvisionSpec {
+    pub env_id: str
+    pub project_id: str
+    pub owner_id: str
+    pub name: str
+    pub backend: kloks_blood.ferna_contract.EnvironmentBackendKind
+    pub persistence_mode: kloks_blood.ferna_contract.EnvironmentPersistenceMode
+    pub stack_profile: str
+    pub toolchain: kloks_blood.ferna_contract.ToolchainSpec
+    pub workspace_path: str
+}
+
+@derive(Show, std.Json)
+pub struct EnvProvisionOutcome {
+    pub backend_instance_id: str
+    pub state: kloks_blood.ferna_contract.EnvironmentState
+    pub workspace_path: str
+    pub terra_boundary: Option<kloks_blood.ferna_contract.TerraBoundaryRef>
+}
+
+pub trait EnvironmentBackend {
+    fn supports_backend(
+        backend: Self,
+        kind: kloks_blood.ferna_contract.EnvironmentBackendKind,
+    ) -> bool
+
+    fn provision_env(
+        mut backend: Self,
+        spec: EnvProvisionSpec,
+        now_ms: u64,
+    ) -> EnvProvisionOutcome fails { kloks_blood.ferna_contract.FernaError }
+
+    fn initialize_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        toolchain: kloks_blood.ferna_contract.ToolchainSpec,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+
+    fn attach_repo_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        clone_url: str,
+        branch: str,
+        now_ms: u64,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn env_status(
+        backend: Self,
+        backend_instance_id: str,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+
+    fn reset_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+
+    fn terminate_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError }
+}
+
+pub struct MockEnvInstance {
+    pub instance_id: str
+    pub state: kloks_blood.ferna_contract.EnvironmentState
+    pub attached_url: Option<str>
+    pub attached_branch: Option<str>
+    pub reset_count: u64
+}
+
+pub struct MockEnvironmentBackend {
+    pub instances: Vec<MockEnvInstance>
+    pub next_seq: u64
+    pub fail_provision: bool
+}
+
+pub fn MockEnvironmentBackend.new() -> MockEnvironmentBackend {
+    MockEnvironmentBackend {
+        instances: Vec.new()
+        next_seq: 1u64
+        fail_provision: false
+    }
+}

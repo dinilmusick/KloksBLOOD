@@ -1,0 +1,109 @@
+namespace kloks_blood.ferna_mycelium
+
+// Mycelium Alpha & Omega service boundary adapter for Ferna (coding/development service).
+// Allows Ferna to register inside a dedicated Mycelium Alpha Pod and expose cross-app
+// invocation contracts over Mycelium Omega without coupling callers to Ferna internals.
+
+@derive(Copy, Eq, Show)
+pub enum FernaMyceliumError {
+    EmptyIdentifier
+    InvalidTarget
+    PodUnavailable
+    NonIdempotentRetryBlocked
+}
+
+@derive(Copy, Eq, Show)
+pub enum FernaPodHealth {
+    Ready
+    Starting
+    Restarting
+    Draining
+    Failed
+}
+
+@derive(Show)
+pub struct FernaPodBinding {
+    pub application_id: str
+    pub pod_id: str
+    pub service_name: str
+    pub health: FernaPodHealth
+    pub max_concurrent_jobs: u64
+    pub active_jobs: u64
+}
+
+@derive(Show)
+pub struct FernaInvocationEnvelope {
+    pub caller_app: str
+    pub target_app: str
+    pub operation: str
+    pub correlation_id: str
+    pub idempotent: bool
+    pub payload: str
+}
+
+pub fn default_ferna_pod(application_id: str) -> FernaPodBinding fails { FernaMyceliumError } {
+    if application_id.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    FernaPodBinding {
+        application_id: application_id.trim().clone()
+        pod_id: "pod-kloks.ferna"
+        service_name: "kloks.ferna"
+        health: .Ready
+        max_concurrent_jobs: 8u64
+        active_jobs: 0u64
+    }
+}
+
+pub fn resolve_ferna_address(binding: FernaPodBinding, caller_app: str) -> str {
+    if caller_app == binding.application_id {
+        return binding.service_name.clone()
+    }
+    "${binding.application_id}/${binding.service_name}"
+}
+
+pub fn admit_ferna_job(
+    mut binding: FernaPodBinding,
+    env: FernaInvocationEnvelope,
+) -> str fails { FernaMyceliumError } {
+    if env.correlation_id.trim().len() == 0u64 || env.operation.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    if env.target_app != binding.application_id {
+        fail .InvalidTarget
+    }
+    if binding.health != .Ready || binding.active_jobs >= binding.max_concurrent_jobs {
+        fail .PodUnavailable
+    }
+    binding.active_jobs += 1u64
+    let addr = resolve_ferna_address(binding, env.caller_app)
+    "${addr}:${env.operation}[${env.correlation_id}]"
+}
+
+pub fn can_retry_ferna_invocation(
+    env: FernaInvocationEnvelope,
+    attempt: u64,
+    max_attempts: u64,
+) -> bool fails { FernaMyceliumError } {
+    if !env.idempotent {
+        fail .NonIdempotentRetryBlocked
+    }
+    attempt < max_attempts
+}
+
+test "ferna mycelium adapter resolves local and remote addresses and enforces pod capacity" {
+    let pod = default_ferna_pod("app-studio")?
+    assert resolve_ferna_address(pod, "app-studio") == "kloks.ferna"
+    assert resolve_ferna_address(pod, "app-client") == "app-studio/kloks.ferna"
+    let env = FernaInvocationEnvelope {
+        caller_app: "app-client"
+        target_app: "app-studio"
+        operation: "workspace.compile"
+        correlation_id: "corr-ferna-1"
+        idempotent: true
+        payload: "{\"target\":\"vm\"}"
+    }
+    let receipt = admit_ferna_job(mut pod, env)?
+    assert receipt == "app-studio/kloks.ferna:workspace.compile[corr-ferna-1]"
+    assert pod.active_jobs == 1u64
+}

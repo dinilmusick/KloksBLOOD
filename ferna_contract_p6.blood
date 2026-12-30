@@ -1,0 +1,163 @@
+namespace kloks_blood.ferna_contract
+
+// ---------------------------------------------------------------------------
+// 9. Durable Development Task & Audit Contracts
+// ---------------------------------------------------------------------------
+
+@derive(Show, std.Json)
+pub struct FernaTaskRecord {
+    pub task_id: str
+    pub project_id: str
+    pub owner_id: str
+    pub caller_service_id: str
+    pub idempotency_key: Option<str>
+    pub operation: DevOperationKind
+    pub state: FernaTaskState
+    pub progress_pct: u64
+    pub progress_message: str
+    pub env_id: Option<str>
+    pub repo_id: Option<str>
+    pub karma_execution_id: Option<str>
+    pub changeset_id: Option<str>
+    pub prior_task_id: Option<str>
+    pub input_refs: Vec<str>
+    pub output_refs: Vec<str>
+    pub artifact_ids: Vec<str>
+    pub exit_code: Option<i64>
+    pub redacted_logs: Vec<str>
+    pub attempt_count: u64
+    pub max_retries: u64
+    pub error_code: Option<FernaErrorCode>
+    pub error_message: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub completed_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct FernaAuditEntry {
+    pub audit_id: str
+    pub timestamp_ms: u64
+    pub owner_id: str
+    pub project_id: Option<str>
+    pub actor_service_id: str
+    pub action: str
+    pub outcome: str
+    pub detail: str
+}
+
+@derive(Show, std.Json)
+pub struct FernaHealthStatus {
+    pub contract_version: str
+    pub healthy: bool
+    pub project_count: u64
+    pub environment_count: u64
+    pub task_count: u64
+    pub karma_healthy: bool
+}
+
+// ---------------------------------------------------------------------------
+// 10. Techne Workflow Integration Boundary (No Competing Workflow Engine)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FernaWorkflowOperation {
+    Inspect
+    AttachRepo
+    Build
+    Test
+    Lint
+    ExecScript
+    Run
+    Package
+    Debug
+}
+
+@derive(Show, std.Json)
+pub struct FernaWorkflowNodeInput {
+    pub node_id: str
+    pub auth: FernaCallerAuth
+    pub operation: FernaWorkflowOperation
+    pub project_id: str
+    pub env_id: Option<str>
+    pub repo_provider: Option<RepoProviderKind>
+    pub account_alias: Option<str>
+    pub repo_owner: Option<str>
+    pub repo_name: Option<str>
+    pub repo_branch: Option<str>
+    pub entrypoint: Option<str>
+    pub script_content: Option<str>
+    pub version: Option<str>
+    pub target_task_id: Option<str>
+    pub env_vars: Vec<ProjectConfigEntry>
+}
+
+@derive(Show, std.Json)
+pub struct FernaWorkflowValidationResult {
+    pub valid: bool
+    pub errors: Vec<str>
+    pub warnings: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct FernaWorkflowNodeOutput {
+    pub node_kind: str
+    pub module_category: str
+    pub node_id: str
+    pub operation: FernaWorkflowOperation
+    pub project_id: str
+    pub task_id: Option<str>
+    pub karma_execution_id: Option<str>
+    pub status: str
+    pub artifact_refs: Vec<str>
+    pub repo_ref: Option<str>
+    pub summary: str
+}
+
+pub fn validate_ferna_workflow_input(input: FernaWorkflowNodeInput) -> FernaWorkflowValidationResult {
+    let errors: Vec<str> = Vec.new()
+    let warnings: Vec<str> = Vec.new()
+    if input.node_id.len() == 0u64 {
+        errors.push("Workflow node_id is required")
+    }
+    if input.project_id.len() == 0u64 {
+        errors.push("Workflow project_id is required")
+    }
+    for i in 0u64..input.env_vars.len() {
+        let ev = input.env_vars[i]
+        if is_forbidden_secret_key(ev.key) || contains_embedded_secret(ev.value) {
+            errors.push("Forbidden raw credential or secret detected in workflow node env_vars")
+        }
+    }
+    match input.script_content {
+        .Some(sc) => {
+            if contains_embedded_secret(sc) {
+                errors.push("Forbidden embedded secret detected in workflow node script_content")
+            }
+        }
+        .None => {}
+    }
+    match input.operation {
+        .AttachRepo => {
+            if input.repo_owner is .None || input.repo_name is .None || input.account_alias is .None {
+                errors.push("AttachRepo workflow node requires account_alias, repo_owner, and repo_name")
+            }
+        }
+        .ExecScript => {
+            if input.script_content is .None && input.entrypoint is .None {
+                warnings.push("ExecScript workflow node has no static script_content or entrypoint")
+            }
+        }
+        .Debug => {
+            if input.target_task_id is .None {
+                errors.push("Debug workflow node requires target_task_id")
+            }
+        }
+        _ => {}
+    }
+    FernaWorkflowValidationResult {
+        valid: errors.len() == 0u64
+        errors: move errors
+        warnings: move warnings
+    }
+}

@@ -1,0 +1,56 @@
+namespace kloks_blood.ferna_tests
+
+impl kloks_blood.karma_adapters.KarmaExternalAdapter for StubExternalAdapter {
+    fn supports_provider(adapter: Self, provider: str) -> bool {
+        let _ = adapter
+        provider == "daytona"
+    }
+
+    fn dispatch_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaDispatchRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = adapter
+        let _ = move resolver
+        let logs: Vec<str> = Vec.new()
+        logs.push("Karma real engine ran ${req.entrypoint} on daytona")
+        kloks_blood.karma_adapters.KarmaDispatchOutcome {
+            external_run_id: "daytona-run-1"
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Build succeeded on Daytona via Karma")
+            reference_url: .Some("https://daytona.example/runs/1")
+            logs: move logs
+            artifacts: Vec.new()
+        }
+    }
+
+    fn poll_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaPollRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = adapter
+        let _ = req
+        let _ = move resolver
+        kloks_blood.karma_adapters.KarmaPollOutcome {
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Done")
+            logs: Vec.new()
+            artifacts: Vec.new()
+        }
+    }
+
+    fn cancel_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaCancelRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = adapter
+        let _ = req
+        let _ = move resolver
+        true
+    }
+}

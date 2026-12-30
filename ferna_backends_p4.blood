@@ -1,0 +1,171 @@
+namespace kloks_blood.ferna_backends
+
+priv fn build_karma_submission(
+    ferna_service_id: str,
+    ferna_karma_token: str,
+    sub: FernaComputeSubmission,
+) -> kloks_blood.karma_contract.WorkloadSubmission {
+    kloks_blood.karma_contract.WorkloadSubmission {
+        auth: kloks_blood.karma_contract.KarmaCallerAuth {
+            service_id: ferna_service_id.clone()
+            owner_id: sub.owner_id.clone()
+            auth_token: ferna_karma_token.clone()
+        }
+        idempotency_key: kloks_blood.ferna_storage.clone_opt_str(sub.idempotency_key)
+        workload_kind: dev_op_to_karma_kind(sub.operation)
+        runtime: sub.runtime.clone()
+        entrypoint: sub.entrypoint.clone()
+        source_code: kloks_blood.ferna_storage.clone_opt_str(sub.script_content)
+        input_refs: Vec.new()
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements {
+            cpu_millicores: 1000u64
+            memory_mb: 1024u64
+            disk_mb: 2048u64
+            requires_gpu: false
+            repo_scoped: sub.repo_scoped
+            lightweight_edge: false
+            requires_persistent_host: false
+        }
+        env_vars: build_karma_env_vars(sub)
+        secret_refs: build_karma_secret_refs(sub)
+        required_provider_scopes: Vec.new()
+        expected_artifacts: build_karma_expected_artifacts(sub)
+        timeout_ms: sub.timeout_ms
+        async_preferred: false
+        max_retries: sub.max_retries
+        routing: kloks_blood.karma_contract.KarmaRoutingConstraints {
+            preferred_provider: .None
+            preferred_family: .None
+            preferred_account_alias: .None
+            excluded_providers: Vec.new()
+            repo_owner: kloks_blood.ferna_storage.clone_opt_str(sub.repo_owner)
+            repo_name: kloks_blood.ferna_storage.clone_opt_str(sub.repo_name)
+            git_ref: kloks_blood.ferna_storage.clone_opt_str(sub.git_ref)
+            workflow_id: .None
+            project_ref: .None
+            fmrl_explicit_approved: false
+            fmrl_account_alias: .None
+        }
+    }
+}
+
+priv fn build_compute_result(
+    move final_res: kloks_blood.karma_contract.KarmaExecutionResult,
+) -> FernaComputeResult {
+    let log_lines: Vec<str> = Vec.new()
+    for i in 0u64..final_res.logs.len() {
+        log_lines.push(kloks_blood.ferna_contract.redact_ferna_text(final_res.logs[i].message))
+    }
+    let succeeded = final_res.status == .Succeeded
+    let cancelled = final_res.status == .Cancelled
+    FernaComputeResult {
+        karma_execution_id: final_res.execution_id.clone()
+        succeeded: succeeded
+        cancelled: cancelled
+        exit_code: final_res.exit_code
+        output_summary: kloks_blood.ferna_storage.clone_opt_str(final_res.output_summary)
+        redacted_logs: move log_lines
+        artifacts: move final_res.artifacts
+        error_message: kloks_blood.ferna_storage.clone_opt_str(final_res.error_message)
+        retryable: !succeeded && !cancelled
+    }
+}
+
+impl<
+    S: kloks_blood.karma_storage.KarmaStore + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher + std.Storable,
+> FernaComputeGateway for KloksKarmaGateway<S, PS, PK, PC, D> {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError } {
+        let ksub = build_karma_submission(gw.ferna_service_id, gw.ferna_karma_token, sub)
+        gw.execution_count = gw.execution_count + 1u64
+        let submitted = try {
+            gw.engine.submit_workload(ksub, sub.now_ms)?
+        } catch {
+            ke => fail kloks_blood.ferna_contract.FernaError.from_service(
+                .KarmaExecutionFailed, "karma", ke.message, ke.retryable,
+            )
+        }
+        let final_res = if !kloks_blood.karma_contract.KarmaLifecycleState.is_terminal(submitted.status) {
+            try {
+                let _ = gw.engine.worker_claim_and_execute(gw.worker_id.clone(), sub.now_ms + 25u64)?
+                gw.engine.get_execution(submitted.execution_id.clone(), sub.owner_id.clone())?
+            } catch {
+                ke => fail kloks_blood.ferna_contract.FernaError.from_service(
+                    .KarmaExecutionFailed, "karma", ke.message, ke.retryable,
+                )
+            }
+        } else {
+            move submitted
+        }
+        build_compute_result(move final_res)
+    }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError } {
+        let res = try {
+            gw.engine.cancel_execution(execution_id, owner_id, "Cancelled by Ferna", now_ms)?
+        } catch {
+            ke => fail kloks_blood.ferna_contract.FernaError.from_service(
+                .KarmaExecutionFailed,
+                "karma",
+                ke.message,
+                ke.retryable,
+            )
+        }
+        res.status == .Cancelled
+    }
+
+    fn is_healthy(gw: Self) -> bool {
+        try {
+            let h = gw.engine.health()?
+            h.healthy
+        } catch {
+            kloks_blood.karma_contract.KarmaEngineError { .. } => false
+        }
+    }
+
+    fn delegated_count(gw: Self) -> u64 {
+        gw.execution_count
+    }
+}
+
+// Deterministic Mock Karma Gateway for focused failure/debug/retry/cancel tests.
+pub struct MockKarmaGateway {
+    pub next_seq: u64
+    pub execution_count: u64
+    pub cancel_count: u64
+    pub fail_next_n: u64
+    pub fail_retryable: bool
+    pub fail_exit_code: i64
+    pub fail_log_line: str
+    pub emit_secret_in_logs: bool
+    pub emit_artifact: bool
+    pub emit_corrupt_artifact: bool
+    pub healthy: bool
+}
+
+pub fn MockKarmaGateway.new() -> MockKarmaGateway {
+    MockKarmaGateway {
+        next_seq: 1u64
+        execution_count: 0u64
+        cancel_count: 0u64
+        fail_next_n: 0u64
+        fail_retryable: true
+        fail_exit_code: 1i64
+        fail_log_line: "error[E0425]: src/main.blood:14: unresolved symbol `missing_fn`"
+        emit_secret_in_logs: false
+        emit_artifact: true
+        emit_corrupt_artifact: false
+        healthy: true
+    }
+}

@@ -1,0 +1,23 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.health<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+) -> kloks_blood.ferna_contract.FernaHealthStatus fails { kloks_blood.ferna_contract.FernaError } {
+    let p_count = kloks_blood.ferna_storage.FernaStore.count_projects(svc.store)?
+    let e_count = kloks_blood.ferna_storage.FernaStore.count_environments(svc.store)?
+    let t_count = kloks_blood.ferna_storage.FernaStore.count_tasks(svc.store)?
+    let k_ok = kloks_blood.ferna_backends.FernaComputeGateway.is_healthy(svc.compute)
+    kloks_blood.ferna_contract.FernaHealthStatus {
+        contract_version: kloks_blood.ferna_contract.FERNA_CONTRACT_VERSION
+        healthy: k_ok
+        project_count: p_count
+        environment_count: e_count
+        task_count: t_count
+        karma_healthy: k_ok
+    }
+}

@@ -1,0 +1,92 @@
+namespace kloks_blood.ferna_tests
+
+// ---------------------------------------------------------------------------
+// 9. Durable Persistence, Recovery & Techne Workflow Boundary
+// ---------------------------------------------------------------------------
+
+test "ferna durable snapshot persistence recovery and workflow node boundary" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("persist-proj"), 9000u64)?
+
+    // Execute via Techne Workflow capability boundary
+    let wf_out = svc.execute_workflow_node(
+        kloks_blood.ferna_contract.FernaWorkflowNodeInput {
+            node_id: "node-build-1"
+            auth: alice_auth()
+            operation: .Build
+            project_id: proj.project_id.clone()
+            env_id: .None
+            repo_provider: .None
+            account_alias: .None
+            repo_owner: .None
+            repo_name: .None
+            repo_branch: .None
+            entrypoint: .Some("blood check")
+            script_content: .None
+            version: .None
+            target_task_id: .None
+            env_vars: Vec.new()
+        },
+        9100u64,
+    )?
+    assert wf_out.node_kind == "ferna_furnace"
+    assert wf_out.status == "succeeded"
+    assert wf_out.karma_execution_id is .Some(_)
+
+    // Export durable JSON snapshot and restore into a brand new FernaService instance
+    let snap_json = svc.store.export_snapshot_json()?
+    let restored_store = kloks_blood.ferna_storage.InMemoryFernaStore.from_snapshot_json(snap_json)?
+
+    let svc2 = kloks_blood.ferna_service.FernaService.new(
+        move restored_store,
+        kloks_blood.ferna_backends.MockKarmaGateway.new(),
+        kloks_blood.ferna_backends.MockRepoGateway.new(),
+        kloks_blood.ferna_backends.MockEnvironmentBackend.new(),
+    )
+    let owners2: Vec<str> = Vec.new()
+    owners2.push("owner-alice")
+    let _ = svc2.register_caller("ext-cli", "tok-alice-123", owners2, true, true)?
+
+    let recovered_proj = svc2.get_project(alice_auth(), proj.project_id.clone())?
+    assert recovered_proj.name == "persist-proj"
+
+    let recovered_tasks = svc2.list_tasks(alice_auth(), .Some(proj.project_id.clone()))?
+    assert recovered_tasks.len() == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// 10. Property-Based Tests (std.Tape)
+// ---------------------------------------------------------------------------
+
+test "property: ferna task terminal states never transition and secrets always redact" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let _ = seed
+    let states: Vec<kloks_blood.ferna_contract.FernaTaskState> = Vec.new()
+    states.push(.Created)
+    states.push(.Accepted)
+    states.push(.Preparing)
+    states.push(.Running)
+    states.push(.Validating)
+    states.push(.Succeeded)
+    states.push(.Failed)
+    states.push(.Cancelled)
+
+    let idx = random.pick(states.len())
+    let target = states[idx]
+    assert !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(.Succeeded, target)
+    assert !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(.Failed, target)
+    assert !kloks_blood.ferna_contract.FernaTaskState.can_transition_to(.Cancelled, target)
+
+    // Secret redaction invariant
+    let n = random.pick(100000u64) + 10000u64
+    let secret = "ghp_randomSecretToken${n}abcdef123456"
+    let raw = "build log line with Authorization: Bearer ${secret} inside"
+    let redacted = kloks_blood.ferna_contract.redact_ferna_text(raw)
+    assert !redacted.contains(secret)
+
+    // Content digest invariant: always valid 64-hex
+    let digest = kloks_blood.ferna_contract.compute_digest_hex64("file-payload-${n}")
+    assert kloks_blood.karma_contract.is_valid_sha256_hex(digest)
+}

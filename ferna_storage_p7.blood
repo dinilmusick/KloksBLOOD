@@ -1,0 +1,165 @@
+namespace kloks_blood.ferna_storage
+
+priv fn mem_ferna_store_save_task(
+    mut store: InMemoryFernaStore,
+    task: kloks_blood.ferna_contract.FernaTaskRecord,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    let next: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
+    let replaced = false
+    for i in 0u64..store.tasks.len() {
+        if store.tasks[i].task_id == task.task_id {
+            next.push(clone_task(task))
+            replaced = true
+        } else {
+            next.push(clone_task(store.tasks[i]))
+        }
+    }
+    if !replaced {
+        next.push(clone_task(task))
+    }
+    store.tasks = move next
+}
+
+priv fn mem_ferna_store_get_task(
+    store: InMemoryFernaStore,
+    task_id: str,
+) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.tasks.len() {
+        if store.tasks[i].task_id == task_id {
+            return .Some(clone_task(store.tasks[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_ferna_store_find_task_by_idempotency(
+    store: InMemoryFernaStore,
+    owner_id: str,
+    idempotency_key: str,
+) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.tasks.len() {
+        if store.tasks[i].owner_id == owner_id {
+            match store.tasks[i].idempotency_key {
+                .Some(k) => {
+                    if k == idempotency_key {
+                        return .Some(clone_task(store.tasks[i]))
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    .None
+}
+
+priv fn mem_ferna_store_list_tasks_by_owner(
+    store: InMemoryFernaStore,
+    owner_id: str,
+) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
+    for i in 0u64..store.tasks.len() {
+        if store.tasks[i].owner_id == owner_id {
+            out.push(clone_task(store.tasks[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_list_tasks_by_project(
+    store: InMemoryFernaStore,
+    project_id: str,
+) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
+    for i in 0u64..store.tasks.len() {
+        if store.tasks[i].project_id == project_id {
+            out.push(clone_task(store.tasks[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_count_tasks(store: InMemoryFernaStore) -> u64 fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    store.tasks.len()
+}
+
+priv fn mem_ferna_store_save_diagnostic(
+    mut store: InMemoryFernaStore,
+    diag: kloks_blood.ferna_contract.DiagnosticRecord,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    store.diagnostics.push(clone_diagnostic(diag))
+}
+
+priv fn mem_ferna_store_list_diagnostics_by_task(
+    store: InMemoryFernaStore,
+    task_id: str,
+) -> Vec<kloks_blood.ferna_contract.DiagnosticRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.DiagnosticRecord> = Vec.new()
+    for i in 0u64..store.diagnostics.len() {
+        if store.diagnostics[i].task_id == task_id {
+            out.push(clone_diagnostic(store.diagnostics[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_save_artifact(
+    mut store: InMemoryFernaStore,
+    artifact: kloks_blood.ferna_contract.PackageArtifactRecord,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    let next: Vec<kloks_blood.ferna_contract.PackageArtifactRecord> = Vec.new()
+    let replaced = false
+    for i in 0u64..store.artifacts.len() {
+        if store.artifacts[i].artifact_id == artifact.artifact_id {
+            next.push(clone_artifact(artifact))
+            replaced = true
+        } else {
+            next.push(clone_artifact(store.artifacts[i]))
+        }
+    }
+    if !replaced {
+        next.push(clone_artifact(artifact))
+    }
+    store.artifacts = move next
+}
+
+priv fn mem_ferna_store_get_artifact(
+    store: InMemoryFernaStore,
+    artifact_id: str,
+) -> Option<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.artifacts.len() {
+        if store.artifacts[i].artifact_id == artifact_id {
+            return .Some(clone_artifact(store.artifacts[i]))
+        }
+    }
+    .None
+}

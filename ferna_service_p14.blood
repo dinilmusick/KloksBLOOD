@@ -1,0 +1,135 @@
+namespace kloks_blood.ferna_service
+
+priv fn finalize_dev_task_result<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    move task_in: kloks_blood.ferna_contract.FernaTaskRecord,
+    req: kloks_blood.ferna_contract.DevTaskRequest,
+    proj: kloks_blood.ferna_contract.ProjectRecord,
+    compute_res: kloks_blood.ferna_backends.FernaComputeResult,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let task = move task_in
+    task.karma_execution_id = .Some(compute_res.karma_execution_id.clone())
+    task.exit_code = compute_res.exit_code
+
+    // Secret-redact all collected logs
+    let safe_logs: Vec<str> = Vec.new()
+    for i in 0u64..compute_res.redacted_logs.len() {
+        safe_logs.push(kloks_blood.ferna_contract.redact_ferna_text(compute_res.redacted_logs[i]))
+    }
+    task.redacted_logs = move safe_logs
+
+    // Transition Running -> Validating
+    task = transition_task(move task, .Validating, 85u64, "Validating Karma execution outputs", now_ms)?
+
+    if compute_res.cancelled {
+        task = transition_task(move task, .Cancelled, 100u64, "Cancelled via Karma", now_ms)?
+        kloks_blood.ferna_storage.FernaStore.save_task(mut svc.store, kloks_blood.ferna_storage.clone_task(task))?
+        return task
+    }
+
+    if !compute_res.succeeded {
+        let err_msg = match compute_res.error_message {
+            .Some(m) => kloks_blood.ferna_contract.redact_ferna_text(m)
+            .None => "Development task failed during Karma execution"
+        }
+        let (cls, fix) = classify_log_line(err_msg)
+        let diag_id = next_id(mut svc, "diag")
+        kloks_blood.ferna_storage.FernaStore.save_diagnostic(
+            mut svc.store,
+            kloks_blood.ferna_contract.DiagnosticRecord {
+                diagnostic_id: move diag_id
+                task_id: task.task_id.clone()
+                karma_execution_id: compute_res.karma_execution_id.clone()
+                file_path: .None
+                line: .None
+                severity: .Error
+                classification: cls
+                code: "FERNA-EXEC-FAIL"
+                message: err_msg.clone()
+                proposed_fix: move fix
+            },
+        )?
+        task.error_code = .Some(.KarmaExecutionFailed)
+        task.error_message = .Some(err_msg.clone())
+        task = transition_task(move task, .Failed, 100u64, err_msg, now_ms)?
+        kloks_blood.ferna_storage.FernaStore.save_task(mut svc.store, kloks_blood.ferna_storage.clone_task(task))?
+        record_audit(
+            mut svc,
+            req.auth.owner_id,
+            .Some(proj.project_id.clone()),
+            req.auth.service_id,
+            "task.execute",
+            "failed",
+            "Task ${task.task_id} failed (Karma ${compute_res.karma_execution_id})",
+            now_ms,
+        )?
+        return task
+    }
+
+    // Record verified artifacts returned by Karma
+    let out_refs: Vec<str> = Vec.new()
+    let art_ids: Vec<str> = Vec.new()
+    for i in 0u64..compute_res.artifacts.len() {
+        let ka = compute_res.artifacts[i]
+        let pkg_art = kloks_blood.ferna_contract.PackageArtifactRecord {
+            artifact_id: ka.artifact_id.clone()
+            project_id: proj.project_id.clone()
+            task_id: task.task_id.clone()
+            owner_id: req.auth.owner_id.clone()
+            name: ka.name.clone()
+            version: "0.0.0-dev"
+            format: "tar.gz"
+            hydra_storage_ref: ka.storage_ref.clone()
+            sha256_hex: ka.sha256_hex.clone()
+            size_bytes: ka.size_bytes
+            media_type: ka.media_type.clone()
+            verified: true
+            karma_execution_id: compute_res.karma_execution_id.clone()
+            created_at_ms: now_ms
+        }
+        let verify_ok = try {
+            kloks_blood.ferna_contract.verify_package_artifact(
+                kloks_blood.ferna_storage.clone_artifact(pkg_art),
+                req.auth.owner_id,
+            )?
+            true
+        } catch {
+            ae => {
+                task.error_code = .Some(ae.code)
+                task.error_message = .Some(ae.message.clone())
+                task = transition_task(move task, .Failed, 100u64, ae.message, now_ms)?
+                kloks_blood.ferna_storage.FernaStore.save_task(
+                    mut svc.store,
+                    kloks_blood.ferna_storage.clone_task(task),
+                )?
+                return task
+            }
+        }
+        if verify_ok {
+            out_refs.push(pkg_art.hydra_storage_ref.clone())
+            art_ids.push(pkg_art.artifact_id.clone())
+            kloks_blood.ferna_storage.FernaStore.save_artifact(mut svc.store, pkg_art)?
+        }
+    }
+    task.output_refs = move out_refs
+    task.artifact_ids = move art_ids
+    task = transition_task(move task, .Succeeded, 100u64, "Development task succeeded", now_ms)?
+    kloks_blood.ferna_storage.FernaStore.save_task(mut svc.store, kloks_blood.ferna_storage.clone_task(task))?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(proj.project_id.clone()),
+        req.auth.service_id,
+        "task.execute",
+        "ok",
+        "Task ${task.task_id} succeeded via Karma ${compute_res.karma_execution_id}",
+        now_ms,
+    )?
+    task
+}

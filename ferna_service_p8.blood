@@ -1,0 +1,141 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.configure_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.ConfigureEnvironmentRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    let env = require_owned_environment(svc, req.env_id, req.auth.owner_id)?
+    if env.state == .Terminated {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotReady,
+            "Cannot configure a terminated environment",
+            false,
+        )
+    }
+    match req.stack_profile {
+        .Some(sp) => { env.stack_profile = sp.clone() }
+        .None => {}
+    }
+    match req.toolchain {
+        .Some(tc) => { env.toolchain = kloks_blood.ferna_storage.clone_toolchain(tc) }
+        .None => {}
+    }
+    match req.workspace_path {
+        .Some(ws) => { env.workspace_path = ws.clone() }
+        .None => {}
+    }
+    env.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_environment(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_environment(env),
+    )?
+    env
+}
+
+pub fn FernaService.initialize_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    env_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let next_state = kloks_blood.ferna_backends.EnvironmentBackend.initialize_env(
+        mut svc.env_backend,
+        env.backend_instance_id.clone(),
+        kloks_blood.ferna_storage.clone_toolchain(env.toolchain),
+        now_ms,
+    )?
+    env.state = next_state
+    env.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_environment(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_environment(env),
+    )?
+    env
+}
+
+pub fn FernaService.attach_repo_to_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    env_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let repo = require_attached_repo(svc, env.project_id, auth.owner_id)?
+    kloks_blood.ferna_backends.EnvironmentBackend.attach_repo_env(
+        mut svc.env_backend,
+        env.backend_instance_id.clone(),
+        repo.clone_url.clone(),
+        repo.checked_out_branch.clone(),
+        now_ms,
+    )?
+    env.attached_repo_id = .Some(repo.repo_id.clone())
+    env.checked_out_branch = .Some(repo.checked_out_branch.clone())
+    env.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_environment(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_environment(env),
+    )?
+    env
+}
+
+pub fn FernaService.get_environment_status<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    env_id: str,
+) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
+    kloks_blood.ferna_backends.EnvironmentBackend.env_status(svc.env_backend, env.backend_instance_id)?
+}
+
+pub fn FernaService.reset_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    env_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let env = require_owned_environment(svc, env_id, auth.owner_id)?
+    let state = kloks_blood.ferna_backends.EnvironmentBackend.reset_env(
+        mut svc.env_backend,
+        env.backend_instance_id.clone(),
+        now_ms,
+    )?
+    env.state = state
+    env.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_environment(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_environment(env),
+    )?
+    env
+}

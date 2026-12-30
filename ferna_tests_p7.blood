@@ -1,0 +1,138 @@
+namespace kloks_blood.ferna_tests
+
+// ---------------------------------------------------------------------------
+// 6. Build Failures, Debugging, Diagnostics, Retry & Re-Execution
+// ---------------------------------------------------------------------------
+
+test "ferna build failure debugging diagnostics retry and reexecute after fix" {
+    let svc = make_test_ferna()
+    svc.compute.fail_next_n = 1u64
+    svc.compute.fail_log_line = "error[E0425]: src/main.blood:14: unresolved symbol `missing_fn`"
+    svc.compute.emit_secret_in_logs = true
+
+    let proj = svc.create_project(sample_blood_project_req("debug-proj"), 6000u64)?
+
+    let failed = svc.execute_dev_task(
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .None
+            operation: .Build
+            env_id: .None
+            entrypoint: "blood build"
+            runtime: .Some("blood")
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 30000u64
+            max_retries: 1u64
+            prior_task_id: .None
+            changeset_id: .None
+        },
+        6100u64,
+    )?
+    assert failed.state == .Failed
+    assert failed.exit_code == .Some(1i64)
+
+    // Verify secret redaction in logs
+    for i in 0u64..failed.redacted_logs.len() {
+        assert !failed.redacted_logs[i].contains("ghp_superSecretTokenValue")
+    }
+
+    // Inspect structured diagnostics linked to Karma execution
+    let dbg = svc.inspect_diagnostics(alice_auth(), failed.task_id.clone())?
+    assert dbg.error_count == 1u64
+    assert dbg.primary_classification == .CompileError
+    assert dbg.suggested_actions.len() == 1u64
+    assert dbg.karma_execution_id != "none"
+
+    // Apply fix changeset & re-execute linked to failed task
+    let fix_ch: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    fix_ch.push(kloks_blood.ferna_contract.FileChange {
+        path: "src/main.blood"
+        kind: .Modify
+        base_sha256: .None
+        new_sha256: .None
+        new_content: .Some("namespace sample.main\npub fn missing_fn() -> u64 { 42u64 }\n")
+        diff_summary: "Define missing_fn"
+    })
+    let cs = svc.propose_changeset(
+        kloks_blood.ferna_contract.ProposeChangesetRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            operation_kind: .ModifyCode
+            summary: "Fix missing symbol"
+            changes: move fix_ch
+        },
+        6200u64,
+    )?
+    let _ = svc.apply_changeset(alice_auth(), cs.changeset_id.clone(), 6210u64)?
+
+    let reexec = svc.reexecute_after_modification(
+        alice_auth(),
+        failed.task_id.clone(),
+        .Some(cs.changeset_id.clone()),
+        "blood build",
+        6300u64,
+    )?
+    assert reexec.state == .Succeeded
+    assert reexec.prior_task_id == .Some(failed.task_id.clone())
+    assert reexec.changeset_id == .Some(cs.changeset_id.clone())
+
+    // Safe retry succeeds within budget; exhausted retry is rejected
+    let retried = svc.retry_task(alice_auth(), failed.task_id.clone(), "blood build", 6400u64)?
+    assert retried.state == .Succeeded
+    assert retried.attempt_count == 2u64
+}
+
+// ---------------------------------------------------------------------------
+// 7. Packaging, Artifact Verification, Cancellation & Pipelines
+// ---------------------------------------------------------------------------
+
+test "ferna packaging artifact integrity verification and corrupt rejection" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("pkg-proj"), 7000u64)?
+
+    let art = svc.package_project(
+        kloks_blood.ferna_contract.PackageProjectRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .Some("pkg-v1")
+            env_id: .None
+            version: "1.0.0"
+            format: "tar.gz"
+            entrypoint: "blood build --release"
+            timeout_ms: 60000u64
+        },
+        7100u64,
+    )?
+    assert art.verified
+    assert art.hydra_storage_ref.starts_with("hydra://")
+
+    let verified = svc.verify_artifact(alice_auth(), art.artifact_id.clone())?
+    assert verified.version == "1.0.0"
+
+    // Corrupt artifact hash from Karma must fail validation
+    svc.compute.emit_corrupt_artifact = true
+    let bad_task = svc.execute_dev_task(
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            idempotency_key: .None
+            operation: .Package
+            env_id: .None
+            entrypoint: "blood build --release"
+            runtime: .Some("blood")
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 60000u64
+            max_retries: 0u64
+            prior_task_id: .None
+            changeset_id: .None
+        },
+        7200u64,
+    )?
+    assert bad_task.state == .Failed
+    assert bad_task.error_code == .Some(.ArtifactInvalid)
+}

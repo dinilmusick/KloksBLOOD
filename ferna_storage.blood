@@ -1,0 +1,177 @@
+namespace kloks_blood.ferna_storage
+
+// Kloks Ferna — Durable Development State Persistence & Supabase Adapter
+//
+// Follows the established KloksBLOOD persistence architecture:
+//   - `FernaStore` trait for durable projects, repositories, environments,
+//     changesets, development tasks, diagnostics, artifacts, and audit logs.
+//   - `InMemoryFernaStore` with fault injection and JSON snapshot export/restore.
+//   - `SupabaseFernaPersistenceClient` + `FERNA_SUPABASE_SCHEMA_SQL` (with RLS
+//     owner isolation) for production PostgreSQL/Supabase persistence.
+
+pub const FERNA_SUPABASE_SCHEMA_SQL: str = "
+
+CREATE TABLE IF NOT EXISTS ferna_projects (
+    project_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    stack_profile TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_projects ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_projects_owner_isolation ON ferna_projects
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_repositories (
+    repo_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    account_alias TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    synced_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_repositories ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_repositories_owner_isolation ON ferna_repositories
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_environments (
+    env_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    state TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_environments ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_environments_owner_isolation ON ferna_environments
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_changesets (
+    changeset_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_changesets ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_changesets_owner_isolation ON ferna_changesets
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_tasks (
+    task_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    idempotency_key TEXT,
+    operation TEXT NOT NULL,
+    state TEXT NOT NULL,
+    karma_execution_id TEXT,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE (owner_id, idempotency_key)
+);
+ALTER TABLE ferna_tasks ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_tasks_owner_isolation ON ferna_tasks
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_diagnostics (
+    diagnostic_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES ferna_tasks(task_id) ON DELETE CASCADE,
+    karma_execution_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    classification TEXT NOT NULL,
+    payload_json JSONB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ferna_artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES ferna_projects(project_id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES ferna_tasks(task_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    hydra_storage_ref TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    payload_json JSONB NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+ALTER TABLE ferna_artifacts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ferna_artifacts_owner_isolation ON ferna_artifacts
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS ferna_audit_logs (
+    audit_id TEXT PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    owner_id TEXT NOT NULL,
+    project_id TEXT,
+    actor_service_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+"
+
+// ---------------------------------------------------------------------------
+// 1. Explicit Clone Helpers (Blood Ownership Hygiene)
+// ---------------------------------------------------------------------------
+
+pub fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+pub fn clone_str_vec(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(xs[i].clone())
+    }
+    out
+}
+
+pub fn clone_config_entry(
+    e: kloks_blood.ferna_contract.ProjectConfigEntry,
+) -> kloks_blood.ferna_contract.ProjectConfigEntry {
+    kloks_blood.ferna_contract.ProjectConfigEntry {
+        key: e.key.clone()
+        value: e.value.clone()
+    }
+}
+
+pub fn clone_config_vec(
+    xs: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>,
+) -> Vec<kloks_blood.ferna_contract.ProjectConfigEntry> {
+    let out: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(clone_config_entry(xs[i]))
+    }
+    out
+}
+
+pub fn clone_dependency(
+    d: kloks_blood.ferna_contract.ProjectDependency,
+) -> kloks_blood.ferna_contract.ProjectDependency {
+    kloks_blood.ferna_contract.ProjectDependency {
+        name: d.name.clone()
+        version_spec: d.version_spec.clone()
+        dev_only: d.dev_only
+        source: d.source.clone()
+    }
+}
+
+pub fn clone_dependency_vec(
+    xs: Vec<kloks_blood.ferna_contract.ProjectDependency>,
+) -> Vec<kloks_blood.ferna_contract.ProjectDependency> {
+    let out: Vec<kloks_blood.ferna_contract.ProjectDependency> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(clone_dependency(xs[i]))
+    }
+    out
+}

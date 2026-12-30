@@ -1,0 +1,174 @@
+namespace kloks_blood.ferna_tests
+
+// Deterministic test suite for Kloks Ferna Independent Coding & Development Service.
+// Covers:
+//   - Project creation, discovery, config, stack detection, structure, dependencies
+//   - Repository attachment, GitHub & GitLab integration via Pandora + provider services
+//   - Branch, commit, file read/write, PR/MR, and sync operations
+//   - Development environment (Furnace) lifecycle & Terra persistent boundary handoff
+//   - Code modification, conflict-safe changesets, static code analysis
+//   - Build, test, lint & composed pipeline execution delegated through KarmaEngine
+//   - Build/test failures, structured debugging, error classification & re-execution
+//   - Packaging, Hydra storage refs & SHA-256 artifact verification
+//   - Cancellation, safe retry limits, authorization failures & cross-owner isolation
+//   - Secret redaction, durable snapshot persistence & recovery, Supabase REST client
+//   - Techne workflow node validation & execution boundary
+//   - std.Tape property tests for state-machine and secret-redaction invariants
+
+fn make_test_ferna() -> kloks_blood.ferna_service.FernaService<
+    kloks_blood.ferna_storage.InMemoryFernaStore,
+    kloks_blood.ferna_backends.MockKarmaGateway,
+    kloks_blood.ferna_backends.MockRepoGateway,
+    kloks_blood.ferna_backends.MockEnvironmentBackend,
+> {
+    let svc = kloks_blood.ferna_service.FernaService.new(
+        kloks_blood.ferna_storage.InMemoryFernaStore.new(),
+        kloks_blood.ferna_backends.MockKarmaGateway.new(),
+        kloks_blood.ferna_backends.MockRepoGateway.new(),
+        kloks_blood.ferna_backends.MockEnvironmentBackend.new(),
+    )
+    let owners_a: Vec<str> = Vec.new()
+    owners_a.push("owner-alice")
+    let _ = try {
+        let _ = svc.register_caller("ext-cli", "tok-alice-123", owners_a, true, true)?
+        true
+    } catch { kloks_blood.ferna_contract.FernaError { .. } => false }
+
+    let owners_b: Vec<str> = Vec.new()
+    owners_b.push("owner-bob")
+    let _ = try {
+        let _ = svc.register_caller("ext-bob", "tok-bob-456", owners_b, false, false)?
+        true
+    } catch { kloks_blood.ferna_contract.FernaError { .. } => false }
+    svc
+}
+
+fn alice_auth() -> kloks_blood.ferna_contract.FernaCallerAuth {
+    kloks_blood.ferna_contract.FernaCallerAuth {
+        service_id: "ext-cli"
+        owner_id: "owner-alice"
+        auth_token: "tok-alice-123"
+    }
+}
+
+fn bob_auth() -> kloks_blood.ferna_contract.FernaCallerAuth {
+    kloks_blood.ferna_contract.FernaCallerAuth {
+        service_id: "ext-bob"
+        owner_id: "owner-bob"
+        auth_token: "tok-bob-456"
+    }
+}
+
+fn sample_blood_project_req(name: str) -> kloks_blood.ferna_contract.CreateProjectRequest {
+    let files: Vec<kloks_blood.ferna_contract.ProjectFileEntry> = Vec.new()
+    files.push(kloks_blood.ferna_contract.ProjectFileEntry {
+        path: "package.blood"
+        sha256_hex: ""
+        size_bytes: 0u64
+        content: "Package { name: \"sample\" version: \"0.1.0\" }"
+    })
+    files.push(kloks_blood.ferna_contract.ProjectFileEntry {
+        path: "src/main.blood"
+        sha256_hex: ""
+        size_bytes: 0u64
+        content: "namespace sample.main\n// TODO: add greeting\npub fn hello() -> str { \"hi\" }\n"
+    })
+    let cfg: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    cfg.push(kloks_blood.ferna_contract.ProjectConfigEntry { key: "target", value: "vm" })
+    kloks_blood.ferna_contract.CreateProjectRequest {
+        auth: alice_auth()
+        name: name.clone()
+        description: "Independent Blood service project"
+        root_path: "/workspace/sample"
+        stack_profile: .None
+        language: .None
+        framework: .None
+        initial_config: move cfg
+        initial_metadata: Vec.new()
+        initial_dependencies: Vec.new()
+        initial_files: move files
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Project Management Tests
+// ---------------------------------------------------------------------------
+
+test "ferna project creation discovery config stack and dependencies" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("kloks-demo"), 1000u64)?
+
+    assert proj.language == .Blood
+    assert proj.framework == .KloksBlood
+    assert proj.stack_profile == "blood"
+    assert proj.files.len() == 2u64
+
+    // Discovery
+    let found = svc.discover_projects(kloks_blood.ferna_contract.ProjectDiscoveryQuery {
+        auth: alice_auth()
+        name_contains: .Some("kloks")
+        language: .Some(.Blood)
+        stack_profile: .None
+    })?
+    assert found.len() == 1u64
+    assert found[0u64].project_id == proj.project_id
+
+    // Config update & read
+    let updates: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+    updates.push(kloks_blood.ferna_contract.ProjectConfigEntry { key: "opt_level", value: "2" })
+    let _updated = svc.update_project_config(
+        kloks_blood.ferna_contract.UpdateProjectConfigRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            description: .Some("Updated description")
+            stack_profile: .None
+            config_updates: move updates
+            metadata_updates: Vec.new()
+        },
+        1100u64,
+    )?
+
+    let cfg = svc.read_project_config(alice_auth(), proj.project_id.clone())?
+    assert cfg.len() == 2u64
+
+    // Stack identification & structure inspection
+    let stack = svc.identify_project_stack(alice_auth(), proj.project_id.clone())?
+    assert stack.language == .Blood
+    assert stack.detected_signals.len() == 2u64
+
+    let structure = svc.inspect_project_structure(alice_auth(), proj.project_id.clone())?
+    assert structure.file_count == 2u64
+
+    // Dependencies add & remove
+    let with_dep = svc.manage_dependency(
+        kloks_blood.ferna_contract.ManageDependencyRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            action: .AddOrUpdate
+            dependency: kloks_blood.ferna_contract.ProjectDependency {
+                name: "kloks_blood"
+                version_spec: "^0.3.0"
+                dev_only: false
+                source: "registry"
+            }
+        },
+        1200u64,
+    )?
+    assert with_dep.dependencies.len() == 1u64
+
+    let without_dep = svc.manage_dependency(
+        kloks_blood.ferna_contract.ManageDependencyRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            action: .Remove
+            dependency: kloks_blood.ferna_contract.ProjectDependency {
+                name: "kloks_blood"
+                version_spec: "^0.3.0"
+                dev_only: false
+                source: "registry"
+            }
+        },
+        1300u64,
+    )?
+    assert without_dep.dependencies.len() == 0u64
+}

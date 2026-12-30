@@ -1,0 +1,173 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.create_branch<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+    branch_name: str,
+    from_ref: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.BranchInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    let created = kloks_blood.ferna_backends.FernaRepoGateway.create_branch(
+        mut svc.repo_gateway,
+        repo,
+        branch_name,
+        from_ref,
+        now_ms,
+    )?
+    record_audit(
+        mut svc,
+        auth.owner_id,
+        .Some(project_id.clone()),
+        auth.service_id,
+        "repo.create_branch",
+        "ok",
+        "Created branch ${branch_name}",
+        now_ms,
+    )?
+    created
+}
+
+pub fn FernaService.checkout_branch<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+    branch_name: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.RepositoryRef fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    repo.checked_out_branch = branch_name.clone()
+    repo.synced_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_repository(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_repository(repo),
+    )?
+    repo
+}
+
+pub fn FernaService.inspect_commits<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+    branch: Option<str>,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.CommitInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    let target_branch = match branch {
+        .Some(b) => b.clone()
+        .None => repo.checked_out_branch.clone()
+    }
+    kloks_blood.ferna_backends.FernaRepoGateway.list_commits(mut svc.repo_gateway, repo, target_branch, now_ms)?
+}
+
+pub fn FernaService.read_repo_file<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.RepoFileReadRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.RepoFileSnapshot fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    kloks_blood.ferna_contract.validate_file_path_safe(req.file_path)?
+    let repo = require_attached_repo(svc, req.project_id, req.auth.owner_id)?
+    let git_ref = match req.git_ref {
+        .Some(r) => r.clone()
+        .None => repo.checked_out_branch.clone()
+    }
+    kloks_blood.ferna_backends.FernaRepoGateway.read_file(mut svc.repo_gateway, repo, req.file_path, git_ref, now_ms)?
+}
+
+pub fn FernaService.write_repo_file<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.RepoFileWriteRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    kloks_blood.ferna_contract.validate_file_path_safe(req.file_path)?
+    if kloks_blood.ferna_contract.contains_embedded_secret(req.content) {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .SecretDetected,
+            "Refusing to commit file containing raw secret material",
+            false,
+        )
+    }
+    let repo = require_attached_repo(svc, req.project_id, req.auth.owner_id)?
+    let commit = kloks_blood.ferna_backends.FernaRepoGateway.write_file(
+        mut svc.repo_gateway,
+        kloks_blood.ferna_storage.clone_repository(repo),
+        req,
+        now_ms,
+    )?
+    repo.last_commit_sha = .Some(commit.sha.clone())
+    repo.synced_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_repository(mut svc.store, repo)?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(req.project_id.clone()),
+        req.auth.service_id,
+        "repo.write_file",
+        "ok",
+        "Committed ${req.file_path}",
+        now_ms,
+    )?
+    commit
+}
+
+pub fn FernaService.create_pull_request<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.CreatePullRequestRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.PullRequestInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    let repo = require_attached_repo(svc, req.project_id, req.auth.owner_id)?
+    let pr = kloks_blood.ferna_backends.FernaRepoGateway.create_pull_request(
+        mut svc.repo_gateway,
+        repo,
+        req,
+        now_ms,
+    )?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(req.project_id.clone()),
+        req.auth.service_id,
+        "repo.create_pr",
+        "ok",
+        "Opened PR/MR #${pr.number}",
+        now_ms,
+    )?
+    pr
+}
