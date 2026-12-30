@@ -1,0 +1,182 @@
+namespace kloks_blood.poseidon_service
+
+// Poseidon Inference Execution, Karma Offline Delegation, & Public Snapshot Export
+
+pub fn PoseidonInstance.set_health(
+    mut inst: PoseidonInstance,
+    health: kloks_blood.poseidon_contract.PoseidonHealthStatus,
+) -> () {
+    inst.health = health
+    ()
+}
+
+pub fn PoseidonInstance.remove_model(
+    mut inst: PoseidonInstance,
+    model_id: str,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    let remaining: Vec<kloks_blood.poseidon_contract.LocalModelRecord> = Vec.new()
+    let found = false
+    for i in 0..inst.models.len() {
+        if inst.models[i].model_id == model_id {
+            found = true
+            if inst.models[i].state == .Loaded {
+                fail kloks_blood.poseidon_contract.PoseidonError.new(
+                    .LifecycleBusy,
+                    "Unload model before removing it from Poseidon",
+                    .Some(inst.instance_id.clone()),
+                    false,
+                )
+            }
+        } else {
+            remaining.push(inst.models[i].clone())
+        }
+    }
+    if !found {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .ModelNotFound,
+            "Model not found on Poseidon instance",
+            .Some(inst.instance_id.clone()),
+            false,
+        )
+    }
+    inst.models = move remaining
+    ()
+}
+
+pub fn PoseidonInstance.delegate_offline_job(
+    mut inst: PoseidonInstance,
+    job: kloks_blood.poseidon_contract.PoseidonKarmaJobSpec,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if !kloks_blood.poseidon_contract.is_valid_karma_offline_op(job.job_operation) {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InvalidRequest,
+            "Only offline model conversion, quantization, or export jobs may delegate to Karma",
+            .Some(inst.instance_id.clone()),
+            false,
+        )
+    }
+    inst.karma_jobs.push(job)
+    ()
+}
+
+priv fn validate_model_capabilities(
+    instance_id: str,
+    caps: kloks_blood.poseidon_contract.PoseidonModelCapabilities,
+    req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if req.stream && !caps.supports_streaming {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .CapabilityUnsupported,
+            "Local model does not support streaming",
+            .Some(instance_id),
+            false,
+        )
+    }
+    if req.require_tool_calling && !caps.supports_tool_calling {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .CapabilityUnsupported,
+            "Local model does not support tool calling",
+            .Some(instance_id),
+            false,
+        )
+    }
+    if req.require_structured_output && !caps.supports_structured_output {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .CapabilityUnsupported,
+            "Local model does not support structured output",
+            .Some(instance_id),
+            false,
+        )
+    }
+    ()
+}
+
+priv fn build_local_chunks(
+    stream: bool,
+    output_text: str,
+) -> Vec<kloks_blood.poseidon_contract.PoseidonStreamChunk> {
+    let chunks: Vec<kloks_blood.poseidon_contract.PoseidonStreamChunk> = Vec.new()
+    if stream {
+        chunks.push(kloks_blood.poseidon_contract.PoseidonStreamChunk {
+            chunk_index: 0u64
+            delta_text: output_text
+            is_final: true
+        })
+    }
+    move chunks
+}
+
+pub fn PoseidonInstance.infer(
+    mut inst: PoseidonInstance,
+    req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
+    inst.authorize(req.caller_id, req.auth_token)?
+    if !inst.health.accepts_inference() {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InstanceUnavailable,
+            "Poseidon instance is not accepting inference requests",
+            .Some(inst.instance_id.clone()),
+            true,
+        )
+    }
+    if inst.utilization.active_requests >= inst.utilization.max_concurrency {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InstanceUnavailable,
+            "Poseidon instance concurrency limit reached",
+            .Some(inst.instance_id.clone()),
+            true,
+        )
+    }
+    if req.prompt.trim().is_empty() || req.max_tokens == 0u64 {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InvalidRequest,
+            "Inference prompt and max_tokens must be non-empty",
+            .Some(inst.instance_id.clone()),
+            false,
+        )
+    }
+    let idx_opt: Option<u64> = .None
+    for i in 0..inst.models.len() {
+        if inst.models[i].model_id == req.model_id {
+            idx_opt = .Some(i)
+        }
+    }
+    if idx_opt is .Some(idx) {
+        if !inst.models[idx].is_servable() {
+            fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .ModelNotLoaded,
+                "Requested local model is not loaded",
+                .Some(inst.instance_id.clone()),
+                true,
+            )
+        }
+        validate_model_capabilities(inst.instance_id.clone(), inst.models[idx].capabilities, req)?
+        let out = "poseidon[" + inst.instance_id + "/" + inst.models[idx].model_id + "]: completed"
+        let chunks = build_local_chunks(req.stream, out.clone())
+        let comp_tokens = if req.max_tokens < 64u64 { req.max_tokens } else { 64u64 }
+        let lat = kloks_blood.poseidon_runtime.estimate_local_latency_ms(
+            comp_tokens,
+            inst.models[idx].avg_tokens_per_sec,
+            inst.utilization.queue_depth,
+        )
+        inst.request_audit_ids.push(req.request_id.clone())
+        return kloks_blood.poseidon_contract.PoseidonInferenceResponse {
+            request_id: req.request_id
+            instance_id: inst.instance_id.clone()
+            model_id: inst.models[idx].model_id.clone()
+            runtime: inst.runtime
+            output_text: out
+            chunks: move chunks
+            prompt_tokens: req.prompt.len() / 4u64 + 1u64
+            completion_tokens: comp_tokens
+            latency_ms: lat
+            streamed: req.stream
+        }
+    }
+    fail kloks_blood.poseidon_contract.PoseidonError.new(
+        .ModelNotFound,
+        "Model not found on Poseidon instance",
+        .Some(inst.instance_id.clone()),
+        false,
+    )
+}
