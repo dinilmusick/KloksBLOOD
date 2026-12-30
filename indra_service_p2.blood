@@ -45,7 +45,7 @@ priv fn invoke_poseidon_candidate(
     req: kloks_blood.indra_contract.IndraInferenceRequest,
 ) -> kloks_blood.indra_providers.CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
     let inst_id = match model.instance_id {
-        .Some(id) => id
+        .Some(id) => id.clone()
         .None => fail kloks_blood.indra_contract.IndraError.new(.NoCompatibleProvider, "Local Poseidon model is missing instance_id", .Some("poseidon"), false)
     }
     let p_req = kloks_blood.poseidon_contract.PoseidonInferenceRequest {
@@ -103,9 +103,9 @@ priv fn finalize_inference_response(
     mut svc: IndraService,
     req: kloks_blood.indra_contract.IndraInferenceRequest,
     final_model: kloks_blood.indra_contract.IndraModelRecord,
-    final_gravity: kloks_blood.indra_contract.GravityRoutingDecision,
+    final_gravity: kloks_blood.indra_contract.GravityRoutingSummary,
     exec: kloks_blood.indra_providers.CloudExecutionResult,
-    ranking: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
+    move ranking: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
 ) -> kloks_blood.indra_contract.IndraInferenceResponse {
     let (rank_pos, rationale) = find_breakdown_info(ranking, final_gravity.selected_candidate_key)
     let obs = kloks_blood.indra_contract.IndraObservabilityRecord {
@@ -115,7 +115,7 @@ priv fn finalize_inference_response(
         selected_instance_id: final_model.instance_id.clone()
         rank_position: rank_pos
         selection_rationale: rationale
-        gravity_decision: final_gravity
+        gravity_decision: final_gravity.clone()
         execution_status: "completed"
         observed_latency_ms: exec.latency_ms
         prompt_tokens: exec.prompt_tokens
@@ -125,12 +125,12 @@ priv fn finalize_inference_response(
     }
     svc.observability_log.push(obs.clone())
     kloks_blood.indra_contract.IndraInferenceResponse {
-        request_id: req.request_id
-        model_id: final_model.model_id
-        provider_id: final_model.provider_id
-        instance_id: final_model.instance_id
-        output_text: exec.output_text
-        stream_chunks: exec.stream_chunks
+        request_id: req.request_id.clone()
+        model_id: final_model.model_id.clone()
+        provider_id: final_model.provider_id.clone()
+        instance_id: final_model.instance_id.clone()
+        output_text: exec.output_text.clone()
+        stream_chunks: exec.stream_chunks.clone()
         streamed: req.stream
         ranking: move ranking
         observability: obs
@@ -153,8 +153,8 @@ pub fn IndraService.infer<R: kloks_blood.provider_contract.PandoraCredentialReso
         .None => fail kloks_blood.indra_contract.IndraError.new(.RoutingFailed, "Routed candidate missing from catalogue", .None, false)
     }
     let exec_res = try execute_selected_candidate(mut svc, resolver, selected_model, req)
-    let final_model = selected_model
-    let final_gravity = gravity
+    let mut final_model = selected_model
+    let mut final_gravity = gravity
     let exec = match exec_res {
         .Ok(v) => v
         .Err(first_err) => {
