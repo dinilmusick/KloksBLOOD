@@ -1,0 +1,168 @@
+namespace kloks_blood.techne_execution
+
+// Bounded Redacted Checkpoints, History Recording, and Retry Guard Enforcement.
+
+pub fn record_history_event<S: kloks_blood.techne_store.WorkflowStore>(
+    mut store: S,
+    run: kloks_blood.techne_contract.WorkflowRun,
+    event_type: str,
+    node_id: Option<str>,
+    detail: str,
+    now_ms: u64,
+    seq: u64,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    let entry = kloks_blood.techne_contract.WorkflowHistoryEntry {
+        entry_id: "${run.run_id}:hist:${seq}"
+        run_id: run.run_id.clone()
+        workflow_id: run.workflow_id.clone()
+        owner_id: run.owner_id.clone()
+        event_type: event_type.clone()
+        node_id: kloks_blood.techne_contract.clone_opt_str(node_id)
+        detail: kloks_blood.techne_contract.redact_techne_text(detail)
+        timestamp_ms: now_ms
+    }
+    store.append_history(entry)?
+}
+
+pub fn save_bounded_checkpoint<S: kloks_blood.techne_store.WorkflowStore>(
+    mut store: S,
+    run: kloks_blood.techne_contract.WorkflowRun,
+    last_node_id: str,
+    now_ms: u64,
+    seq: u64,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    let completed: Vec<str> = Vec.new()
+    let raw_entries: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    let i: u64 = 0u64
+    while i < run.node_summaries.len() {
+        let s = run.node_summaries[i]
+        if s.status == .Succeeded {
+            completed.push(s.node_id.clone())
+            let j: u64 = 0u64
+            while j < s.outputs.len() {
+                raw_entries.push(kloks_blood.techne_contract.KeyValueEntry {
+                    key: "${s.node_id}.${s.outputs[j].key}"
+                    value: s.outputs[j].value.clone()
+                })
+                j = j + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    let red = kloks_blood.techne_contract.redact_kv_entries(raw_entries)
+    let bytes = kloks_blood.techne_contract.estimate_kv_bytes(red.entries)
+    let cp = kloks_blood.techne_contract.WorkflowCheckpoint {
+        checkpoint_id: "${run.run_id}:cp:${seq}"
+        run_id: run.run_id.clone()
+        workflow_id: run.workflow_id.clone()
+        workflow_revision: run.workflow_revision
+        owner_id: run.owner_id.clone()
+        last_completed_node_id: last_node_id.clone()
+        completed_nodes: completed
+        state_entries: red.entries
+        redacted: red.redacted
+        payload_bytes: bytes
+        created_at_ms: now_ms
+    }
+    store.save_checkpoint(cp)?
+}
+
+pub fn execute_node_with_retry<E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut executor: E,
+    ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+) -> (kloks_blood.techne_adapter_registry.AdapterExecutionOutput, u64) fails { kloks_blood.techne_contract.TechneError } {
+    let max_attempts = if ctx.node.retry_policy.max_attempts == 0u64 {
+        1u64
+    } else if ctx.node.retry_policy.max_attempts > kloks_blood.techne_contract.TECHNE_MAX_ALLOWED_ATTEMPTS {
+        kloks_blood.techne_contract.TECHNE_MAX_ALLOWED_ATTEMPTS
+    } else {
+        ctx.node.retry_policy.max_attempts
+    }
+    let attempt: u64 = 1u64
+    while attempt <= max_attempts {
+        let attempt_err: Option<kloks_blood.techne_contract.TechneError> = .None
+        let out_opt: Option<kloks_blood.techne_adapter_registry.AdapterExecutionOutput> = try {
+            .Some(executor.execute_node(ctx)?)
+        } catch {
+            e => {
+                attempt_err = .Some(e)
+                .None
+            }
+        }
+        match out_opt {
+            .Some(out) => return (out, attempt)
+            .None => {
+                let err = match attempt_err {
+                    .Some(e) => e
+                    .None => kloks_blood.techne_contract.TechneError.with_node(
+                        .ExecutionFailed,
+                        "node execution failed",
+                        ctx.node.node_id,
+                        false,
+                    )
+                }
+                if attempt < max_attempts {
+                    if !ctx.node.retry_policy.idempotent_safe {
+                        fail kloks_blood.techne_contract.TechneError.with_node(
+                            .NonIdempotentRetryBlocked,
+                            "automatic retry blocked for non-idempotent node",
+                            ctx.node.node_id,
+                            false,
+                        )
+                    }
+                    if !err.retryable {
+                        fail err
+                    }
+                } else {
+                    fail err
+                }
+            }
+        }
+        attempt = attempt + 1u64
+    }
+    fail kloks_blood.techne_contract.TechneError.with_node(
+        .ExecutionFailed,
+        "node exhausted retry attempts",
+        ctx.node.node_id,
+        false,
+    )
+}
+
+pub fn build_inspection_view<S: kloks_blood.techne_store.WorkflowStore>(
+    store: S,
+    run_id: str,
+    owner_id: str,
+) -> WorkflowInspectionView fails { kloks_blood.techne_contract.TechneError } {
+    let run = match store.get_run(run_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "workflow run not found", false)
+    }
+    if run.owner_id != owner_id {
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "run belongs to another owner", false)
+    }
+    let cps = store.list_checkpoints(run_id)?
+    let hist = store.list_history(run_id)?
+    let completed_count: u64 = 0u64
+    let failed_node: Option<str> = .None
+    let i: u64 = 0u64
+    while i < run.node_summaries.len() {
+        if run.node_summaries[i].status == .Succeeded {
+            completed_count = completed_count + 1u64
+        } else if run.node_summaries[i].status == .Failed {
+            failed_node = .Some(run.node_summaries[i].node_id.clone())
+        }
+        i = i + 1u64
+    }
+    WorkflowInspectionView {
+        run_id: run.run_id.clone()
+        workflow_id: run.workflow_id.clone()
+        workflow_revision: run.workflow_revision
+        status: run.status
+        completed_node_count: completed_count
+        failed_node_id: failed_node
+        checkpoint_count: cps.len()
+        history_count: hist.len()
+        child_run_ids: kloks_blood.techne_contract.clone_str_vec(run.child_run_ids)
+        failure_message: kloks_blood.techne_contract.clone_opt_str(run.failure_message)
+    }
+}
