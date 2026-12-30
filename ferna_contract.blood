@@ -55,46 +55,28 @@ pub fn FernaTaskState.is_active(s: FernaTaskState) -> bool {
     !FernaTaskState.is_terminal(s)
 }
 
+fn can_transition_ferna_forward(from: FernaTaskState, to: FernaTaskState) -> bool {
+    match from {
+        .Created => to == .Accepted
+        .Accepted => to == .Preparing
+        .Preparing => to == .Running
+        .Running => to == .Validating || to == .Succeeded
+        .Validating => to == .Succeeded
+        _ => false
+    }
+}
+
 pub fn FernaTaskState.can_transition_to(
     from: FernaTaskState,
     to: FernaTaskState,
 ) -> bool {
-    match from {
-        .Created => match to {
-            .Accepted => true
-            .Failed => true
-            .Cancelled => true
-            _ => false
-        }
-        .Accepted => match to {
-            .Preparing => true
-            .Failed => true
-            .Cancelled => true
-            _ => false
-        }
-        .Preparing => match to {
-            .Running => true
-            .Failed => true
-            .Cancelled => true
-            _ => false
-        }
-        .Running => match to {
-            .Validating => true
-            .Succeeded => true
-            .Failed => true
-            .Cancelled => true
-            _ => false
-        }
-        .Validating => match to {
-            .Succeeded => true
-            .Failed => true
-            .Cancelled => true
-            _ => false
-        }
-        .Succeeded => false
-        .Failed => false
-        .Cancelled => false
+    if FernaTaskState.is_terminal(from) {
+        return false
     }
+    if to == .Failed || to == .Cancelled {
+        return true
+    }
+    can_transition_ferna_forward(from, to)
 }
 
 // ---------------------------------------------------------------------------

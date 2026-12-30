@@ -101,13 +101,7 @@ pub fn verify_head_integrity<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
     let main_head = store.get_main_head(folder_id, owner_id)?
     let heads = store.list_heads(folder_id, owner_id)?
 
-    let target: Option<kloks_blood.hydra.HydraHead> = .None
-    for h in heads {
-        if h.head_id == head_id {
-            target = .Some(h.clone())
-        }
-    }
-    let head = match target {
+    let head = match find_head_by_id(heads, head_id) {
         .Some(h) => h
         .None => fail .HeadNotFound
     }

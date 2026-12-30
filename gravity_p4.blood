@@ -61,6 +61,39 @@ pub fn compute_yangz_probabilities(
     move entries
 }
 
+priv fn select_by_probability(
+    items: Vec<MagniScoredItem>,
+    inverse: bool,
+    norm: YangZNormConfig,
+    sample_unit: f64,
+    mode: YangZRoutingMode,
+) -> YangZSelectionResult {
+    let probs = compute_yangz_probabilities(items, inverse, norm)
+    let clamped = if sample_unit < 0.0f64 {
+        0.0f64
+    } else if sample_unit >= 1.0f64 {
+        0.999999999f64
+    } else {
+        sample_unit
+    }
+    let cumulative = 0.0f64
+    let chosen = probs.len() - 1u64
+    for i in 0..probs.len() {
+        cumulative = cumulative + probs[i].probability
+        if clamped < cumulative {
+            chosen = i
+            break
+        }
+    }
+    let picked = MagniScoredItem { id: probs[chosen].id.clone(), score: probs[chosen].score }
+    YangZSelectionResult {
+        mode: mode
+        selected: .Some(move picked)
+        probabilities: move probs
+        round_robin_index: .None
+    }
+}
+
 pub fn YangZRouter.select(
     mut router: YangZRouter,
     items: Vec<MagniScoredItem>,
@@ -115,57 +148,7 @@ pub fn YangZRouter.select(
                 round_robin_index: .Some(idx)
             }
         }
-        .ProbabilityProportional => {
-            let probs = compute_yangz_probabilities(items, false, router.norm)
-            let clamped = if sample_unit < 0.0f64 {
-                0.0f64
-            } else if sample_unit >= 1.0f64 {
-                0.999999999f64
-            } else {
-                sample_unit
-            }
-            let cumulative = 0.0f64
-            let chosen = probs.len() - 1u64
-            for i in 0..probs.len() {
-                cumulative = cumulative + probs[i].probability
-                if clamped < cumulative {
-                    chosen = i
-                    break
-                }
-            }
-            let picked = MagniScoredItem { id: probs[chosen].id.clone(), score: probs[chosen].score }
-            YangZSelectionResult {
-                mode: .ProbabilityProportional
-                selected: .Some(move picked)
-                probabilities: move probs
-                round_robin_index: .None
-            }
-        }
-        .ProbabilityInverse => {
-            let probs = compute_yangz_probabilities(items, true, router.norm)
-            let clamped = if sample_unit < 0.0f64 {
-                0.0f64
-            } else if sample_unit >= 1.0f64 {
-                0.999999999f64
-            } else {
-                sample_unit
-            }
-            let cumulative = 0.0f64
-            let chosen = probs.len() - 1u64
-            for i in 0..probs.len() {
-                cumulative = cumulative + probs[i].probability
-                if clamped < cumulative {
-                    chosen = i
-                    break
-                }
-            }
-            let picked = MagniScoredItem { id: probs[chosen].id.clone(), score: probs[chosen].score }
-            YangZSelectionResult {
-                mode: .ProbabilityInverse
-                selected: .Some(move picked)
-                probabilities: move probs
-                round_robin_index: .None
-            }
-        }
+        .ProbabilityProportional => select_by_probability(items, false, router.norm, sample_unit, .ProbabilityProportional)
+        .ProbabilityInverse => select_by_probability(items, true, router.norm, sample_unit, .ProbabilityInverse)
     }
 }

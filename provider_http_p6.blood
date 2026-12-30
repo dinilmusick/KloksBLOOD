@@ -1,0 +1,68 @@
+namespace kloks_blood.provider_http
+
+priv fn handle_http_error_attempt<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    account_alias: str,
+    trace_id: str,
+    known_secret: Option<str>,
+    method: HttpMethod,
+    full_url: str,
+    headers: Vec<HttpHeader>,
+    attempt: u64,
+    max_attempts: u64,
+    resp: HttpResponse,
+    rl: kloks_blood.provider_contract.RateLimitInfo,
+) -> kloks_blood.provider_contract.ProviderError fails { kloks_blood.provider_contract.ProviderError } {
+    let err = normalize_http_error(client.provider_id, resp.status_code, resp.body, rl, trace_id, known_secret)
+    let should_retry = attempt < max_attempts
+        && ((err.kind == .RateLimited && client.retry_policy.retry_on_rate_limit)
+            || (err.kind == .ProviderUnavailable && client.retry_policy.retry_on_server_error)
+            || (err.kind == .Timeout && client.retry_policy.retry_on_timeout))
+    if !should_retry {
+        push_http_request_trace(
+            mut client, trace_id, account_alias, method, full_url, headers, known_secret,
+            .Some(resp.status_code), attempt, resp.latency_ms, .Some(err.kind),
+        )
+        fail move err
+    }
+    move err
+}
+
+priv fn handle_transport_error_attempt<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    account_alias: str,
+    trace_id: str,
+    known_secret: Option<str>,
+    method: HttpMethod,
+    full_url: str,
+    headers: Vec<HttpHeader>,
+    attempt: u64,
+    max_attempts: u64,
+    terr: TransportError,
+) -> kloks_blood.provider_contract.ProviderError fails { kloks_blood.provider_contract.ProviderError } {
+    let ekind: kloks_blood.provider_contract.ProviderErrorKind = match terr {
+        .Timeout => .Timeout
+        _ => .NetworkFailure
+    }
+    let err = kloks_blood.provider_contract.ProviderError {
+        kind: ekind
+        provider_id: client.provider_id.clone()
+        status_code: .None
+        provider_code: .Some("transport_error")
+        message: "Transport failure communicating with ${client.provider_id}"
+        retryable: true
+        retry_after_ms: .None
+        trace_id: .Some(trace_id.clone())
+    }
+    let should_retry = attempt < max_attempts
+        && ((ekind == .Timeout && client.retry_policy.retry_on_timeout)
+            || (ekind == .NetworkFailure && client.retry_policy.retry_on_server_error))
+    if !should_retry {
+        push_http_request_trace(
+            mut client, trace_id, account_alias, method, full_url, headers, known_secret,
+            .None, attempt, 0, .Some(ekind),
+        )
+        fail move err
+    }
+    move err
+}

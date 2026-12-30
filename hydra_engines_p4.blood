@@ -1,5 +1,25 @@
 namespace kloks_blood.hydra_engines
 
+priv fn persist_main_head_snapshot<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
+    mut adapter: A,
+    main_head: kloks_blood.hydra.HydraHead,
+    main_snapshot: kloks_blood.hydra_adapter.HeadSnapshot,
+) -> () fails { kloks_blood.hydra.HydraError } {
+    let ok = try {
+        adapter.write_head_snapshot(main_head.head_id, main_head.shard_ids, main_snapshot)?
+        true
+    } catch {
+        kloks_blood.hydra_adapter.AdapterFault.TransientFailure => false
+        kloks_blood.hydra_adapter.AdapterFault.InterruptedTransfer => false
+        kloks_blood.hydra_adapter.AdapterFault.IntegrityCorruption => false
+        kloks_blood.hydra_adapter.AdapterFault.NotFound => false
+        kloks_blood.hydra_adapter.AdapterFault.Unauthorized => false
+    }
+    if !ok {
+        fail .AdapterOperationFailed
+    }
+}
+
 pub fn execute_sync<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
     mut store: kloks_blood.hydra.HydraStore,
     mut adapter: A,
@@ -23,20 +43,7 @@ pub fn execute_sync<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
         assets: main_view.assets
     }
 
-    // Ensure Main Head snapshot is persisted in the adapter
-    let main_write_ok = try {
-        adapter.write_head_snapshot(main_head.head_id, main_head.shard_ids, main_snapshot)?
-        true
-    } catch {
-        kloks_blood.hydra_adapter.AdapterFault.TransientFailure => false
-        kloks_blood.hydra_adapter.AdapterFault.InterruptedTransfer => false
-        kloks_blood.hydra_adapter.AdapterFault.IntegrityCorruption => false
-        kloks_blood.hydra_adapter.AdapterFault.NotFound => false
-        kloks_blood.hydra_adapter.AdapterFault.Unauthorized => false
-    }
-    if !main_write_ok {
-        fail .AdapterOperationFailed
-    }
+    persist_main_head_snapshot(mut adapter, main_head, main_snapshot)?
 
     let heads = store.list_heads(folder_id, owner_id)?
     let outcomes: Vec<HeadSyncOutcome> = Vec.new()
@@ -55,13 +62,7 @@ pub fn execute_sync<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
             })
             continue
         }
-        let target_opt: Option<kloks_blood.hydra.HydraHead> = .None
-        for h in heads {
-            if h.head_id == step.target_head_id {
-                target_opt = .Some(h.clone())
-            }
-        }
-        if target_opt is .Some(th) {
+        if find_head_by_id(heads, step.target_head_id) is .Some(th) {
             let outcome = sync_single_secondary(
                 mut store,
                 mut adapter,

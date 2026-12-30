@@ -25,7 +25,7 @@ pub fn verify_artifact_record(
     ()
 }
 
-pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
+priv fn validate_submission_basics(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
     if sub.auth.service_id.trim().len() == 0u64 || sub.auth.auth_token.trim().len() == 0u64 {
         fail KarmaEngineError.new(.UnauthorizedCaller, "Caller service_id and auth_token are required", false)
     }
@@ -46,13 +46,13 @@ pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { Karma
     if sub.max_retries > KARMA_MAX_RETRIES_LIMIT {
         fail KarmaEngineError.new(.InvalidWorkload, "Requested max_retries exceeds limit", false)
     }
+    ()
+}
+
+priv fn validate_submission_secrets(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
     for i in 0..sub.env_vars.len() {
         if kloks_blood.karma.is_secret_like_env(sub.env_vars[i].key, sub.env_vars[i].value) {
-            fail KarmaEngineError.new(
-                .PolicyViolation,
-                "Plaintext secret rejected in env_vars; use secret_refs instead",
-                false,
-            )
+            fail KarmaEngineError.new(.PolicyViolation, "Plaintext secret rejected in env_vars; use secret_refs instead", false)
         }
     }
     for i in 0..sub.secret_refs.len() {
@@ -64,6 +64,10 @@ pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { Karma
             fail KarmaEngineError.new(.PolicyViolation, "Secret reference alias appears to contain a raw credential", false)
         }
     }
+    ()
+}
+
+priv fn validate_submission_routing(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
     if sub.routing.preferred_provider is .Some(pref) {
         let norm = kloks_blood.karma.normalize_provider_name(pref)
         if kloks_blood.karma.is_excluded_provider(norm) {
@@ -84,5 +88,12 @@ pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { Karma
             fail KarmaEngineError.new(.PolicyViolation, "Repository CI is restricted to repo-scoped workloads", false)
         }
     }
+    ()
+}
+
+pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
+    validate_submission_basics(sub)?
+    validate_submission_secrets(sub)?
+    validate_submission_routing(sub)?
     ()
 }

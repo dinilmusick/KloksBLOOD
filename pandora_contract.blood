@@ -48,19 +48,25 @@ pub struct PandoraError {
     pub retryable: bool
 }
 
-pub fn PandoraError.new(kind: PandoraErrorKind, message: str) -> PandoraError {
-    let code = match kind {
-        .InvalidRequest => "PANDORA_INVALID_REQUEST"
-        .OwnerAccessDenied => "PANDORA_OWNER_ACCESS_DENIED"
-        .ServiceUnauthorized => "PANDORA_SERVICE_UNAUTHORIZED"
-        .AccountNotFound => "PANDORA_ACCOUNT_NOT_FOUND"
-        .AccountAlreadyExists => "PANDORA_ACCOUNT_ALREADY_EXISTS"
-        .AccountDisabled => "PANDORA_ACCOUNT_DISABLED"
-        .CredentialNotFound => "PANDORA_CREDENTIAL_NOT_FOUND"
-        .CredentialExpired => "PANDORA_CREDENTIAL_EXPIRED"
-        .CredentialRevoked => "PANDORA_CREDENTIAL_REVOKED"
-        .InvalidCredential => "PANDORA_INVALID_CREDENTIAL"
-        .InsufficientScope => "PANDORA_INSUFFICIENT_SCOPE"
+priv fn pandora_auth_error_code(kind: PandoraErrorKind) -> Option<str> {
+    match kind {
+        .InvalidRequest => .Some("PANDORA_INVALID_REQUEST")
+        .OwnerAccessDenied => .Some("PANDORA_OWNER_ACCESS_DENIED")
+        .ServiceUnauthorized => .Some("PANDORA_SERVICE_UNAUTHORIZED")
+        .AccountNotFound => .Some("PANDORA_ACCOUNT_NOT_FOUND")
+        .AccountAlreadyExists => .Some("PANDORA_ACCOUNT_ALREADY_EXISTS")
+        .AccountDisabled => .Some("PANDORA_ACCOUNT_DISABLED")
+        .CredentialNotFound => .Some("PANDORA_CREDENTIAL_NOT_FOUND")
+        .CredentialExpired => .Some("PANDORA_CREDENTIAL_EXPIRED")
+        .CredentialRevoked => .Some("PANDORA_CREDENTIAL_REVOKED")
+        .InvalidCredential => .Some("PANDORA_INVALID_CREDENTIAL")
+        .InsufficientScope => .Some("PANDORA_INSUFFICIENT_SCOPE")
+        _ => .None
+    }
+}
+
+priv fn pandora_infra_error_code(kind: PandoraErrorKind) -> str {
+    match kind {
         .GrantNotFound => "PANDORA_GRANT_NOT_FOUND"
         .GrantExpired => "PANDORA_GRANT_EXPIRED"
         .GrantRevoked => "PANDORA_GRANT_REVOKED"
@@ -72,12 +78,16 @@ pub fn PandoraError.new(kind: PandoraErrorKind, message: str) -> PandoraError {
         .ProviderVerificationFailed => "PANDORA_PROVIDER_VERIFICATION_FAILED"
         .UnsupportedProvider => "PANDORA_UNSUPPORTED_PROVIDER"
         .DuplicateRequest => "PANDORA_DUPLICATE_REQUEST"
-        .Conflict => "PANDORA_CONFLICT"
+        _ => "PANDORA_CONFLICT"
     }
-    let retryable = match kind {
-        .StorageFailure | .ProviderVerificationFailed => true
-        _ => false
+}
+
+pub fn PandoraError.new(kind: PandoraErrorKind, message: str) -> PandoraError {
+    let code = match pandora_auth_error_code(kind) {
+        .Some(c) => c
+        .None => pandora_infra_error_code(kind)
     }
+    let retryable = kind == .StorageFailure || kind == .ProviderVerificationFailed
     PandoraError {
         kind: kind
         code: code

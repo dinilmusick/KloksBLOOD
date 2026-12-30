@@ -60,83 +60,21 @@ impl HeadStorageAdapter for MemoryHeadStorageAdapter {
         if target_shard_ids.is_empty() {
             fail .TransientFailure
         }
-
-        // Check one-shot failure injection
-        for rule in mut adapter.fail_once_rules {
-            if !rule.consumed && rule.head_id == target_head_id {
-                rule.consumed = true
-                fail .TransientFailure
-            }
-        }
-
+        check_fail_once_rule(mut adapter, target_head_id)?
         let total = source_snapshot.assets.len()
         let start = if resume_from_index > total { total } else { resume_from_index }
-
-        // Check one-shot interruption injection
-        let interrupt_at: Option<u64> = .None
-        for ir in mut adapter.interrupt_rules {
-            if !ir.consumed && ir.head_id == target_head_id {
-                ir.consumed = true
-                interrupt_at = .Some(ir.stop_after_count)
-            }
-        }
-
-        // Start from existing partial assets if resuming, else fresh list
-        let copied: Vec<kloks_blood.hydra.HydraAsset> = Vec.new()
-        if start > 0u64 {
-            if adapter.find_replica_idx(target_head_id) is .Some(ridx) {
-                let keep = if start > adapter.replicas[ridx].assets.len() {
-                    adapter.replicas[ridx].assets.len()
-                } else {
-                    start
-                }
-                for i in 0..keep {
-                    copied.push(adapter.replicas[ridx].assets[i].clone())
-                }
-            } else {
-                for i in 0..start {
-                    copied.push(source_snapshot.assets[i].clone())
-                }
-            }
-        }
-
+        let interrupt_at = consume_interrupt_rule(mut adapter, target_head_id)
+        let copied = load_resume_prefix(adapter, target_head_id, source_snapshot, start)
         let last_id: Option<str> = if copied.len() > 0u64 {
             .Some(copied[copied.len() - 1u64].asset_id.clone())
         } else {
             .None
         }
-
         let transferred_this_batch = 0u64
         for i in start..total {
             if interrupt_at is .Some(limit) {
                 if transferred_this_batch >= limit {
-                    // Save partial progress and return interrupted result
-                    let partial_cs = kloks_blood.hydra.compute_manifest_checksum(copied)
-                    let count_now = copied.len()
-                    match adapter.find_replica_idx(target_head_id) {
-                        .Some(idx) => {
-                            adapter.replicas[idx].shard_ids = target_shard_ids.clone()
-                            adapter.replicas[idx].checksum = partial_cs
-                            adapter.replicas[idx].assets = move copied
-                        }
-                        .None => {
-                            adapter.replicas.push(StoredHeadReplica {
-                                head_id: target_head_id.clone()
-                                shard_ids: target_shard_ids.clone()
-                                version: 0u64
-                                checksum: partial_cs
-                                assets: move copied
-                            })
-                        }
-                    }
-                    return TransferBatchResult {
-                        transferred_count: count_now
-                        total_count: total
-                        completed: false
-                        last_asset_id: last_id
-                        written_checksum: .None
-                        error_message: .Some("transfer interrupted mid-sync")
-                    }
+                    return finalize_interrupted_sync(mut adapter, target_head_id, target_shard_ids, move copied, total, last_id)
                 }
             }
             let a = source_snapshot.assets[i].clone()
@@ -144,35 +82,7 @@ impl HeadStorageAdapter for MemoryHeadStorageAdapter {
             copied.push(move a)
             transferred_this_batch = transferred_this_batch + 1u64
         }
-
-        let final_cs = kloks_blood.hydra.compute_manifest_checksum(copied)
-        let final_count = copied.len()
-        match adapter.find_replica_idx(target_head_id) {
-            .Some(idx) => {
-                adapter.replicas[idx].shard_ids = target_shard_ids.clone()
-                adapter.replicas[idx].version = source_snapshot.version
-                adapter.replicas[idx].checksum = final_cs.clone()
-                adapter.replicas[idx].assets = move copied
-            }
-            .None => {
-                adapter.replicas.push(StoredHeadReplica {
-                    head_id: target_head_id.clone()
-                    shard_ids: target_shard_ids.clone()
-                    version: source_snapshot.version
-                    checksum: final_cs.clone()
-                    assets: move copied
-                })
-            }
-        }
-
-        TransferBatchResult {
-            transferred_count: final_count
-            total_count: total
-            completed: true
-            last_asset_id: last_id
-            written_checksum: .Some(final_cs)
-            error_message: .None
-        }
+        finalize_completed_sync(mut adapter, target_head_id, target_shard_ids, source_snapshot.version, move copied, total, last_id)
     }
 
     fn read_head_checksum(adapter: MemoryHeadStorageAdapter, head_id: str) -> Option<str> {

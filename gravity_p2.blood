@@ -49,57 +49,66 @@ fn find_attr_index(attrs: Vec<MagniAttr>, field_name: str) -> Option<u64> {
     .None
 }
 
-pub fn MagniScorer.score(scorer: MagniScorer, candidate: MagniCandidate) -> MagniScoredItem fails { GravityError } {
-    if candidate.id.trim().len() == 0u64 {
-        fail .InvalidCandidateId
+priv fn unwrap_default_score(default_score: Option<f64>) -> f64 fails { GravityError } {
+    match default_score {
+        .Some(ds) => ds
+        .None => fail .MissingField
     }
+}
+
+priv fn score_enum_field(
+    attrs: Vec<MagniAttr>,
+    name: str,
+    entries: Vec<MagniEnumEntry>,
+    default_score: Option<f64>,
+) -> f64 fails { GravityError } {
+    match find_attr_index(attrs, name) {
+        .Some(idx) => match attrs[idx].value {
+            .EnumVal(label) => {
+                for j in 0..entries.len() {
+                    if entries[j].label == label { return entries[j].score }
+                }
+                fail .UnknownEnumValue
+            }
+            _ => fail .UnknownEnumValue
+        }
+        .None => unwrap_default_score(default_score)?
+    }
+}
+
+priv fn score_number_field(
+    attrs: Vec<MagniAttr>,
+    name: str,
+    min_val: f64,
+    max_val: f64,
+    clamp: bool,
+    default_score: Option<f64>,
+) -> f64 fails { GravityError } {
+    match find_attr_index(attrs, name) {
+        .Some(idx) => match attrs[idx].value {
+            .NumberVal(val) => {
+                if !clamp && (val < min_val || val > max_val) { fail .NumberOutOfRange }
+                clamp01((val - min_val) / (max_val - min_val))
+            }
+            _ => fail .NumberOutOfRange
+        }
+        .None => unwrap_default_score(default_score)?
+    }
+}
+
+pub fn MagniScorer.score(scorer: MagniScorer, candidate: MagniCandidate) -> MagniScoredItem fails { GravityError } {
+    if candidate.id.trim().len() == 0u64 { fail .InvalidCandidateId }
     let total_weight = 0.0f64
     let weighted_sum = 0.0f64
-
     for i in 0..scorer.fields.len() {
         match scorer.fields[i] {
             .EnumField { name, entries, weight, default_score } => {
-                let raw = match find_attr_index(candidate.attrs, name) {
-                    .Some(idx) => match candidate.attrs[idx].value {
-                        .EnumVal(label) => {
-                            let found = for j in 0..entries.len() {
-                                if entries[j].label == label {
-                                    break Option<f64>.Some(entries[j].score)
-                                }
-                            } else {
-                                .None
-                            }
-                            match found {
-                                .Some(s) => s
-                                .None => fail .UnknownEnumValue
-                            }
-                        }
-                        _ => fail .UnknownEnumValue
-                    }
-                    .None => match default_score {
-                        .Some(ds) => ds
-                        .None => fail .MissingField
-                    }
-                }
+                let raw = score_enum_field(candidate.attrs, name, entries, default_score)?
                 total_weight = total_weight + weight
                 weighted_sum = weighted_sum + (raw * weight)
             }
             .NumberField { name, min_val, max_val, weight, clamp, default_score } => {
-                let raw = match find_attr_index(candidate.attrs, name) {
-                    .Some(idx) => match candidate.attrs[idx].value {
-                        .NumberVal(val) => {
-                            if !clamp && (val < min_val || val > max_val) {
-                                fail .NumberOutOfRange
-                            }
-                            clamp01((val - min_val) / (max_val - min_val))
-                        }
-                        _ => fail .NumberOutOfRange
-                    }
-                    .None => match default_score {
-                        .Some(ds) => ds
-                        .None => fail .MissingField
-                    }
-                }
+                let raw = score_number_field(candidate.attrs, name, min_val, max_val, clamp, default_score)?
                 total_weight = total_weight + weight
                 weighted_sum = weighted_sum + (raw * weight)
             }
@@ -109,27 +118,15 @@ pub fn MagniScorer.score(scorer: MagniScorer, candidate: MagniCandidate) -> Magn
                         .BoolVal(b) => if b { true_score } else { false_score }
                         _ => fail .MissingField
                     }
-                    .None => match default_score {
-                        .Some(ds) => ds
-                        .None => fail .MissingField
-                    }
+                    .None => unwrap_default_score(default_score)?
                 }
                 total_weight = total_weight + weight
                 weighted_sum = weighted_sum + (raw * weight)
             }
         }
     }
-
-    let final_score = if total_weight > 0.0f64 {
-        clamp01(weighted_sum / total_weight)
-    } else {
-        0.0f64
-    }
-
-    MagniScoredItem {
-        id: candidate.id.clone()
-        score: final_score
-    }
+    let final_score = if total_weight > 0.0f64 { clamp01(weighted_sum / total_weight) } else { 0.0f64 }
+    MagniScoredItem { id: candidate.id.clone(), score: final_score }
 }
 
 pub fn MagniScorer.score_many(
