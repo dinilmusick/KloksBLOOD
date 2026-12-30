@@ -1,0 +1,198 @@
+namespace kloks_blood.techne_tests
+
+// Techne Test Suite Part 2: Nested Workflows, Transitive Cycle Detection,
+// Revision Pinning, Fan-In Merge Strategies, Checkpoints, Resume, Rerun,
+// Cancellation Propagation, and Non-Idempotent Retry Blocking.
+
+struct FlakyTestExecutor {
+    pub fail_node_id: str
+    pub fail_times: u64
+    pub retryable_error: bool
+    pub call_count: u64
+}
+
+impl kloks_blood.techne_adapter_registry.WorkflowNodeExecutor for FlakyTestExecutor {
+    fn execute_node(
+        mut exec: Self,
+        ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    ) -> kloks_blood.techne_adapter_registry.AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError } {
+        if ctx.node.node_id == exec.fail_node_id && exec.call_count < exec.fail_times {
+            exec.call_count = exec.call_count + 1u64
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .ExecutionFailed,
+                "transient node error",
+                ctx.node.node_id,
+                exec.retryable_error,
+            )
+        }
+        let outs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+        let in_val = match kloks_blood.techne_contract.find_kv_value(ctx.inputs, "input") {
+            .Some(v) => v
+            .None => "ok"
+        }
+        outs.push(kloks_blood.techne_contract.KeyValueEntry {
+            key: "output"
+            value: "${ctx.node.node_id}:${in_val}"
+        })
+        kloks_blood.techne_adapter_registry.AdapterExecutionOutput {
+            status: "succeeded"
+            outputs: outs
+            artifact_refs: Vec.new()
+            summary: "ok"
+            redacted: false
+        }
+    }
+}
+
+test "techne executes nested workflow with typed mappings and pinned revision" {
+    let store = kloks_blood.techne_store.InMemoryWorkflowStore.new()
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    kloks_blood.techne_adapter_registry.register_default_kloks_adapters(mut reg)?
+    let exec = FlakyTestExecutor { fail_node_id: "", fail_times: 0u64, retryable_error: false, call_count: 0u64 }
+
+    let child = make_base_workflow("wf-child", "owner-1")
+    let _popped = child.nodes.pop()?
+    child.edges = Vec.new()
+    let child_v1 = store.save_definition(child, .None)?
+    assert child_v1.revision == 1u64
+
+    let invoke_node = make_simple_node("call_child", "workflow_invoke", "invoke")
+    invoke_node.target_workflow_id = .Some("wf-child")
+    invoke_node.pinned_revision = .Some(1u64)
+    invoke_node.input_mappings.push(kloks_blood.techne_contract.PortMapping {
+        source_field: "msg"
+        target_field: "input"
+        expected_type: .String
+        default_value: .Some("fallback")
+    })
+    invoke_node.output_mappings.push(kloks_blood.techne_contract.PortMapping {
+        source_field: "output"
+        target_field: "child_result"
+        expected_type: .String
+        default_value: .None
+    })
+    let parent = make_base_workflow("wf-parent", "owner-1")
+    parent.nodes = Vec.new()
+    parent.nodes.push(invoke_node)
+    parent.edges = Vec.new()
+    let _p = store.save_definition(parent, .None)?
+
+    let run_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    run_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "msg", value: "hello" })
+    let run = kloks_blood.techne_execution.execute_workflow_pinned(
+        mut store,
+        reg,
+        mut exec,
+        kloks_blood.techne_execution.WorkflowExecuteRequest {
+            run_id: "run-parent-1"
+            workflow_id: "wf-parent"
+            owner_id: "owner-1"
+            inputs: run_inputs
+            confirmed: true
+            now_ms: 3000u64
+            credential_ref: .None
+            parent_run_id: .None
+            nesting_depth: 0u64
+        },
+        .None,
+    )?
+    assert run.status == .Completed
+    assert run.child_run_ids.len() == 1u64
+    assert run.provenance.len() == 1u64
+    assert run.provenance[0].callee_revision == 1u64
+    let res_val = kloks_blood.techne_contract.find_kv_value(run.outputs, "child_result")
+    assert res_val is .Some(_)
+}
+
+test "techne detects transitive nested workflow cycle A -> B -> A" {
+    let store = kloks_blood.techne_store.InMemoryWorkflowStore.new()
+    let wf_b = make_base_workflow("wf-b", "owner-1")
+    let n_ba = make_simple_node("call_a", "workflow_invoke", "invoke")
+    n_ba.target_workflow_id = .Some("wf-a")
+    wf_b.nodes = Vec.new()
+    wf_b.nodes.push(n_ba)
+    wf_b.edges = Vec.new()
+    let _sb = store.save_definition(wf_b, .None)?
+
+    let wf_a = make_base_workflow("wf-a", "owner-1")
+    let n_ab = make_simple_node("call_b", "workflow_invoke", "invoke")
+    n_ab.target_workflow_id = .Some("wf-b")
+    wf_a.nodes = Vec.new()
+    wf_a.nodes.push(n_ab)
+    wf_a.edges = Vec.new()
+    let _sa = store.save_definition(wf_a, .None)?
+
+    let saw_cycle = try {
+        let _r = kloks_blood.techne_composition.resolve_and_validate_nested(store, wf_a, "owner-1", 4000u64)?
+        false
+    } catch {
+        e => e.code == .TransitiveCycleDetected
+    }
+    assert saw_cycle
+}
+
+test "techne retry guard blocks non-idempotent retry and resume completes from checkpoint" {
+    let store = kloks_blood.techne_store.InMemoryWorkflowStore.new()
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    kloks_blood.techne_adapter_registry.register_default_kloks_adapters(mut reg)?
+    let wf = make_base_workflow("wf-retry", "owner-1")
+    wf.nodes[1].retry_policy = kloks_blood.techne_contract.NodeRetryPolicy {
+        max_attempts: 3u64
+        idempotent_safe: false
+        backoff_ms: 10u64
+    }
+    let _s = store.save_definition(wf, .None)?
+
+    let exec = FlakyTestExecutor { fail_node_id: "n2", fail_times: 1u64, retryable_error: true, call_count: 0u64 }
+    let blocked = try {
+        let _r = kloks_blood.techne_execution.execute_workflow_pinned(
+            mut store,
+            reg,
+            mut exec,
+            kloks_blood.techne_execution.WorkflowExecuteRequest {
+                run_id: "run-retry-1"
+                workflow_id: "wf-retry"
+                owner_id: "owner-1"
+                inputs: Vec.new()
+                confirmed: true
+                now_ms: 5000u64
+                credential_ref: .None
+                parent_run_id: .None
+                nesting_depth: 0u64
+            },
+            .None,
+        )?
+        false
+    } catch {
+        e => e.code == .NonIdempotentRetryBlocked
+    }
+    assert blocked
+
+    // Resume from checkpoint now that n1 succeeded and n2 will succeed on next call.
+    let resumed = kloks_blood.techne_execution.resume_workflow_run(
+        mut store,
+        reg,
+        mut exec,
+        "run-retry-1",
+        "owner-1",
+        true,
+        5500u64,
+    )?
+    assert resumed.status == .Completed
+    let view = kloks_blood.techne_execution.build_inspection_view(store, "run-retry-1", "owner-1")?
+    assert view.completed_node_count == 2u64
+    assert view.checkpoint_count >= 2u64
+
+    let rerun = kloks_blood.techne_execution.rerun_workflow_run(
+        mut store,
+        reg,
+        mut exec,
+        "run-retry-1",
+        "run-retry-2",
+        "owner-1",
+        true,
+        6000u64,
+    )?
+    assert rerun.status == .Completed
+    assert rerun.workflow_revision == 1u64
+}
