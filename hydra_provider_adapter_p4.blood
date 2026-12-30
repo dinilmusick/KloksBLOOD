@@ -15,7 +15,7 @@ pub fn cloudflare_discover_storage<
     now_ms: u64,
 ) -> Vec<HydraDiscoveredResource> fails { HydraProviderError } {
     let accounts_resp = try {
-        svc.discover_accounts(account_alias, now_ms)?
+        svc.discover_accounts(account_alias, .None, now_ms)?
     } catch {
         e => fail map_provider_service_error("cloudflare", e)
     }
