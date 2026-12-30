@@ -1,0 +1,180 @@
+namespace kloks_blood.hydra_service
+
+// Karma Computational Workload Bridge & Backup/Recovery Lifecycle Tracking.
+// STRICT BOUNDARY: Karma is used ONLY for generalized computation (bulk data
+// transformation, bulk processing, data analysis, computational integrity
+// verification, archive processing). Routine storage operations (upload,
+// download, list, delete, replicate, mirror, sync, backup, restore) are
+// explicitly rejected from Karma and MUST execute through Hydra + Provider Services.
+
+pub fn is_routine_storage_operation(op_name: str) -> bool {
+    let lower = op_name.to_lowercase()
+    lower == "upload"
+        || lower == "download"
+        || lower == "list"
+        || lower == "delete"
+        || lower == "replicate"
+        || lower == "mirror"
+        || lower == "sync"
+        || lower == "backup"
+        || lower == "restore"
+        || lower == "head_read"
+        || lower == "head_write"
+}
+
+fn map_compute_kind_to_karma(kind: HydraComputeTaskKind) -> kloks_blood.karma.KarmaWorkloadKind {
+    match kind {
+        .ArchiveProcessing => kloks_blood.karma.KarmaWorkloadKind.Artifact
+        _ => kloks_blood.karma.KarmaWorkloadKind.Script
+    }
+}
+
+pub fn HydraService.submit_computational_workload<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    KS: kloks_blood.karma_storage.KarmaStore,
+    KPS: kloks_blood.pandora_storage.PandoraStore,
+    KPK: kloks_blood.pandora_storage.KeyManagementService,
+    KPC: kloks_blood.pandora_storage.VaultCipher,
+    KD: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    mut karma: kloks_blood.karma_engine.KarmaEngine<KS, KPS, KPK, KPC, KD>,
+    req: HydraComputeRequest,
+    auth: kloks_blood.karma_contract.KarmaCallerAuth,
+    now_ms: u64,
+) -> HydraComputeJobRecord fails { HydraServiceError } {
+    if is_routine_storage_operation(req.operation_label.clone()) {
+        fail HydraServiceError.new(
+            .RoutineStorageRejectedFromKarma,
+            "Routine storage operation '${req.operation_label}' must NOT be routed through Karma",
+            .None,
+            false,
+        )
+    }
+    let _ = try {
+        svc.store.get_folder(req.folder_id.clone(), auth.owner_id.clone())?
+    } catch {
+        e => fail map_hydra_domain_error(e)
+    }
+    let input_refs: Vec<kloks_blood.karma_contract.KarmaDataRef> = Vec.new()
+    let mut idx: u64 = 0u64
+    for path in req.input_asset_paths {
+        input_refs.push(kloks_blood.karma_contract.KarmaDataRef {
+            ref_id: "hydra_in_${idx}"
+            uri: "hydra://${req.folder_id}/${path}"
+            media_type: "application/octet-stream"
+            inline_payload: .None
+            sha256_hex: .None
+        })
+        idx = idx + 1u64
+    }
+    let sub = kloks_blood.karma_contract.WorkloadSubmission {
+        auth: auth.clone()
+        idempotency_key: req.idempotency_key
+        workload_kind: map_compute_kind_to_karma(req.task_kind)
+        runtime: req.runtime
+        entrypoint: req.entrypoint
+        source_code: req.source_code
+        input_refs: input_refs
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements.standard()
+        env_vars: Vec.new()
+        secret_refs: Vec.new()
+        required_provider_scopes: Vec.new()
+        expected_artifacts: Vec.new()
+        timeout_ms: req.timeout_ms
+        async_preferred: false
+        max_retries: 0u64
+        routing: kloks_blood.karma_contract.KarmaRoutingConstraints.default()
+    }
+    let res = try {
+        karma.submit_workload(sub, now_ms)?
+    } catch {
+        e => fail HydraServiceError.new(.KarmaExecutionError, "${e.message}", .None, e.retryable)
+    }
+    let rec = HydraComputeJobRecord {
+        job_id: "hjob_${svc.compute_jobs.len() + 1u64}"
+        execution_id: res.execution_id
+        owner_id: auth.owner_id
+        folder_id: req.folder_id
+        task_kind: req.task_kind
+        status: "${res.state}"
+        artifact_count: res.artifacts.len()
+        submitted_ms: now_ms
+        updated_ms: now_ms
+    }
+    svc.compute_jobs.push(rec.clone())
+    rec
+}
+
+pub fn HydraService.consume_karma_result<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    KS: kloks_blood.karma_storage.KarmaStore,
+    KPS: kloks_blood.pandora_storage.PandoraStore,
+    KPK: kloks_blood.pandora_storage.KeyManagementService,
+    KPC: kloks_blood.pandora_storage.VaultCipher,
+    KD: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    karma: kloks_blood.karma_engine.KarmaEngine<KS, KPS, KPK, KPC, KD>,
+    execution_id: str,
+    owner_id: str,
+    now_ms: u64,
+) -> HydraComputeJobRecord fails { HydraServiceError } {
+    let exec = try {
+        karma.get_execution(execution_id.clone(), owner_id.clone())?
+    } catch {
+        e => fail HydraServiceError.new(.KarmaExecutionError, "${e.message}", .None, e.retryable)
+    }
+    let artifacts = try {
+        karma.get_artifacts(execution_id.clone(), owner_id.clone())?
+    } catch {
+        e => fail HydraServiceError.new(.KarmaExecutionError, "${e.message}", .None, e.retryable)
+    }
+    for mut job in svc.compute_jobs {
+        if job.execution_id == execution_id && job.owner_id == owner_id {
+            job.status = "${exec.state}"
+            job.artifact_count = artifacts.len()
+            job.updated_ms = now_ms
+            return job.clone()
+        }
+    }
+    fail HydraServiceError.new(.InvalidInput, "Hydra compute job not found for execution_id", .None, false)
+}
+
+pub fn HydraService.record_backup<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    backup: HydraBackupRecord,
+) -> HydraBackupRecord fails { HydraServiceError } {
+    let _ = try {
+        svc.store.get_folder(backup.folder_id.clone(), backup.owner_id.clone())?
+    } catch {
+        e => fail map_hydra_domain_error(e)
+    }
+    svc.backups.push(backup.clone())
+    backup
+}
+
+pub fn HydraService.record_recovery<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    recovery: HydraRecoveryRecord,
+) -> HydraRecoveryRecord fails { HydraServiceError } {
+    let _ = try {
+        svc.store.get_folder(recovery.folder_id.clone(), recovery.owner_id.clone())?
+    } catch {
+        e => fail map_hydra_domain_error(e)
+    }
+    svc.recoveries.push(recovery.clone())
+    recovery
+}
