@@ -27,7 +27,7 @@ pub fn resolve_cloud_grant<R: kloks_blood.provider_contract.PandoraCredentialRes
     }
     let cred_ref = kloks_blood.provider_contract.PandoraCredentialRef {
         provider_id: provider.provider_id.clone()
-        account_alias: alias
+        account_alias: alias.clone()
         account_id: .None
         requested_scopes: provider.required_scopes.clone()
     }
@@ -107,7 +107,7 @@ pub fn execute_cloud_inference<R: kloks_blood.provider_contract.PandoraCredentia
     let comp_toks = if req.max_tokens < 96u64 { req.max_tokens } else { 96u64 }
     let total_toks = (prompt_toks + comp_toks).to_f64()
     let cost = (total_toks / 1000.0f64) * model.cost_per_1k_usd
-    let out = "indra[" + model.provider_id + "/" + model.model_id + "]: completed"
+    let out = "indra[${model.provider_id}/${model.model_id}]: completed"
     let chunks: Vec<str> = Vec.new()
     if req.stream {
         chunks.push(out.clone())
