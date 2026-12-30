@@ -66,7 +66,7 @@ fn setup_hydra_service(
         "hydra-kms-key-001", "hydra-test-master-key-material-32bytes", now_ms,
     )
     let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
-    let mut pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
+    let pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
     let _ = pandora.register_service(
         kloks_blood.pandora_contract.RegisterServiceRequest {
             service_id: "hydra-service"
@@ -131,7 +131,7 @@ test "hydra pandora multi-account discovery and owner isolation" {
 }
 
 test "hydra pandora scoped grant lifecycle expiry and revocation" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     let sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("b2-primary")
     let access = svc.request_storage_grant(
         hydra_auth(), "backblaze", sel, "bucket_ops", ["listBuckets"], 5000u64, .None, 1000u64,
