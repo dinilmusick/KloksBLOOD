@@ -16,7 +16,7 @@ test "mycelium alpha scaling backpressure graceful shutdown and differentiated e
         false
     } catch {
         kloks_blood.mycelium_contract.MyceliumError.ServiceStarting => true
-        _ => false
+        e => fail e
     }
     assert starting_err
 
