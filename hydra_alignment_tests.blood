@@ -44,8 +44,8 @@ fn register_hydra_account(
         kloks_blood.pandora_contract.RegisterCredentialRequest {
             owner_id: owner_id.clone()
             account_id: acc.account_id
-            secret_value: secret_val
-            secondary_secret: secondary
+            secret_value: secret_val.clone()
+            secondary_secret: secondary.clone()
             scopes: move scopes
             expires_at_ms: .Some(now_ms + 36000000u64)
         },
@@ -107,7 +107,7 @@ fn setup_hydra_service(
     )?
     register_hydra_account(mut pandora, "owner-2", "backblaze", "b2-owner2", "mock_o2_k", .Some("mock_o2_s"), ["listBuckets"], now_ms)?
     let store = kloks_blood.hydra.HydraStore.new()
-    let gravity = kloks_blood.hydra_service.build_default_storage_gravity(.DeterministicArgmax)?
+    let gravity = kloks_blood.hydra_service.build_default_storage_gravity(.HighestScore)?
     kloks_blood.hydra_service.HydraService.new(move store, move pandora, move gravity, "hydra-service")
 }
 
@@ -137,7 +137,7 @@ test "hydra pandora scoped grant lifecycle expiry and revocation" {
         hydra_auth(), "backblaze", sel, "bucket_ops", ["listBuckets"], 5000u64, .None, 1000u64,
     )?
     assert access.authorized
-    let grant = access.grant.unwrap()
+    let grant = access.grant.get()?
     let val_ok = svc.validate_storage_grant(hydra_auth(), grant.grant_id.clone(), 2000u64)?
     assert val_ok.valid
     let val_exp = svc.validate_storage_grant(hydra_auth(), grant.grant_id.clone(), 9000u64)?
