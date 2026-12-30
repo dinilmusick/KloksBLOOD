@@ -145,7 +145,7 @@ pub fn backblaze_multipart_upload<
         sha1s.push(uploaded_part.data.contentSha1.clone())
     }
     let finished = try {
-        svc.finish_large_file(account_alias, file_id, move sha1s, now_ms)?
+        svc.finish_large_file(account_alias, file_id, sha1s, now_ms)?
     } catch {
         e => fail map_provider_service_error("backblaze", e)
     }
