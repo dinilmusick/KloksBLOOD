@@ -1,0 +1,188 @@
+namespace kloks_blood.christos_graph
+
+// Christos Graph Part 1: Vision & Goal Knowledge Graph Validation,
+// Containment Hierarchy, Cycle Detection, and Node/Edge Mutations.
+
+pub fn find_node_index(graph: kloks_blood.christos_contract.BrainGraphSlice, node_id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < graph.nodes.len() {
+        if graph.nodes[i].node_id == node_id { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn find_edge_index(graph: kloks_blood.christos_contract.BrainGraphSlice, edge_id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < graph.edges.len() {
+        if graph.edges[i].edge_id == edge_id { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn has_path_between(
+    graph: kloks_blood.christos_contract.BrainGraphSlice,
+    start_id: str,
+    target_id: str,
+) -> bool {
+    if start_id == target_id { return true }
+    let visited: Vec<str> = Vec.new()
+    let stack: Vec<str> = Vec.new()
+    stack.push(start_id.clone())
+    while stack.len() > 0u64 {
+        let cur = stack[stack.len() - 1u64].clone()
+        let _ = stack.pop() ?? ""
+        if cur == target_id { return true }
+        if !kloks_blood.christos_contract.contains_str(visited, cur) {
+            visited.push(cur.clone())
+            let i: u64 = 0u64
+            while i < graph.edges.len() {
+                if graph.edges[i].source_node_id == cur {
+                    stack.push(graph.edges[i].target_node_id.clone())
+                }
+                i = i + 1u64
+            }
+        }
+    }
+    false
+}
+
+pub fn validate_node_hierarchy(
+    graph: kloks_blood.christos_contract.BrainGraphSlice,
+    node: kloks_blood.christos_contract.BrainGraphNode,
+) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    if node.node_id.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.InvalidInput, "graph node_id must not be empty", false)
+    }
+    if node.title.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidInput, node.node_id, "graph node title must not be empty", false)
+    }
+    match node.parent_vision_id {
+        .Some(pid) => {
+            if pid == node.node_id {
+                fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, node.node_id, "node cannot be its own parent vision", false)
+            }
+            match find_node_index(graph, pid) {
+                .Some(pidx) => {
+                    if graph.nodes[pidx].kind != .Vision {
+                        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, node.node_id, "parent_vision_id must reference a Vision node", false)
+                    }
+                }
+                .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, node.node_id, "parent_vision_id does not exist in brain graph", false)
+            }
+        }
+        .None => ()
+    }
+    if node.workflow_binding is .Some {
+        if node.kind != .Goal {
+            fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, node.node_id, "only Goal nodes may carry a workflow_binding", false)
+        }
+    }
+}
+
+pub fn upsert_graph_node(
+    mut graph: kloks_blood.christos_contract.BrainGraphSlice,
+    node: kloks_blood.christos_contract.BrainGraphNode,
+) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    validate_node_hierarchy(graph, node)?
+    let cloned = kloks_blood.christos_contract.clone_graph_node(node)
+    match find_node_index(graph, cloned.node_id) {
+        .Some(idx) => { graph.nodes[idx] = cloned }
+        .None => { graph.nodes.push(cloned) }
+    }
+}
+
+pub fn remove_graph_node(
+    mut graph: kloks_blood.christos_contract.BrainGraphSlice,
+    node_id: str,
+) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    match find_node_index(graph, node_id) {
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, node_id, "graph node not found", false)
+        .Some(_) => ()
+    }
+    let i: u64 = 0u64
+    while i < graph.nodes.len() {
+        match graph.nodes[i].parent_vision_id {
+            .Some(pid) => {
+                if pid == node_id {
+                    fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, node_id, "cannot remove Vision node while child Goals reference it", false)
+                }
+            }
+            .None => ()
+        }
+        i = i + 1u64
+    }
+    let next_nodes: Vec<kloks_blood.christos_contract.BrainGraphNode> = Vec.new()
+    let ni: u64 = 0u64
+    while ni < graph.nodes.len() {
+        if graph.nodes[ni].node_id != node_id {
+            next_nodes.push(kloks_blood.christos_contract.clone_graph_node(graph.nodes[ni]))
+        }
+        ni = ni + 1u64
+    }
+    let next_edges: Vec<kloks_blood.christos_contract.BrainGraphEdge> = Vec.new()
+    let ei: u64 = 0u64
+    while ei < graph.edges.len() {
+        let e = graph.edges[ei]
+        if e.source_node_id != node_id && e.target_node_id != node_id {
+            next_edges.push(kloks_blood.christos_contract.BrainGraphEdge {
+                edge_id: e.edge_id.clone(), source_node_id: e.source_node_id.clone(),
+                target_node_id: e.target_node_id.clone(), relation: e.relation.clone(), weight: e.weight,
+            })
+        }
+        ei = ei + 1u64
+    }
+    graph.nodes = next_nodes
+    graph.edges = next_edges
+}
+
+pub fn connect_graph_nodes(
+    mut graph: kloks_blood.christos_contract.BrainGraphSlice,
+    edge: kloks_blood.christos_contract.BrainGraphEdge,
+) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    if edge.edge_id.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.InvalidInput, "edge_id must not be empty", false)
+    }
+    if edge.source_node_id == edge.target_node_id {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.GraphCycleDetected, edge.edge_id, "self-loop edge is not allowed", false)
+    }
+    if find_node_index(graph, edge.source_node_id) is .None || find_node_index(graph, edge.target_node_id) is .None {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, edge.edge_id, "edge source or target node not found", false)
+    }
+    if find_edge_index(graph, edge.edge_id) is .Some {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.AlreadyExists, edge.edge_id, "edge_id already exists", false)
+    }
+    if has_path_between(graph, edge.target_node_id, edge.source_node_id) {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.GraphCycleDetected, edge.edge_id, "edge would introduce a cycle in the brain graph", false)
+    }
+    graph.edges.push(kloks_blood.christos_contract.BrainGraphEdge {
+        edge_id: edge.edge_id.clone()
+        source_node_id: edge.source_node_id.clone()
+        target_node_id: edge.target_node_id.clone()
+        relation: if edge.relation.trim().len() > 0u64 { edge.relation.trim().clone() } else { "relates_to" }
+        weight: kloks_blood.christos_contract.clamp_f64(edge.weight, 0.0f64, 1.0f64)
+    })
+}
+
+pub fn disconnect_graph_edge(
+    mut graph: kloks_blood.christos_contract.BrainGraphSlice,
+    edge_id: str,
+) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    if find_edge_index(graph, edge_id) is .None {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, edge_id, "graph edge not found", false)
+    }
+    let next: Vec<kloks_blood.christos_contract.BrainGraphEdge> = Vec.new()
+    let i: u64 = 0u64
+    while i < graph.edges.len() {
+        let e = graph.edges[i]
+        if e.edge_id != edge_id {
+            next.push(kloks_blood.christos_contract.BrainGraphEdge {
+                edge_id: e.edge_id.clone(), source_node_id: e.source_node_id.clone(),
+                target_node_id: e.target_node_id.clone(), relation: e.relation.clone(), weight: e.weight,
+            })
+        }
+        i = i + 1u64
+    }
+    graph.edges = next
+}
