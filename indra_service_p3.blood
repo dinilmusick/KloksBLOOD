@@ -1,0 +1,122 @@
+namespace kloks_blood.indra_service
+
+// Indra Structured & Transport-Backed Inference Orchestration (Part 3).
+// Extends IndraService cleanly through its own public boundary to support
+// concrete StructuredOutputSchema validation and injectable HttpTransport
+// cloud execution while reusing discovery, scoring, Gravity routing, and
+// privacy-safe observability.
+
+@derive(Show)
+pub struct IndraStructuredInferenceResult {
+    pub response: kloks_blood.indra_contract.IndraInferenceResponse
+    pub structured_output: Option<kloks_blood.indra_contract.ValidatedStructuredOutput>
+}
+
+priv fn execute_candidate_with_transport<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: IndraService,
+    mut transport: T,
+    resolver: R,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    opts: kloks_blood.indra_contract.IndraStructuredInferenceOptions,
+) -> kloks_blood.indra_providers.CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
+    if model.provider_kind.is_local() {
+        return invoke_poseidon_candidate(mut svc, model, req)?
+    }
+    let prov = match svc.registry.find_provider(model.provider_id) {
+        .Some(p) => p
+        .None => fail kloks_blood.indra_contract.IndraError.new(
+            .NoCompatibleProvider,
+            "Selected cloud provider is not registered",
+            .Some(model.provider_id.clone()),
+            false,
+        )
+    }
+    kloks_blood.indra_providers.execute_cloud_inference_with_transport(
+        mut transport,
+        resolver,
+        prov,
+        model,
+        req,
+        opts,
+    )?
+}
+
+/// Executes an Indra inference request using an injected HttpTransport for cloud
+/// providers and validates structured JSON output against opts.structured_output_schema
+/// before returning success.
+pub fn IndraService.infer_structured_with_transport<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: IndraService,
+    mut transport: T,
+    resolver: R,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    opts: kloks_blood.indra_contract.IndraStructuredInferenceOptions,
+) -> IndraStructuredInferenceResult fails { kloks_blood.indra_contract.IndraError } {
+    if opts.cancelled {
+        fail kloks_blood.indra_contract.IndraError.new(.Cancelled, "Inference request was cancelled", .None, false)
+    }
+    if req.prompt.trim().is_empty() || req.max_tokens == 0u64 {
+        fail kloks_blood.indra_contract.IndraError.new(.InvalidRequest, "Prompt and max_tokens must be non-empty", .None, false)
+    }
+    let eff_req = req.clone()
+    if opts.structured_output_schema is .Some(_) {
+        eff_req.requirement.require_structured_output = true
+    }
+    let catalogue = svc.discover_catalogue(eff_req.now_ms)
+    let ranking = svc.rank_candidates(eff_req)
+    let gravity = kloks_blood.indra_scoring.route_candidates_with_gravity(
+        ranking,
+        eff_req.profile,
+        svc.routing_mode,
+        0.5f64,
+        false,
+    )?
+    let primary = match find_model_by_key(catalogue, gravity.selected_candidate_key) {
+        .Some(m) => m
+        .None => fail kloks_blood.indra_contract.IndraError.new(.NoCompatibleModel, "Selected model missing from catalogue", .None, false)
+    }
+    let final_model = primary.clone()
+    let final_gravity = gravity.clone()
+    let exec_res = match try execute_candidate_with_transport(mut svc, mut transport, resolver, primary, eff_req, opts) {
+        .Ok(r) => r
+        .Err(first_err) => {
+            if !eff_req.allow_fallback || !first_err.retryable {
+                fail first_err
+            }
+            let remaining = exclude_candidate_key(ranking, gravity.selected_candidate_key)
+            if remaining.len() == 0u64 { fail first_err }
+            let fb_grav = kloks_blood.indra_scoring.route_candidates_with_gravity(
+                remaining,
+                eff_req.profile,
+                svc.routing_mode,
+                0.5f64,
+                true,
+            )?
+            let fb_model = match find_model_by_key(catalogue, fb_grav.selected_candidate_key) {
+                .Some(m) => m
+                .None => fail first_err
+            }
+            final_model = fb_model.clone()
+            final_gravity = fb_grav
+            execute_candidate_with_transport(mut svc, mut transport, resolver, fb_model, eff_req, opts)?
+        }
+    }
+    let validated: Option<kloks_blood.indra_contract.ValidatedStructuredOutput> = match opts.structured_output_schema {
+        .Some(schema) => .Some(kloks_blood.indra_contract.validate_structured_json_against_schema(
+            exec_res.output_text,
+            schema,
+        )?)
+        .None => .None
+    }
+    let resp = finalize_inference_response(mut svc, eff_req, final_model, final_gravity, exec_res, move ranking)
+    IndraStructuredInferenceResult {
+        response: resp
+        structured_output: validated
+    }
+}
