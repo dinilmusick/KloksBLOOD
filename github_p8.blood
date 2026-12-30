@@ -1,0 +1,40 @@
+namespace kloks_blood.github
+
+pub fn GitHubService.list_artifacts<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitHubArtifact>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/repos/$owner/$repo/actions/artifacts",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "github.list_artifacts",
+        account_alias,
+        scopes_one("actions:read"),
+        .Get,
+        path,
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<GitHubArtifactsEnvelope>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_page_info(exec.response.headers, page, .Some(env.total_count))
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.artifacts
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}

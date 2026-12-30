@@ -1,0 +1,102 @@
+namespace kloks_blood.klev
+
+/// Entity-agnostic non-symmetric cleaving with `Any`/`All` multi-parameter thresholds,
+/// priority-ordered cleave point rules, overshoot bounds, and zone fallback policies.
+pub fn cleave_non_symmetric_span(
+    total_length: u64,
+    cfg: KlevNonSymmetricConfig,
+    candidates: Vec<KlevCandidatePoint>,
+    rules: Vec<KlevTagRule>,
+) -> Vec<KlevFragmentSpan> fails { KlevError } {
+    validate_non_symmetric_config(cfg)?
+    let out: Vec<KlevFragmentSpan> = Vec.new()
+    if total_length == 0u64 {
+        return move out
+    }
+
+    let base_thresh = max_enabled_threshold(cfg)
+    let overshoot_budget = base_thresh * cfg.max_zone_overshoot_ratio
+    let cursor = 0u64
+    let frag_idx = 0u64
+
+    while cursor < total_length {
+        let zone_start: Option<u64> = .None
+        let cut_pos: Option<u64> = .None
+        let cut_rule: Option<str> = .None
+        let cut_reason = "tail"
+
+        for i in 0..candidates.len() {
+            let p = candidates[i].position
+            if p <= cursor || p >= total_length {
+                continue
+            }
+            let span_len = (p - cursor).to_f64()
+            if zone_start is .None {
+                if zone_thresholds_met(span_len, cfg) {
+                    zone_start = .Some(p)
+                }
+            }
+            if zone_start is .Some(zs) {
+                let matched = match_best_rule(candidates[i], rules)
+                if matched is .Some(rid) {
+                    cut_pos = .Some(p)
+                    cut_rule = .Some(rid)
+                    cut_reason = "zone_rule_match"
+                    break
+                }
+                let overshoot = (p - zs).to_f64()
+                if overshoot >= overshoot_budget {
+                    match cfg.fallback_policy {
+                        .CutAtZoneStart => {
+                            cut_pos = .Some(zs)
+                            cut_reason = "fallback_zone_start"
+                            break
+                        }
+                        .CutAtMaxOvershoot => {
+                            cut_pos = .Some(p)
+                            cut_reason = "fallback_max_overshoot"
+                            break
+                        }
+                        .DeferToEnd => {
+                            // Continue scanning; if no rule matches, cut at total_length.
+                            ()
+                        }
+                    }
+                }
+            }
+        }
+
+        let next_end = match cut_pos {
+            .Some(cp) => cp
+            .None => total_length
+        }
+        out.push(KlevFragmentSpan {
+            index: frag_idx
+            start: cursor
+            end: next_end
+            reason: cut_reason
+            matched_rule_id: cut_rule
+        })
+        cursor = next_end
+        frag_idx += 1u64
+    }
+
+    move out
+}
+
+/// Convenience helper: cleave a raw byte slice into owned `Vec<u8>` fragments using computed spans.
+pub fn slice_bytes_by_spans(data: [u8], spans: Vec<KlevFragmentSpan>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = Vec.new()
+    for i in 0..spans.len() {
+        let frag: Vec<u8> = Vec.new()
+        let start = spans[i].start
+        let end = if spans[i].end > data.len() { data.len() } else { spans[i].end }
+        let idx = start
+        while idx < end {
+            frag.push(data[idx])
+            idx += 1u64
+        }
+        out.push(move frag)
+    }
+    move out
+}

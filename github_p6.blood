@@ -1,0 +1,148 @@
+namespace kloks_blood.github
+
+pub fn GitHubService.create_pull_request<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    input: CreatePullRequestInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubPullRequest> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "github.create_pull_request",
+        account_alias,
+        scopes_one("repo"),
+        .Post,
+        "/repos/$owner/$repo/pulls",
+        github_headers(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubPullRequest>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitHubService.list_issues<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    state: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitHubIssue>> fails { kloks_blood.provider_contract.ProviderError } {
+    let base = kloks_blood.provider_http.append_query("/repos/$owner/$repo/issues", "state=$state")
+    let path = kloks_blood.provider_http.append_query(base, kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "github.list_issues",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        path,
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitHubIssue>>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_page_info(exec.response.headers, page, .None)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitHubService.create_issue<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    input: CreateIssueInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubIssue> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "github.create_issue",
+        account_alias,
+        scopes_one("repo"),
+        .Post,
+        "/repos/$owner/$repo/issues",
+        github_headers(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubIssue>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitHubService.list_workflows<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitHubWorkflow>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/repos/$owner/$repo/actions/workflows",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "github.list_workflows",
+        account_alias,
+        scopes_one("actions:read"),
+        .Get,
+        path,
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<GitHubWorkflowsEnvelope>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_page_info(exec.response.headers, page, .Some(env.total_count))
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.workflows
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}

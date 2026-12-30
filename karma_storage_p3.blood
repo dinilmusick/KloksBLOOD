@@ -1,0 +1,165 @@
+namespace kloks_blood.karma_storage
+
+pub fn InMemoryKarmaStore.export_snapshot_json(store: InMemoryKarmaStore) -> str {
+    let execs: Vec<kloks_blood.karma_contract.KarmaExecutionRecord> = Vec.new()
+    for i in 0..store.executions.len() {
+        execs.push(clone_execution_record(store.executions[i]))
+    }
+    let logs: Vec<kloks_blood.karma_contract.KarmaLogEntry> = Vec.new()
+    for i in 0..store.logs.len() {
+        logs.push(clone_log_entry(store.logs[i]))
+    }
+    let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+    for i in 0..store.artifacts.len() {
+        arts.push(clone_artifact_record(store.artifacts[i]))
+    }
+    let evts: Vec<kloks_blood.karma_contract.KarmaQueueEvent> = Vec.new()
+    for i in 0..store.queue_events.len() {
+        evts.push(clone_queue_event(store.queue_events[i]))
+    }
+    let auds: Vec<kloks_blood.karma_contract.KarmaAuditEntry> = Vec.new()
+    for i in 0..store.audits.len() {
+        auds.push(clone_audit_entry(store.audits[i]))
+    }
+    std.json.encode(KarmaStoreSnapshot {
+        executions: move execs
+        logs: move logs
+        artifacts: move arts
+        queue_events: move evts
+        audits: move auds
+    })
+}
+
+pub fn InMemoryKarmaStore.from_snapshot_json(
+    payload: str,
+) -> InMemoryKarmaStore fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let snap = try {
+        std.json.decode<KarmaStoreSnapshot>(payload)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Failed to decode KarmaStoreSnapshot JSON",
+            false,
+        )
+    }
+    InMemoryKarmaStore {
+        executions: move snap.executions
+        logs: move snap.logs
+        artifacts: move snap.artifacts
+        queue_events: move snap.queue_events
+        audits: move snap.audits
+        fail_reads: false
+        fail_writes: false
+        fail_queue: false
+    }
+}
+
+priv fn mem_karma_store_save_execution(
+    mut store: InMemoryKarmaStore,
+    record: kloks_blood.karma_contract.KarmaExecutionRecord,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_writes {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected write failure saving Karma execution record",
+            true,
+        )
+    }
+    for i in 0..store.executions.len() {
+        if store.executions[i].execution_id == record.execution_id {
+            store.executions[i] = clone_execution_record(record)
+            return ()
+        }
+    }
+    store.executions.push(clone_execution_record(record))
+    ()
+}
+
+priv fn mem_karma_store_get_execution(
+    store: InMemoryKarmaStore,
+    execution_id: str,
+) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure loading Karma execution record",
+            true,
+        )
+    }
+    for i in 0..store.executions.len() {
+        if store.executions[i].execution_id == execution_id {
+            return .Some(clone_execution_record(store.executions[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_karma_store_find_by_idempotency(
+    store: InMemoryKarmaStore,
+    owner_id: str,
+    idempotency_key: str,
+) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure checking idempotency key",
+            true,
+        )
+    }
+    for i in 0..store.executions.len() {
+        if store.executions[i].owner_id == owner_id {
+            if store.executions[i].idempotency_key is .Some(k) {
+                if k == idempotency_key {
+                    return .Some(clone_execution_record(store.executions[i]))
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn mem_karma_store_list_executions_by_owner(
+    store: InMemoryKarmaStore,
+    owner_id: str,
+) -> Vec<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure listing executions",
+            true,
+        )
+    }
+    let out: Vec<kloks_blood.karma_contract.KarmaExecutionRecord> = Vec.new()
+    for i in 0..store.executions.len() {
+        if store.executions[i].owner_id == owner_id {
+            out.push(clone_execution_record(store.executions[i]))
+        }
+    }
+    move out
+}
+
+priv fn mem_karma_store_count_executions(store: InMemoryKarmaStore) -> u64 fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure counting executions",
+            true,
+        )
+    }
+    store.executions.len()
+}
+
+priv fn mem_karma_store_append_log(
+    mut store: InMemoryKarmaStore,
+    entry: kloks_blood.karma_contract.KarmaLogEntry,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_writes {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected write failure appending execution log",
+            true,
+        )
+    }
+    store.logs.push(clone_log_entry(entry))
+    ()
+}

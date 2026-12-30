@@ -1,0 +1,157 @@
+namespace kloks_blood.provider_http
+
+pub fn normalize_http_error(
+    provider_id: str,
+    status_code: u64,
+    body: str,
+    rate_limit: kloks_blood.provider_contract.RateLimitInfo,
+    trace_id: str,
+    known_secret: Option<str>,
+) -> kloks_blood.provider_contract.ProviderError {
+    let kind: kloks_blood.provider_contract.ProviderErrorKind = if status_code == 401 {
+        .AuthInvalid
+    } else if status_code == 403 {
+        .PermissionDenied
+    } else if status_code == 404 {
+        .NotFound
+    } else if status_code == 409 {
+        .Conflict
+    } else if status_code == 429 {
+        .RateLimited
+    } else if status_code == 408 {
+        .Timeout
+    } else if status_code >= 400 && status_code < 500 {
+        .BadRequest
+    } else if status_code >= 500 {
+        .ProviderUnavailable
+    } else {
+        .Unknown
+    }
+
+    let retryable = kind == .RateLimited || kind == .ProviderUnavailable || kind == .Timeout
+    let safe_body = kloks_blood.provider_contract.sanitize_diagnostic_text(body, known_secret)
+    let msg = if safe_body.is_empty() {
+        "Provider $provider_id returned HTTP $status_code"
+    } else {
+        "Provider $provider_id returned HTTP $status_code: $safe_body"
+    }
+
+    kloks_blood.provider_contract.ProviderError {
+        kind: kind
+        provider_id: provider_id.clone()
+        status_code: .Some(status_code)
+        provider_code: .Some("http_$status_code")
+        message: msg
+        retryable: retryable
+        retry_after_ms: rate_limit.retry_after_ms
+        trace_id: .Some(trace_id.clone())
+    }
+}
+
+pub fn decode_json<T: std.Json>(
+    provider_id: str,
+    body: str,
+    trace_id: str,
+) -> T fails { kloks_blood.provider_contract.ProviderError } {
+    try {
+        std.json.decode<T>(body)?
+    } catch {
+        std.json.Bad { .. } => fail kloks_blood.provider_contract.ProviderError {
+            kind: .MalformedResponse
+            provider_id: provider_id.clone()
+            status_code: .None
+            provider_code: .Some("malformed_json")
+            message: "Provider $provider_id returned malformed JSON response"
+            retryable: false
+            retry_after_ms: .None
+            trace_id: .Some(trace_id.clone())
+        }
+    }
+}
+
+// --- Reusable Provider HTTP Client ---
+
+pub struct ProviderClient<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver> {
+    pub provider_id: str
+    pub base_url: str
+    pub api_version: str
+    pub default_timeout_ms: u64
+    pub retry_policy: kloks_blood.provider_contract.RetryPolicy
+    pub transport: T
+    pub resolver: P
+    pub trace_counter: u64
+    pub traces: Vec<RequestTrace>
+}
+
+pub fn ProviderClient.new<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    provider_id: str,
+    base_url: str,
+    api_version: str,
+    move transport: T,
+    move resolver: P,
+) -> ProviderClient<T, P> {
+    ProviderClient {
+        provider_id: provider_id.clone()
+        base_url: base_url.clone()
+        api_version: api_version.clone()
+        default_timeout_ms: 30000
+        retry_policy: kloks_blood.provider_contract.RetryPolicy.default()
+        transport: move transport
+        resolver: move resolver
+        trace_counter: 0
+        traces: Vec.new()
+    }
+}
+
+pub fn ProviderClient.with_retry_policy<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    policy: kloks_blood.provider_contract.RetryPolicy,
+) -> () {
+    client.retry_policy = policy
+    ()
+}
+
+pub fn ProviderClient.with_timeout_ms<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    timeout_ms: u64,
+) -> () {
+    client.default_timeout_ms = timeout_ms
+    ()
+}
+
+pub fn ProviderClient.list_accounts<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    client: ProviderClient<T, P>,
+) -> Vec<str> {
+    client.resolver.list_account_aliases(client.provider_id)
+}
+
+pub fn ProviderClient.execute<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    operation_id: str,
+    account_alias: str,
+    required_scopes: Vec<str>,
+    method: HttpMethod,
+    path: str,
+    extra_headers: Vec<HttpHeader>,
+    body: Option<str>,
+    idempotency_key: Option<str>,
+    now_ms: u64,
+) -> HttpExecutionResult fails { kloks_blood.provider_contract.ProviderError } {
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
+        path.clone()
+    } else {
+        "${client.base_url}$path"
+    }
+    client.execute_url(
+        operation_id,
+        account_alias,
+        required_scopes,
+        method,
+        url,
+        .None,
+        extra_headers,
+        body,
+        idempotency_key,
+        now_ms,
+    )?
+}

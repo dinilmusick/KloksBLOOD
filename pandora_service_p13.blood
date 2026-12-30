@@ -1,0 +1,153 @@
+namespace kloks_blood.pandora_service
+
+pub fn PandoraService.request_account_access<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.AccountAccessRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.AccountAccessResult fails { kloks_blood.pandora_contract.PandoraError } {
+    let provider_id = kloks_blood.pandora_contract.normalize_id(req.provider_id)
+    if provider_id.is_empty() || req.purpose.trim().is_empty() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .InvalidRequest,
+            "provider_id and purpose are required for account access requests",
+        )
+    }
+
+    // Step 1: Authenticate requesting service
+    let auth_res = try svc.authenticate_service(kloks_blood.pandora_contract.ServiceAuthContext {
+        service_id: req.auth.service_id.clone()
+        owner_id: req.auth.owner_id.clone()
+        auth_token: req.auth.auth_token.clone()
+    })
+    let principal = match auth_res {
+        .Ok(p) => p
+        .Err(e) => {
+            match try svc.record_audit(
+                AuditWriteInput {
+                    timestamp_ms: now_ms
+                    actor_service_id: req.auth.service_id.clone()
+                    owner_id: req.auth.owner_id.clone()
+                    action: .AccessDenied
+                    outcome: .Denied
+                    provider_id: .Some(provider_id)
+                    account_id: .None
+                    credential_id: .None
+                    grant_id: .None
+                    detail: e.message.clone()
+                },
+                [req.auth.auth_token.clone()],
+            ) {
+                .Ok(_) => ()
+                .Err(_) => ()
+            }
+            fail e
+        }
+    }
+
+    // Step 2: Authorize provider, category, and scopes against service principal policy
+    if !list_contains_or_wildcard(principal.allowed_providers, provider_id) {
+        let _ = svc.record_audit(
+            AuditWriteInput {
+                timestamp_ms: now_ms
+                actor_service_id: principal.service_id.clone()
+                owner_id: principal.owner_id.clone()
+                action: .AccessDenied
+                outcome: .Denied
+                provider_id: .Some(provider_id.clone())
+                account_id: .None
+                credential_id: .None
+                grant_id: .None
+                detail: "Service ${principal.service_id} is not authorized for provider ${provider_id}"
+            },
+            [req.auth.auth_token.clone()],
+        )?
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .ServiceUnauthorized,
+            "Service ${principal.service_id} is not authorized for provider ${provider_id}",
+        )
+    }
+
+    if !category_allowed(principal.allowed_categories, req.selection.required_category) {
+        let _ = svc.record_audit(
+            AuditWriteInput {
+                timestamp_ms: now_ms
+                actor_service_id: principal.service_id.clone()
+                owner_id: principal.owner_id.clone()
+                action: .AccessDenied
+                outcome: .Denied
+                provider_id: .Some(provider_id.clone())
+                account_id: .None
+                credential_id: .None
+                grant_id: .None
+                detail: "Service ${principal.service_id} is not authorized for requested service category"
+            },
+            [req.auth.auth_token.clone()],
+        )?
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .ServiceUnauthorized,
+            "Service ${principal.service_id} is not authorized for requested category",
+        )
+    }
+
+    if !scopes_subset_of(req.required_scopes, principal.allowed_scopes) {
+        let _ = svc.record_audit(
+            AuditWriteInput {
+                timestamp_ms: now_ms
+                actor_service_id: principal.service_id.clone()
+                owner_id: principal.owner_id.clone()
+                action: .AccessDenied
+                outcome: .Denied
+                provider_id: .Some(provider_id.clone())
+                account_id: .None
+                credential_id: .None
+                grant_id: .None
+                detail: "Requested scopes exceed service policy for ${principal.service_id}"
+            },
+            [req.auth.auth_token.clone()],
+        )?
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .InsufficientScope,
+            "Requested scopes exceed authorized scope policy for ${principal.service_id}",
+        )
+    }
+
+    // Step 3: Idempotency check for duplicate/concurrent requests
+    if req.idempotency_key is .Some(ikey) {
+        if !ikey.trim().is_empty() {
+            let existing_grant = svc.store.find_grant_by_idempotency(principal.service_id, ikey)?
+            if existing_grant is .Some(g) {
+                if g.effective_status(now_ms) == .Active {
+                    let acc_opt = svc.store.get_account(g.account_id)?
+                    let audit_id = svc.record_audit(
+                        AuditWriteInput {
+                            timestamp_ms: now_ms
+                            actor_service_id: principal.service_id.clone()
+                            owner_id: principal.owner_id.clone()
+                            action: .AccessRequested
+                            outcome: .Allowed
+                            provider_id: .Some(g.provider_id.clone())
+                            account_id: .Some(g.account_id.clone())
+                            credential_id: .Some(g.credential_id.clone())
+                            grant_id: .Some(g.grant_id.clone())
+                            detail: "Idempotent replay returned existing active grant ${g.grant_id}"
+                        },
+                        [req.auth.auth_token.clone()],
+                    )?
+                    return kloks_blood.pandora_contract.AccountAccessResult {
+                        authorized: true
+                        grant: .Some(g)
+                        account: acc_opt
+                        denial_reason: .None
+                        audit_id: audit_id
+                    }
+                }
+            }
+        }
+    }
+
+    resolve_account_and_issue_grant(mut svc, req, principal, provider_id, req.required_scopes, now_ms)?
+}

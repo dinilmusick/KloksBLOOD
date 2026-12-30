@@ -1,0 +1,167 @@
+namespace kloks_blood.karma_adapters
+
+// ---------------------------------------------------------------------------
+// 3. Provider Error Normalization & Helpers
+// ---------------------------------------------------------------------------
+
+pub fn map_provider_error(
+    provider: str,
+    err: kloks_blood.provider_contract.ProviderError,
+) -> kloks_blood.karma_contract.KarmaEngineError {
+    match err.kind {
+        .AuthInvalid | .AuthExpired | .CredentialRevoked | .PermissionDenied =>
+            kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .ExpiredOrRevokedGrant,
+                "Provider rejected scoped credential grant",
+                false,
+                provider,
+                err.message,
+            )
+        .RateLimited | .Timeout | .NetworkFailure | .ProviderUnavailable =>
+            kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .ProviderUnavailable,
+                "Provider temporarily unavailable",
+                true,
+                provider,
+                err.message,
+            )
+        .NotFound => kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .DispatchFailure,
+            "Target workflow, project, or resource not found on provider",
+            false,
+            provider,
+            err.message,
+        )
+        .UnsupportedOperation => kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .UnsupportedOperation,
+            "Provider does not support the requested compute operation",
+            false,
+            provider,
+            err.message,
+        )
+        _ => kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .DispatchFailure,
+            "Provider operation failed",
+            err.retryable,
+            provider,
+            err.message,
+        )
+    }
+}
+
+pub fn normalize_canonical_provider(provider: str) -> str {
+    let p = kloks_blood.karma.normalize_provider_name(provider)
+    if p == "github_actions" || p == "github-actions" {
+        return "github"
+    }
+    if p == "gitlab_ci" || p == "gitlab-ci" {
+        return "gitlab"
+    }
+    if p == "cloudflare_workers" || p == "cloudflare-workers" {
+        return "cloudflare"
+    }
+    if p == "supabase_edge" || p == "supabase-edge" {
+        return "supabase"
+    }
+    p
+}
+
+pub fn is_core_kloks_provider(provider: str) -> bool {
+    let c = normalize_canonical_provider(provider)
+    c == "github" || c == "gitlab" || c == "cloudflare" || c == "supabase" || c == "backblaze" || c == "neon"
+}
+
+@overflow(wrap)
+priv fn make_synthetic_sha256(seed_text: str) -> str {
+    let hex_chars = "0123456789abcdef"
+    let h1 = 14695981039346656037u64
+    let h2 = 1099511628211u64
+    for c in seed_text.chars() {
+        h1 = (h1 ^ c.to_u64()) * 1099511628211u64
+        h2 = (h2 ^ (c.to_u64() + 31u64)) * 14695981039346656037u64
+    }
+    let out = ""
+    let v = h1
+    for i in 0..64u64 {
+        if i == 16u64 {
+            v = h2
+        } else if i == 32u64 {
+            v = h1 ^ h2
+        } else if i == 48u64 {
+            v = (h1 + h2) ^ 0x9e3779b97f4a7c15u64
+        }
+        let nibble = (v >> ((i % 16u64) * 4u64)) & 15u64
+        let ch = hex_chars[nibble..nibble + 1u64]
+        out = "${out}${ch}"
+    }
+    out
+}
+
+priv fn parse_u64_simple(s: str) -> Option<u64> {
+    if s.len() == 0u64 {
+        return .None
+    }
+    let acc = 0u64
+    for c in s.chars() {
+        if c < 48u32 || c > 57u32 {
+            return .None
+        }
+        acc = acc * 10u64 + (c - 48u32).to_u64()
+    }
+    .Some(acc)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Generic Provider Service Dispatch & Poll (Works with ANY HttpTransport)
+// ---------------------------------------------------------------------------
+
+/// Dispatches a Karma workload through the established KloksBLOOD provider service
+/// contracts (`GitHubService`, `GitLabService`, `CloudflareService`, `SupabaseService`,
+/// plus explicit non-compute boundaries for `BackblazeService` and `NeonService`).
+priv fn dispatch_github_provider<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    req: KarmaDispatchRequest,
+) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if !req.repo_scoped {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PolicyViolation,
+            "GitHub Actions dispatch requires repo_scoped=true",
+            false,
+        )
+    }
+    let repo_owner = match req.repo_owner {
+        .Some(o) => o
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "GitHub Actions requires routing.repo_owner", false)
+    }
+    let repo_name = match req.repo_name {
+        .Some(n) => n
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "GitHub Actions requires routing.repo_name", false)
+    }
+    let wf_id = match req.workflow_id {
+        .Some(w) => w
+        .None => req.entrypoint.clone()
+    }
+    let git_ref = match req.git_ref {
+        .Some(r) => r
+        .None => "main"
+    }
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move resolver)
+    let op = try {
+        gh.dispatch_workflow(req.account_alias, repo_owner, repo_name, wf_id, git_ref, req.now_ms)?
+    } catch {
+        e => fail map_provider_error("github", e)
+    }
+    let logs: Vec<str> = Vec.new()
+    logs.push("Dispatched GitHub Actions workflow ${wf_id} on ${repo_owner}/${repo_name}@${git_ref} (${op.state})")
+    return KarmaDispatchOutcome {
+        external_run_id: "gh-wf-${req.execution_id}"
+        state: .Dispatched
+        exit_code: .None
+        output_summary: .Some("GitHub Actions workflow ${wf_id} dispatched")
+        reference_url: .Some("https://github.com/${repo_owner}/${repo_name}/actions/workflows/${wf_id}")
+        logs: move logs
+        artifacts: Vec.new()
+    }
+}

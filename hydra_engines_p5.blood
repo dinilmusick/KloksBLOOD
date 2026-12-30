@@ -1,0 +1,173 @@
+namespace kloks_blood.hydra_engines
+
+@derive(Show)
+pub struct HeadRecommendation {
+    pub recommendation_id: str
+    pub folder_id: str
+    pub owner_id: str
+    pub recommended_shard_id: str
+    pub provider_family: str
+    pub reason: str
+    pub status: RecommendationStatus
+    pub created_ms: u64
+    pub resolved_ms: Option<u64>
+    pub created_head_id: Option<str>
+    pub rejection_reason: Option<str>
+}
+
+@derive(Show)
+pub struct ApproveRecommendationInput {
+    pub recommendation_id: str
+    pub owner_id: str
+    pub new_head_id: str
+    pub new_head_label: str
+    pub now_ms: u64
+}
+
+@derive(Show)
+pub struct DiversificationAdvisor {
+    pub recommendations: Vec<HeadRecommendation>
+    pub next_seq: u64
+}
+
+pub fn DiversificationAdvisor.new() -> DiversificationAdvisor {
+    DiversificationAdvisor {
+        recommendations: Vec.new()
+        next_seq: 1u64
+    }
+}
+
+priv fn vec_contains_str(list: Vec<str>, needle: str) -> bool {
+    for s in list {
+        if s == needle { return true }
+    }
+    false
+}
+
+pub fn assess_folder_diversification(
+    store: kloks_blood.hydra.HydraStore,
+    folder_id: str,
+    owner_id: str,
+) -> DiversificationAssessment fails { kloks_blood.hydra.HydraError } {
+    let heads = store.list_heads(folder_id, owner_id)?
+    let distinct_families: Vec<str> = Vec.new()
+    let warnings: Vec<DiversificationWarning> = Vec.new()
+
+    // Collect distinct provider families across all Heads' Shards
+    for h in heads {
+        for sid in h.shard_ids {
+            let sh = store.get_shard(sid)?
+            if !vec_contains_str(distinct_families, sh.provider_family) {
+                distinct_families.push(sh.provider_family.clone())
+            }
+        }
+    }
+
+    if heads.len() == 1u64 {
+        let fam = if distinct_families.len() > 0u64 { distinct_families[0u64].clone() } else { "unknown" }
+        let affected: Vec<str> = Vec.new()
+        affected.push(heads[0u64].head_id.clone())
+        warnings.push(DiversificationWarning {
+            kind: .SingleHeadNoRedundancy
+            provider_family: fam
+            affected_head_ids: move affected
+            message: "Folder has only one Head; add a Head on an independent provider family for redundancy"
+        })
+    }
+
+    // For each provider family, check if multiple Heads rely on it (and whether they use different accounts)
+    for fam in distinct_families {
+        let head_ids_for_fam: Vec<str> = Vec.new()
+        let account_refs_for_fam: Vec<str> = Vec.new()
+
+        for h in heads {
+            let head_uses_fam = false
+            for sid in h.shard_ids {
+                let sh = store.get_shard(sid)?
+                if sh.provider_family == fam {
+                    head_uses_fam = true
+                    if !vec_contains_str(account_refs_for_fam, sh.account_ref) {
+                        account_refs_for_fam.push(sh.account_ref.clone())
+                    }
+                }
+            }
+            if head_uses_fam && !vec_contains_str(head_ids_for_fam, h.head_id) {
+                head_ids_for_fam.push(h.head_id.clone())
+            }
+        }
+
+        if head_ids_for_fam.len() > 1u64 {
+            if account_refs_for_fam.len() > 1u64 {
+                warnings.push(DiversificationWarning {
+                    kind: .SameProviderFamilyDifferentAccounts
+                    provider_family: fam.clone()
+                    affected_head_ids: move head_ids_for_fam
+                    message: "Multiple Heads use different accounts within the same provider family (${fam}); separate accounts do not count as independent provider diversification"
+                })
+            } else {
+                warnings.push(DiversificationWarning {
+                    kind: .SameProviderFamilyAcrossHeads
+                    provider_family: fam.clone()
+                    affected_head_ids: move head_ids_for_fam
+                    message: "Multiple Heads are backed by the same provider family (${fam})"
+                })
+            }
+        }
+    }
+
+    let is_diversified = heads.len() >= 2u64 && distinct_families.len() >= 2u64 && warnings.is_empty()
+
+    DiversificationAssessment {
+        folder_id: folder_id.clone()
+        total_heads: heads.len()
+        distinct_provider_families: move distinct_families
+        is_diversified: is_diversified
+        warnings: move warnings
+    }
+}
+
+// Evaluates a newly available Shard provider and emits Pending recommendations for Folders
+// that would benefit from another Head. NEVER creates a Head or copies data automatically.
+pub fn DiversificationAdvisor.evaluate_new_provider(
+    mut advisor: DiversificationAdvisor,
+    store: kloks_blood.hydra.HydraStore,
+    owner_id: str,
+    new_shard_id: str,
+    now_ms: u64,
+) -> Vec<HeadRecommendation> fails { kloks_blood.hydra.HydraError } {
+    let shard = store.get_shard(new_shard_id)?
+    let folders = store.list_folders(owner_id)
+    let created: Vec<HeadRecommendation> = Vec.new()
+
+    for f in folders {
+        let assessment = assess_folder_diversification(store, f.folder_id, owner_id)?
+        let already_uses_family = vec_contains_str(assessment.distinct_provider_families, shard.provider_family)
+        if !already_uses_family {
+            let rec_id = "rec-${advisor.next_seq}"
+            advisor.next_seq = advisor.next_seq + 1u64
+            let reason = if assessment.total_heads == 0u64 {
+                "Folder has no configured Heads; ${shard.provider_family} can provide an initial Main Head"
+            } else if assessment.distinct_provider_families.len() < 2u64 {
+                "Folder lacks provider diversification; adding a Head on ${shard.provider_family} adds independent provider resilience"
+            } else {
+                "New provider family ${shard.provider_family} can add additional independent Head redundancy"
+            }
+            let rec = HeadRecommendation {
+                recommendation_id: rec_id
+                folder_id: f.folder_id.clone()
+                owner_id: owner_id.clone()
+                recommended_shard_id: shard.shard_id.clone()
+                provider_family: shard.provider_family.clone()
+                reason: reason
+                status: .Pending
+                created_ms: now_ms
+                resolved_ms: .None
+                created_head_id: .None
+                rejection_reason: .None
+            }
+            created.push(rec.clone())
+            advisor.recommendations.push(move rec)
+        }
+    }
+    created
+}

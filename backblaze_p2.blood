@@ -1,0 +1,164 @@
+namespace kloks_blood.backblaze
+
+@derive(std.Json, Show)
+pub struct B2CancelLargeFileRequest {
+    pub fileId: str
+}
+
+@derive(Show)
+pub struct B2DownloadedObject {
+    pub file_name: str
+    pub content_type: str
+    pub content_sha1: Option<str>
+    pub body: str
+}
+
+// --- Service Implementation ---
+
+pub struct BackblazeService<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub client: kloks_blood.provider_http.ProviderClient<T, P>
+    pub sessions: Vec<B2AuthSession>
+}
+
+pub fn BackblazeService.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    move transport: T,
+    move resolver: P,
+) -> BackblazeService<T, P> {
+    BackblazeService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            BACKBLAZE_PROVIDER_ID,
+            BACKBLAZE_AUTH_BASE_URL,
+            BACKBLAZE_API_VERSION,
+            move transport,
+            move resolver,
+        )
+        sessions: Vec.new()
+    }
+}
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_backblaze_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("backblaze.authorize_account", .Identity, "Authorize B2 account and discover apiUrl/downloadUrl", false, false, "readBuckets"))
+    caps.push(make_cap("backblaze.list_buckets", .ObjectStorage, "List B2 buckets", false, false, "listBuckets"))
+    caps.push(make_cap("backblaze.create_bucket", .ObjectStorage, "Create a B2 bucket", true, false, "writeBuckets"))
+    caps.push(make_cap("backblaze.get_bucket_metadata", .ObjectStorage, "Retrieve B2 bucket metadata", false, false, "listBuckets"))
+    caps.push(make_cap("backblaze.get_upload_url", .ObjectStorage, "Acquire B2 bucket-specific uploadUrl and token", false, false, "writeFiles"))
+    caps.push(make_cap("backblaze.upload_file", .ObjectStorage, "Upload file directly to B2 uploadUrl with SHA-1 header", true, false, "writeFiles"))
+    caps.push(make_cap("backblaze.download_file_by_name", .ObjectStorage, "Download file from B2 downloadUrl by bucket/name", false, false, "readFiles"))
+    caps.push(make_cap("backblaze.list_file_names", .ObjectStorage, "List current file names in a bucket", false, true, "listFiles"))
+    caps.push(make_cap("backblaze.list_file_versions", .ObjectStorage, "List all file versions in a bucket", false, true, "listFiles"))
+    caps.push(make_cap("backblaze.delete_file_version", .ObjectStorage, "Delete a specific file version", true, false, "deleteFiles"))
+    caps.push(make_cap("backblaze.get_file_info", .ObjectStorage, "Retrieve object metadata by fileId", false, false, "readFiles"))
+    caps.push(make_cap("backblaze.start_large_file", .ObjectStorage, "Start a B2 multipart large file upload", true, false, "writeFiles"))
+    caps.push(make_cap("backblaze.get_upload_part_url", .ObjectStorage, "Acquire uploadPartUrl for multipart upload", false, false, "writeFiles"))
+    caps.push(make_cap("backblaze.upload_part", .ObjectStorage, "Upload a single part of a large file", true, false, "writeFiles"))
+    caps.push(make_cap("backblaze.finish_large_file", .ObjectStorage, "Finalize a multipart large file upload", true, false, "writeFiles"))
+    caps.push(make_cap("backblaze.cancel_large_file", .ObjectStorage, "Cancel an in-progress multipart upload", true, false, "writeFiles"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("listBuckets")
+    req_scopes.push("readFiles")
+    req_scopes.push("writeFiles")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("backblaze.b2.dynamic_api_url")
+    exts.push("backblaze.b2.upload_url_token")
+    exts.push("backblaze.b2.large_file_multipart")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: BACKBLAZE_PROVIDER_ID
+        api_version: BACKBLAZE_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .BasicKeyPair
+            header_name: "Authorization"
+            required_scopes: move req_scopes
+            supports_token_refresh: true
+            supports_multi_account: true
+        }
+        supports_pagination: true
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}
+
+priv fn clone_session(s: B2AuthSession) -> B2AuthSession {
+    B2AuthSession {
+        account_alias: s.account_alias.clone()
+        account_id: s.account_id.clone()
+        authorization_token: s.authorization_token.clone()
+        api_url: s.api_url.clone()
+        download_url: s.download_url.clone()
+        recommended_part_size: s.recommended_part_size
+        authorized_at_ms: s.authorized_at_ms
+    }
+}
+
+pub fn BackblazeService.find_session<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    svc: BackblazeService<T, P>,
+    account_alias: str,
+) -> Option<B2AuthSession> {
+    for s in svc.sessions {
+        if s.account_alias == account_alias {
+            return .Some(clone_session(s))
+        }
+    }
+    .None
+}
+
+pub fn BackblazeService.store_session<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    move session: B2AuthSession,
+) -> () {
+    for i in 0..svc.sessions.len() {
+        if svc.sessions[i].account_alias == session.account_alias {
+            svc.sessions[i] = move session
+            return ()
+        }
+    }
+    svc.sessions.push(move session)
+    ()
+}

@@ -1,0 +1,101 @@
+namespace kloks_blood.tests
+
+test "gravity yangz probability distribution sums to 1" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let count = 2u64 + random.pick(5u64)
+    let items: Vec<kloks_blood.gravity.MagniScoredItem> = Vec.new()
+    for i in 0..count {
+        let s = random.pick(100u64).to_f64() / 100.0f64
+        items.push(kloks_blood.gravity.MagniScoredItem { id: "n${i}", score: s })
+    }
+    let probs = kloks_blood.gravity.compute_yangz_probabilities(
+        items,
+        false,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+    )
+    let sum = 0.0f64
+    for i in 0..probs.len() {
+        assert probs[i].probability >= 0.0f64
+        assert probs[i].probability <= 1.0f64
+        sum = sum + probs[i].probability
+    }
+    assert sum > 0.999f64 && sum < 1.001f64
+}
+
+test "klev engine symmetric non-symmetric and binary cleaving" {
+    let candidates: Vec<kloks_blood.klev.KlevCandidatePoint> = Vec.new()
+    let t1: Vec<str> = Vec.new()
+    t1.push("frame_boundary")
+    candidates.push(kloks_blood.klev.KlevCandidatePoint { position: 32u64, tags: move t1, label: "f32" })
+    let t2: Vec<str> = Vec.new()
+    t2.push("frame_boundary")
+    candidates.push(kloks_blood.klev.KlevCandidatePoint { position: 64u64, tags: move t2, label: "f64" })
+
+    let rules: Vec<kloks_blood.klev.KlevTagRule> = Vec.new()
+    rules.push(kloks_blood.klev.KlevTagRule { id: "prefer-frame", required_tag: "frame_boundary", priority: 10i64 })
+
+    let sym_cfg = kloks_blood.klev.KlevSymmetricConfig {
+        fragment_count: 3u64
+        selector_param: "bytes"
+        allow_rule_fallback: true
+        max_boundary_search_ratio: 0.5f64
+    }
+    let sym_spans = kloks_blood.klev.cleave_symmetric_span(96u64, sym_cfg, candidates, rules)?
+    assert sym_spans.len() == 3u64
+    assert sym_spans[0u64].start == 0u64
+    assert sym_spans[0u64].end == 32u64
+    assert sym_spans[0u64].matched_rule_id == .Some("prefer-frame")
+    assert sym_spans[1u64].start == 32u64
+    assert sym_spans[1u64].end == 64u64
+    assert sym_spans[2u64].start == 64u64
+    assert sym_spans[2u64].end == 96u64
+
+    let params: Vec<kloks_blood.klev.KlevSelectorParam> = Vec.new()
+    params.push(kloks_blood.klev.KlevSelectorParam {
+        id: "size"
+        metric: "bytes"
+        threshold: 30.0f64
+        op: .Gte
+        enabled: true
+    })
+    let non_sym_cfg = kloks_blood.klev.KlevNonSymmetricConfig {
+        selector_params: move params
+        submode: .Any
+        max_zone_overshoot_ratio: 0.5f64
+        fallback_policy: .CutAtZoneStart
+    }
+    let ns_spans = kloks_blood.klev.cleave_non_symmetric_span(96u64, non_sym_cfg, candidates, rules)?
+    assert ns_spans.len() == 3u64
+    assert ns_spans[0u64].end == 32u64
+
+    let payload: Vec<u8> = Vec.new()
+    for i in 0..96u64 {
+        payload.push((i % 251u64).to_u8())
+    }
+    let chunks = kloks_blood.klev.slice_bytes_by_spans(payload.view_of(), sym_spans)
+    assert chunks.len() == 3u64
+    assert chunks[0u64].len() == 32u64
+    assert chunks[1u64].len() == 32u64
+    assert chunks[2u64].len() == 32u64
+}
+
+test "klev symmetric spans partition contiguously" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let total = 10u64 + random.pick(200u64)
+    let frags = 1u64 + random.pick(6u64)
+    let cfg = kloks_blood.klev.KlevSymmetricConfig {
+        fragment_count: frags
+        selector_param: "units"
+        allow_rule_fallback: true
+        max_boundary_search_ratio: 0.5f64
+    }
+    let cands = kloks_blood.klev.generate_default_candidates(total)
+    let rules: Vec<kloks_blood.klev.KlevTagRule> = Vec.new()
+    let spans = kloks_blood.klev.cleave_symmetric_span(total, cfg, cands, rules)?
+    assert spans.len() >= 1u64
+    assert spans[0u64].start == 0u64
+    assert spans[spans.len() - 1u64].end == total
+    for i in 1..spans.len() {
+        assert spans[i].start == spans[i - 1u64].end
+    }
+}

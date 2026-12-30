@@ -1,0 +1,170 @@
+namespace kloks_blood.karma_storage
+
+priv fn mem_karma_store_list_logs(
+    store: InMemoryKarmaStore,
+    execution_id: str,
+) -> Vec<kloks_blood.karma_contract.KarmaLogEntry> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure listing execution logs",
+            true,
+        )
+    }
+    let out: Vec<kloks_blood.karma_contract.KarmaLogEntry> = Vec.new()
+    for i in 0..store.logs.len() {
+        if store.logs[i].execution_id == execution_id {
+            out.push(clone_log_entry(store.logs[i]))
+        }
+    }
+    move out
+}
+
+priv fn mem_karma_store_save_artifact(
+    mut store: InMemoryKarmaStore,
+    artifact: kloks_blood.karma_contract.KarmaArtifactRecord,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_writes {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected write failure saving artifact record",
+            true,
+        )
+    }
+    for i in 0..store.artifacts.len() {
+        if store.artifacts[i].artifact_id == artifact.artifact_id {
+            store.artifacts[i] = clone_artifact_record(artifact)
+            return ()
+        }
+    }
+    store.artifacts.push(clone_artifact_record(artifact))
+    ()
+}
+
+priv fn mem_karma_store_list_artifacts(
+    store: InMemoryKarmaStore,
+    execution_id: str,
+) -> Vec<kloks_blood.karma_contract.KarmaArtifactRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure listing artifacts",
+            true,
+        )
+    }
+    let out: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+    for i in 0..store.artifacts.len() {
+        if store.artifacts[i].execution_id == execution_id {
+            out.push(clone_artifact_record(store.artifacts[i]))
+        }
+    }
+    move out
+}
+
+priv fn mem_karma_store_enqueue_event(
+    mut store: InMemoryKarmaStore,
+    event: kloks_blood.karma_contract.KarmaQueueEvent,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_queue || store.fail_writes {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected queue failure publishing Karma execution event",
+            true,
+        )
+    }
+    store.queue_events.push(clone_queue_event(event))
+    ()
+}
+
+priv fn mem_karma_store_get_event_for_execution(
+    store: InMemoryKarmaStore,
+    execution_id: str,
+) -> Option<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure loading queue event",
+            true,
+        )
+    }
+    for i in 0..store.queue_events.len() {
+        if store.queue_events[i].execution_id == execution_id {
+            return .Some(clone_queue_event(store.queue_events[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_karma_store_update_event(
+    mut store: InMemoryKarmaStore,
+    event: kloks_blood.karma_contract.KarmaQueueEvent,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_queue || store.fail_writes {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected queue failure updating Karma execution event",
+            true,
+        )
+    }
+    for i in 0..store.queue_events.len() {
+        if store.queue_events[i].event_id == event.event_id {
+            store.queue_events[i] = clone_queue_event(event)
+            return ()
+        }
+    }
+    store.queue_events.push(clone_queue_event(event))
+    ()
+}
+
+priv fn mem_karma_store_list_pending_events(
+    store: InMemoryKarmaStore,
+) -> Vec<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure listing pending queue events",
+            true,
+        )
+    }
+    let out: Vec<kloks_blood.karma_contract.KarmaQueueEvent> = Vec.new()
+    for i in 0..store.queue_events.len() {
+        if store.queue_events[i].status == .Pending {
+            out.push(clone_queue_event(store.queue_events[i]))
+        }
+    }
+    move out
+}
+
+priv fn mem_karma_store_list_claimed_events(
+    store: InMemoryKarmaStore,
+) -> Vec<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure listing claimed queue events",
+            true,
+        )
+    }
+    let out: Vec<kloks_blood.karma_contract.KarmaQueueEvent> = Vec.new()
+    for i in 0..store.queue_events.len() {
+        if store.queue_events[i].status == .Claimed {
+            out.push(clone_queue_event(store.queue_events[i]))
+        }
+    }
+    move out
+}
+
+priv fn mem_karma_store_append_audit(
+    mut store: InMemoryKarmaStore,
+    entry: kloks_blood.karma_contract.KarmaAuditEntry,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_writes {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected write failure appending audit log",
+            true,
+        )
+    }
+    store.audits.push(clone_audit_entry(entry))
+    ()
+}

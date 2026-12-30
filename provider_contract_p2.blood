@@ -1,0 +1,175 @@
+namespace kloks_blood.provider_contract
+
+pub fn sanitize_diagnostic_text(text: str, known_secret: Option<str>) -> str {
+    let out = text.clone()
+    if known_secret is .Some(sec) {
+        if !sec.is_empty() {
+            out = out.replace(sec, "[REDACTED]")
+        }
+    }
+    out = out.replace("Bearer ", "Bearer [REDACTED] ")
+    out = out.replace("Basic ", "Basic [REDACTED] ")
+    out = out.replace("PRIVATE-TOKEN: ", "PRIVATE-TOKEN: [REDACTED] ")
+    out
+}
+
+pub fn is_sensitive_header(header_name: str) -> bool {
+    let lower = ascii_lower(header_name.trim())
+    lower == "authorization"
+        || lower == "private-token"
+        || lower == "x-api-key"
+        || lower == "x-auth-key"
+        || lower == "x-auth-token"
+        || lower == "cookie"
+        || lower == "set-cookie"
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65 && c <= 90 {
+            out.push_char(std.text.Char(c + 32))
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+// --- Capability Discovery ---
+
+@derive(Copy, Eq, Show)
+pub enum CapabilityCategory {
+    Identity
+    Repository
+    PullAndMergeRequests
+    Issues
+    CiCd
+    ReleasesAndArtifacts
+    ObjectStorage
+    EdgeCompute
+    KeyValueStore
+    DnsAndZones
+    DatabaseManagement
+    Branching
+    Configuration
+}
+
+@derive(Show)
+pub struct CapabilityDescriptor {
+    pub operation_id: str
+    pub category: CapabilityCategory
+    pub description: str
+    pub mutating: bool
+    pub supports_pagination: bool
+    pub supports_idempotency: bool
+    pub required_scopes: Vec<str>
+}
+
+@derive(Show)
+pub struct ProviderCapabilities {
+    pub contract_version: str
+    pub provider_id: str
+    pub api_version: str
+    pub auth_requirement: AuthRequirement
+    pub supports_pagination: bool
+    pub supports_idempotency: bool
+    pub supports_multi_account: bool
+    pub capabilities: Vec<CapabilityDescriptor>
+    pub extensions: Vec<str>
+}
+
+pub fn ProviderCapabilities.has_operation(caps: ProviderCapabilities, operation_id: str) -> bool {
+    for c in caps.capabilities {
+        if c.operation_id == operation_id {
+            return true
+        }
+    }
+    false
+}
+
+// --- Pagination, Rate Limits, Retry Policies ---
+
+@derive(Show)
+pub struct PageRequest {
+    pub page: Option<u64>
+    pub per_page: Option<u64>
+    pub cursor: Option<str>
+    pub prefix: Option<str>
+}
+
+pub fn PageRequest.first(per_page: u64) -> PageRequest {
+    PageRequest {
+        page: .Some(1)
+        per_page: .Some(per_page)
+        cursor: .None
+        prefix: .None
+    }
+}
+
+pub fn PageRequest.with_cursor(cursor: str, per_page: u64) -> PageRequest {
+    PageRequest {
+        page: .None
+        per_page: .Some(per_page)
+        cursor: .Some(cursor.clone())
+        prefix: .None
+    }
+}
+
+@derive(Show)
+pub struct PageInfo {
+    pub page: Option<u64>
+    pub per_page: Option<u64>
+    pub next_cursor: Option<str>
+    pub has_more: bool
+    pub total_count: Option<u64>
+}
+
+@derive(Copy, Show)
+pub struct RateLimitInfo {
+    pub limit: Option<u64>
+    pub remaining: Option<u64>
+    pub reset_at_ms: Option<u64>
+    pub retry_after_ms: Option<u64>
+}
+
+pub fn RateLimitInfo.empty() -> RateLimitInfo {
+    RateLimitInfo {
+        limit: .None
+        remaining: .None
+        reset_at_ms: .None
+        retry_after_ms: .None
+    }
+}
+
+@derive(Copy, Show)
+pub struct RetryPolicy {
+    pub max_attempts: u64
+    pub initial_backoff_ms: u64
+    pub max_backoff_ms: u64
+    pub retry_on_rate_limit: bool
+    pub retry_on_server_error: bool
+    pub retry_on_timeout: bool
+}
+
+pub fn RetryPolicy.default() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 3
+        initial_backoff_ms: 250
+        max_backoff_ms: 5000
+        retry_on_rate_limit: true
+        retry_on_server_error: true
+        retry_on_timeout: true
+    }
+}
+
+pub fn RetryPolicy.no_retry() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 1
+        initial_backoff_ms: 0
+        max_backoff_ms: 0
+        retry_on_rate_limit: false
+        retry_on_server_error: false
+        retry_on_timeout: false
+    }
+}

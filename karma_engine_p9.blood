@@ -1,0 +1,135 @@
+namespace kloks_blood.karma_engine
+
+/// Poll an asynchronous execution for updated status, logs, and verified artifacts.
+/// Also enforces execution timeout and owner isolation.
+pub fn KarmaEngine.poll_execution<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    execution_id: str,
+    owner_id: str,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let rec = match engine.store.get_execution(execution_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.ExecutionNotFound, "Execution ${execution_id} not found", false)
+    }
+    if rec.owner_id != owner_id {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(.OwnerAccessDenied, "Owner ${owner_id} cannot access execution ${execution_id}", false)
+    }
+    if rec.status.is_terminal() {
+        return build_result(engine, rec)?
+    }
+
+    // Timeout enforcement
+    if now_ms >= rec.timeout_at_ms {
+        transition_record_status(mut rec, .TimedOut, now_ms)?
+        rec.error_code = .Some(.Timeout)
+        rec.error_message = .Some("Execution exceeded configured timeout")
+        engine.store.save_execution(rec)?
+        revoke_grant_quiet(mut engine, rec.owner_id, rec.grant_id, now_ms)
+        record_audit(
+            mut engine,
+            rec.execution_id,
+            rec.owner_id,
+            engine.karma_service_id.clone(),
+            "workload.timeout",
+            "timed_out",
+            .Some(rec.routing.provider.clone()),
+            "Execution timed out at ${now_ms}",
+            now_ms,
+        )?
+        return build_result(engine, rec)?
+    }
+
+    // If not dispatched yet (still Queued/Preparing), return current durable state
+    let pref = match rec.provider_ref {
+        .Some(p) => kloks_blood.karma_storage.clone_provider_ref(p)
+        .None => return build_result(engine, rec)?
+    }
+
+    // Resolve Pandora scoped grant for provider polling
+    let auth_ctx = kloks_blood.pandora_contract.ServiceAuthContext {
+        service_id: engine.karma_service_id.clone()
+        owner_id: rec.owner_id.clone()
+        auth_token: engine.karma_pandora_token.clone()
+    }
+    let resolver = try {
+        engine.pandora.resolver_for_grant(auth_ctx, rec.grant_id, now_ms)?
+    } catch {
+        pe => fail map_pandora_error(rec.routing.provider, pe)
+    }
+
+    let repo_owner: Option<str> = .None
+    let repo_name: Option<str> = .None
+    let project_ref: Option<str> = .None
+    let max_art_bytes = kloks_blood.karma_contract.KARMA_MAX_ARTIFACT_BYTES
+    if find_payload_idx(engine, rec.execution_id) is .Some(pidx) {
+        repo_owner = clone_opt_str(engine.payloads[pidx].repo_owner)
+        repo_name = clone_opt_str(engine.payloads[pidx].repo_name)
+        project_ref = clone_opt_str(engine.payloads[pidx].project_ref)
+        max_art_bytes = engine.payloads[pidx].max_artifact_bytes
+    }
+
+    let poll_req = kloks_blood.karma_adapters.KarmaPollRequest {
+        execution_id: rec.execution_id.clone()
+        owner_id: rec.owner_id.clone()
+        provider: rec.routing.provider.clone()
+        account_alias: rec.routing.account_alias.clone()
+        adapter_id: rec.routing.adapter_id.clone()
+        adapter_family: rec.routing.adapter_family
+        external_run_id: pref.external_run_id.clone()
+        repo_owner: move repo_owner
+        repo_name: move repo_name
+        project_ref: move project_ref
+        now_ms: now_ms
+    }
+
+    let outcome = engine.dispatcher.poll(poll_req, move resolver)?
+    append_redacted_logs(mut engine, rec.execution_id, outcome.logs, .Info, "stdout", now_ms)?
+
+    for i in 0..outcome.artifacts.len() {
+        let art = outcome.artifacts[i]
+        kloks_blood.karma_contract.verify_artifact_record(art, rec.owner_id, max_art_bytes)?
+        engine.store.save_artifact(art)?
+        if !str_vec_contains(rec.artifact_ids, art.artifact_id) {
+            rec.artifact_ids.push(art.artifact_id.clone())
+        }
+        if !str_vec_contains(rec.output_refs, art.storage_ref) {
+            rec.output_refs.push(art.storage_ref.clone())
+        }
+    }
+
+    if outcome.output_summary is .Some(summary) {
+        rec.output_summary = .Some(summary.clone())
+    }
+    if outcome.exit_code is .Some(ec) {
+        rec.exit_code = .Some(ec)
+    }
+
+    if outcome.state != rec.status {
+        transition_record_status(mut rec, outcome.state, now_ms)?
+    }
+    engine.store.save_execution(rec)?
+
+    if rec.status.is_terminal() {
+        revoke_grant_quiet(mut engine, rec.owner_id, rec.grant_id, now_ms)
+        record_audit(
+            mut engine,
+            rec.execution_id,
+            rec.owner_id,
+            engine.karma_service_id.clone(),
+            "workload.completed",
+            "${rec.status}",
+            .Some(rec.routing.provider.clone()),
+            "Execution reached terminal state ${rec.status}",
+            now_ms,
+        )?
+    }
+
+    build_result(engine, rec)?
+}

@@ -1,0 +1,170 @@
+namespace kloks_blood.pandora_contract
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum CredentialStatus {
+    Active
+    Rotated
+    Expired
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GrantStatus {
+    Active
+    Expired
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KeyStatus {
+    Active
+    RotateOnly
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AuditAction {
+    AccountRegistered
+    AccountUpdated
+    AccountRemoved
+    AccountVerified
+    CredentialRegistered
+    CredentialRotated
+    CredentialRevoked
+    CredentialDeleted
+    AccessRequested
+    AccessDenied
+    GrantIssued
+    GrantValidated
+    GrantResolved
+    GrantRevoked
+    ServiceRegistered
+    KeyRotated
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AuditOutcome {
+    Allowed
+    Denied
+    Failed
+}
+
+// --- Account Registry Contract Models (Zero Secret Material) ---
+
+@derive(Show, std.Json)
+pub struct MetadataEntry {
+    pub key: str
+    pub value: str
+}
+
+/// Public provider account metadata managed by Pandora Account Registry.
+/// Never carries plaintext or encrypted credential material.
+@derive(Show, std.Json)
+pub struct ProviderAccountRecord {
+    pub account_id: str
+    pub owner_id: str
+    pub provider_id: str
+    pub alias: str
+    pub label: str
+    pub status: AccountStatus
+    pub connection_status: ConnectionStatus
+    pub categories: Vec<ServiceCategory>
+    pub auth_scheme: str
+    pub header_name: str
+    pub capability_refs: Vec<str>
+    pub metadata: Vec<MetadataEntry>
+    pub external_account_id: Option<str>
+    pub organization: Option<str>
+    pub active_credential_id: Option<str>
+    pub verified_at_ms: Option<u64>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub fn ProviderAccountRecord.has_category(
+    record: ProviderAccountRecord,
+    category: ServiceCategory,
+) -> bool {
+    for c in record.categories {
+        if c == category {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Show)
+pub struct RegisterAccountRequest {
+    pub owner_id: str
+    pub provider_id: str
+    pub alias: str
+    pub label: str
+    pub categories: Vec<ServiceCategory>
+    pub auth_scheme: kloks_blood.provider_contract.AuthScheme
+    pub header_name: str
+    pub capability_refs: Vec<str>
+    pub metadata: Vec<MetadataEntry>
+    pub organization: Option<str>
+}
+
+@derive(Show)
+pub struct UpdateAccountRequest {
+    pub owner_id: str
+    pub account_id: str
+    pub label: Option<str>
+    pub status: Option<AccountStatus>
+    pub categories: Option<Vec<ServiceCategory>>
+    pub capability_refs: Option<Vec<str>>
+    pub metadata: Option<Vec<MetadataEntry>>
+    pub organization: Option<str>
+}
+
+@derive(Show)
+pub struct AccountDiscoveryQuery {
+    pub owner_id: str
+    pub provider_id: Option<str>
+    pub alias: Option<str>
+    pub label: Option<str>
+    pub category: Option<ServiceCategory>
+    pub include_disabled: bool
+}
+
+pub fn AccountDiscoveryQuery.for_owner(owner_id: str) -> AccountDiscoveryQuery {
+    AccountDiscoveryQuery {
+        owner_id: owner_id.clone()
+        provider_id: .None
+        alias: .None
+        label: .None
+        category: .None
+        include_disabled: false
+    }
+}
+
+@derive(Show)
+pub struct AccountVerificationResult {
+    pub account_id: str
+    pub provider_id: str
+    pub alias: str
+    pub verified: bool
+    pub connection_status: ConnectionStatus
+    pub external_account_id: Option<str>
+    pub display_name: Option<str>
+    pub organization: Option<str>
+    pub checked_at_ms: u64
+    pub message: str
+}
+
+// --- Secure Credential Vault Contract Models ---
+
+/// Authenticated, AAD-bound encrypted credential envelope.
+/// Encryption keys are NEVER stored in this envelope or alongside it in the database.
+@derive(Show, std.Json)
+pub struct EncryptedEnvelope {
+    pub version: u64
+    pub algorithm: str
+    pub key_id: str
+    pub nonce_hex: str
+    pub aad_hash: str
+    pub ciphertext_hex: str
+    pub tag_hex: str
+}

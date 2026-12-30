@@ -1,0 +1,165 @@
+namespace kloks_blood.github
+
+@derive(std.Json, Show)
+pub struct CreateReleaseInput {
+    pub tag_name: str
+    pub target_commitish: Option<str> = .None
+    pub name: Option<str> = .None
+    pub body: Option<str> = .None
+    pub draft: bool = false
+    pub prerelease: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct GitHubArtifact {
+    pub id: u64
+    pub name: str
+    pub size_in_bytes: u64 = 0
+    pub expired: bool = false
+    pub archive_download_url: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct GitHubArtifactsEnvelope {
+    pub total_count: u64 = 0
+    pub artifacts: Vec<GitHubArtifact>
+}
+
+// --- Service Implementation ---
+
+pub struct GitHubService<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub client: kloks_blood.provider_http.ProviderClient<T, P>
+}
+
+pub fn GitHubService.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    move transport: T,
+    move resolver: P,
+) -> GitHubService<T, P> {
+    GitHubService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            GITHUB_PROVIDER_ID,
+            GITHUB_DEFAULT_BASE_URL,
+            GITHUB_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+pub fn GitHubService.with_base_url<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    base_url: str,
+    move transport: T,
+    move resolver: P,
+) -> GitHubService<T, P> {
+    GitHubService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            GITHUB_PROVIDER_ID,
+            base_url,
+            GITHUB_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+priv fn github_headers() -> Vec<kloks_blood.provider_http.HttpHeader> {
+    let h: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    h.push(kloks_blood.provider_http.HttpHeader {
+        name: "X-GitHub-Api-Version"
+        value: GITHUB_API_VERSION
+    })
+    h.push(kloks_blood.provider_http.HttpHeader {
+        name: "Accept"
+        value: "application/vnd.github+json"
+    })
+    move h
+}
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_github_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("github.verify_account", .Identity, "Verify authenticated GitHub account", false, false, "read:user"))
+    caps.push(make_cap("github.list_repositories", .Repository, "List accessible repositories", false, true, "repo"))
+    caps.push(make_cap("github.get_repository", .Repository, "Retrieve repository metadata", false, false, "repo"))
+    caps.push(make_cap("github.create_repository", .Repository, "Create a new repository", true, false, "repo"))
+    caps.push(make_cap("github.list_branches", .Branching, "List repository branches", false, true, "repo"))
+    caps.push(make_cap("github.get_branch", .Branching, "Retrieve a repository branch", false, false, "repo"))
+    caps.push(make_cap("github.list_commits", .Repository, "List repository commits", false, true, "repo"))
+    caps.push(make_cap("github.get_commit", .Repository, "Retrieve a commit by SHA", false, false, "repo"))
+    caps.push(make_cap("github.get_file_content", .Repository, "Read file content at ref", false, false, "repo"))
+    caps.push(make_cap("github.put_file_content", .Repository, "Create or update file content", true, false, "repo"))
+    caps.push(make_cap("github.list_pull_requests", .PullAndMergeRequests, "List repository pull requests", false, true, "repo"))
+    caps.push(make_cap("github.create_pull_request", .PullAndMergeRequests, "Create a pull request", true, false, "repo"))
+    caps.push(make_cap("github.list_issues", .Issues, "List repository issues", false, true, "repo"))
+    caps.push(make_cap("github.create_issue", .Issues, "Create a repository issue", true, false, "repo"))
+    caps.push(make_cap("github.list_workflows", .CiCd, "List GitHub Actions workflows", false, true, "actions:read"))
+    caps.push(make_cap("github.list_workflow_runs", .CiCd, "List GitHub Actions workflow runs", false, true, "actions:read"))
+    caps.push(make_cap("github.dispatch_workflow", .CiCd, "Dispatch a GitHub Actions workflow", true, false, "actions:write"))
+    caps.push(make_cap("github.list_releases", .ReleasesAndArtifacts, "List repository releases", false, true, "repo"))
+    caps.push(make_cap("github.create_release", .ReleasesAndArtifacts, "Create a repository release", true, false, "repo"))
+    caps.push(make_cap("github.list_artifacts", .ReleasesAndArtifacts, "List GitHub Actions artifacts", false, true, "actions:read"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("read:user")
+    req_scopes.push("repo")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("github.actions.workflows")
+    exts.push("github.actions.artifacts")
+    exts.push("github.contents.api")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: GITHUB_PROVIDER_ID
+        api_version: GITHUB_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .BearerToken
+            header_name: "Authorization"
+            required_scopes: move req_scopes
+            supports_token_refresh: true
+            supports_multi_account: true
+        }
+        supports_pagination: true
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}

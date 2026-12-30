@@ -1,0 +1,162 @@
+namespace kloks_blood.karma
+
+fn find_receipt_idx(svc: KarmaService, execution_id: str) -> Option<u64> {
+    for i in 0..svc.receipts.len() {
+        if svc.receipts[i].execution_id == execution_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_by_idempotency(svc: KarmaService, owner_id: str, key: str) -> Option<u64> {
+    for i in 0..svc.receipts.len() {
+        if svc.receipts[i].owner_id == owner_id {
+            if svc.receipts[i].idempotency_key is .Some(existing) {
+                if existing == key {
+                    return .Some(i)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+fn clone_receipt(r: KarmaExecutionReceipt) -> KarmaExecutionReceipt {
+    KarmaExecutionReceipt {
+        contract_version: r.contract_version.clone()
+        execution_id: r.execution_id.clone()
+        owner_id: r.owner_id.clone()
+        idempotency_key: clone_opt_str(r.idempotency_key)
+        status: r.status
+        provider: r.provider.clone()
+        adapter_id: r.adapter_id.clone()
+        adapter_family: r.adapter_family
+        gravity_decision_id: r.gravity_decision_id.clone()
+        exit_code: r.exit_code
+        attempts: r.attempts
+        cancel_reason: clone_opt_str(r.cancel_reason)
+    }
+}
+
+/// Submit a workload execution request using Gravity's placement decision.
+pub fn KarmaService.execute(
+    mut svc: KarmaService,
+    req: KarmaExecutionRequest,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    validate_request(req)?
+
+    if req.idempotency_key is .Some(ikey) {
+        if find_by_idempotency(svc, req.owner_id, ikey) is .Some(existing_idx) {
+            return clone_receipt(svc.receipts[existing_idx])
+        }
+    }
+
+    let adapter_idx = match find_adapter_idx(svc, req.gravity_decision.provider, req.workload_kind) {
+        .Some(idx) => idx
+        .None => fail .AdapterNotFound
+    }
+
+    let receipt = KarmaExecutionReceipt {
+        contract_version: KARMA_CONTRACT_VERSION
+        execution_id: req.execution_id.clone()
+        owner_id: req.owner_id.clone()
+        idempotency_key: clone_opt_str(req.idempotency_key)
+        status: .Accepted
+        provider: normalize_provider_name(req.gravity_decision.provider)
+        adapter_id: svc.adapters[adapter_idx].adapter_id.clone()
+        adapter_family: svc.adapters[adapter_idx].family
+        gravity_decision_id: req.gravity_decision.decision_id.clone()
+        exit_code: .None
+        attempts: 1u64
+        cancel_reason: .None
+    }
+    let copy = clone_receipt(receipt)
+    svc.receipts.push(move receipt)
+    move copy
+}
+
+pub fn KarmaService.get(
+    svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    clone_receipt(svc.receipts[idx])
+}
+
+pub fn KarmaService.append_log(
+    mut svc: KarmaService,
+    execution_id: str,
+    line: str,
+    contains_secret: bool,
+) -> () fails { KarmaError } {
+    if find_receipt_idx(svc, execution_id) is .None {
+        fail .ExecutionNotFound
+    }
+    let safe_line = if contains_secret { redact_karma_secret(line) } else { line.clone() }
+    svc.logs_exec_ids.push(execution_id.clone())
+    svc.logs_lines.push(move safe_line)
+    ()
+}
+
+pub fn KarmaService.logs(
+    svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+) -> Vec<str> fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let out: Vec<str> = Vec.new()
+    for i in 0..svc.logs_exec_ids.len() {
+        if svc.logs_exec_ids[i] == execution_id {
+            out.push(svc.logs_lines[i].clone())
+        }
+    }
+    move out
+}
+
+pub fn KarmaService.complete(
+    mut svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+    exit_code: i64,
+    move artifact: Option<KarmaArtifact>,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    if svc.receipts[idx].status.is_terminal() {
+        fail .AlreadyTerminal
+    }
+    if artifact is .Some(art) {
+        verify_artifact(art, owner_id)?
+        svc.artifacts_exec_ids.push(execution_id.clone())
+        svc.artifacts.push(move art)
+    }
+    svc.receipts[idx].exit_code = .Some(exit_code)
+    svc.receipts[idx].status = if exit_code == 0i64 { .Succeeded } else { .Failed }
+    clone_receipt(svc.receipts[idx])
+}

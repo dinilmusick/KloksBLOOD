@@ -1,0 +1,82 @@
+namespace kloks_blood.pandora_tests
+
+// ============================================================================
+// 5. CONSUMER INTEGRATION: FERNA -> PANDORA -> GITHUB SERVICE (LEAST PRIVILEGE)
+// ============================================================================
+
+test "consumer integration: Ferna uses PandoraSingleGrantResolver with GitHubService" {
+    let pandora = make_test_pandora()
+    let gh = register_basic_account(mut pandora, "owner-dev", "github", "work", .SourceControl, .BearerToken, "Authorization", 5000u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-dev"
+        account_id: gh.account_id.clone()
+        secret_value: "ghp_work_token_123456"
+        secondary_secret: .None
+        scopes: ["read:user", "repo:read", "repo:write"]
+        expires_at_ms: .None
+    }, 5010u64)?
+
+    let _ = pandora.register_service(kloks_blood.pandora_contract.RegisterServiceRequest {
+        service_id: "ferna"
+        display_name: "Ferna"
+        owner_id: "owner-dev"
+        auth_token: "ferna-key-abcdef"
+        allowed_providers: ["github"]
+        allowed_categories: [.SourceControl]
+        allowed_scopes: ["read:user", "repo:read"]
+        max_grant_ttl_ms: 60000u64
+    }, 5020u64)?
+
+    // Ferna requests ONLY user:read
+    let access = pandora.request_account_access(kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-dev"
+            auth_token: "ferna-key-abcdef"
+        }
+        provider_id: "github"
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("work")
+        purpose: "verify repo identity"
+        required_scopes: ["read:user"]
+        requested_ttl_ms: 30000u64
+        idempotency_key: .None
+    }, 5030u64)?
+    let gid = match access.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+
+    let resolver = pandora.resolver_for_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-dev"
+            auth_token: "ferna-key-abcdef"
+        },
+        gid,
+        5040u64,
+    )?
+
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    transport.enqueue_json(200u64, r#"{"id":77,"login":"ferna-bot","name":"Ferna Bot"}"#)
+    let gh_svc = kloks_blood.github.GitHubService.new(move transport, move resolver)
+
+    // Allowed operation (user:read) succeeds
+    let identity = gh_svc.verify_account("work", 5050u64)?
+    assert identity.external_id == "77"
+
+    // Out-of-scope operation (create_repository requires repo:write) is blocked by PandoraSingleGrantResolver!
+    let blocked = try gh_svc.create_repository(
+        "work",
+        kloks_blood.github.CreateRepositoryInput {
+            name: "unauthorized-repo"
+            description: .None
+            private: true
+            auto_init: true
+        },
+        5060u64,
+    )
+    match blocked {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .PermissionDenied
+    }
+}

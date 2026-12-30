@@ -1,0 +1,137 @@
+namespace kloks_blood.pandora_service
+
+pub fn PandoraService.revoke_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    credential_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.CredentialRef fails { kloks_blood.pandora_contract.PandoraError } {
+    let rec_opt = svc.store.get_credential(credential_id)?
+    let rec = match rec_opt {
+        .Some(r) => r
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Credential ${credential_id} not found",
+        )
+    }
+    if rec.owner_id != owner_id.trim() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .OwnerAccessDenied,
+            "Owner isolation violation for credential ${credential_id}",
+        )
+    }
+
+    rec.status = .Revoked
+    rec.revoked_at_ms = .Some(now_ms)
+    svc.store.save_credential(rec.clone())?
+
+    // Cascade revocation to all active grants backed by this credential
+    let grants = svc.store.list_grants_for_account(rec.account_id)?
+    for g in grants {
+        if g.credential_id == rec.credential_id && g.status != .Revoked {
+            let rev_g = g.clone()
+            rev_g.status = .Revoked
+            rev_g.revoked_at_ms = .Some(now_ms)
+            svc.store.save_grant(rev_g)?
+        }
+    }
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: rec.owner_id.clone()
+            action: .CredentialRevoked
+            outcome: .Allowed
+            provider_id: .Some(rec.provider_id.clone())
+            account_id: .Some(rec.account_id.clone())
+            credential_id: .Some(rec.credential_id.clone())
+            grant_id: .None
+            detail: "Revoked credential ${rec.credential_id} and dependent grants"
+        },
+        Vec.new(),
+    )?
+    rec.to_ref()
+}
+
+pub fn PandoraService.delete_credential<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    credential_id: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+    let rec_opt = svc.store.get_credential(credential_id)?
+    let rec = match rec_opt {
+        .Some(r) => r
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Credential ${credential_id} not found",
+        )
+    }
+    if rec.owner_id != owner_id.trim() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .OwnerAccessDenied,
+            "Owner isolation violation for credential ${credential_id}",
+        )
+    }
+
+    let _ = svc.revoke_credential(owner_id, credential_id, now_ms)?
+    let deleted = svc.store.delete_credential(credential_id)?
+
+    // Clear active_credential_id on account if it pointed to this credential
+    let acc_opt = svc.store.get_account(rec.account_id)?
+    if acc_opt is .Some(acc) {
+        if acc.active_credential_id is .Some(aid) {
+            if aid == credential_id {
+                let updated = acc.clone()
+                updated.active_credential_id = .None
+                updated.updated_at_ms = now_ms
+                svc.store.save_account(updated)?
+            }
+        }
+    }
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: rec.owner_id.clone()
+            action: .CredentialDeleted
+            outcome: .Allowed
+            provider_id: .Some(rec.provider_id.clone())
+            account_id: .Some(rec.account_id.clone())
+            credential_id: .Some(rec.credential_id.clone())
+            grant_id: .None
+            detail: "Deleted encrypted credential record ${rec.credential_id}"
+        },
+        Vec.new(),
+    )?
+    deleted
+}
+
+/// Returns ONLY non-secret CredentialRef metadata — never exposes plaintext or raw vault.
+pub fn PandoraService.list_credential_refs<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+) -> Vec<kloks_blood.pandora_contract.CredentialRef> fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(owner_id, account_id)?
+    let creds = svc.store.list_credentials_for_account(acc.account_id)?
+    let refs: Vec<kloks_blood.pandora_contract.CredentialRef> = Vec.new()
+    for c in creds {
+        refs.push(c.to_ref())
+    }
+    move refs
+}

@@ -1,0 +1,175 @@
+namespace kloks_blood.supabase
+
+pub fn SupabaseService.get_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabaseProject> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.get_project",
+        account_alias,
+        scopes_one("projects:read"),
+        .Get,
+        "/projects/$project_ref",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabaseProject>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.create_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    input: CreateSupabaseProjectInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabaseProject> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "supabase.create_project",
+        account_alias,
+        scopes_one("projects:write"),
+        .Post,
+        "/projects",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabaseProject>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.get_project_status<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseServiceHealth>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.get_project_status",
+        account_alias,
+        scopes_one("projects:read"),
+        .Get,
+        "/projects/$project_ref/health?services=db,auth,rest,storage",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseServiceHealth>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.pause_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.pause_project",
+        account_alias,
+        scopes_one("projects:write"),
+        .Post,
+        "/projects/$project_ref/pause",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}
+
+pub fn SupabaseService.restore_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.restore_project",
+        account_alias,
+        scopes_one("projects:write"),
+        .Post,
+        "/projects/$project_ref/restore",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}
+
+// --- Database Management (Management API Control Plane) ---
+
+pub fn SupabaseService.run_management_sql<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    sql_query: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<str> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(SupabaseSqlQueryInput { query: sql_query.clone() })
+    let exec = svc.client.execute(
+        "supabase.run_management_sql",
+        account_alias,
+        scopes_one("database:write"),
+        .Post,
+        "/projects/$project_ref/database/query",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: exec.response.body.clone()
+        status: move exec.status
+        page_info: .None
+    }
+}

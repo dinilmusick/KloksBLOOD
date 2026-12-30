@@ -1,0 +1,70 @@
+namespace kloks_blood.karma_engine
+
+pub fn KarmaEngine.get_artifacts<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    execution_id: str,
+    owner_id: str,
+) -> Vec<kloks_blood.karma_contract.KarmaArtifactRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let rec = match engine.store.get_execution(execution_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.ExecutionNotFound, "Execution ${execution_id} not found", false)
+    }
+    if rec.owner_id != owner_id {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(.OwnerAccessDenied, "Owner ${owner_id} cannot read artifacts for ${execution_id}", false)
+    }
+    engine.store.list_artifacts(execution_id)?
+}
+
+pub fn KarmaEngine.list_executions<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    owner_id: str,
+) -> Vec<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    engine.store.list_executions_by_owner(owner_id)?
+}
+
+pub fn KarmaEngine.health<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+) -> kloks_blood.karma_contract.KarmaHealthStatus fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let healthy_res = 0u64
+    for i in 0..engine.resources.len() {
+        if engine.resources[i].healthy && engine.resources[i].available_quota > 0u64 {
+            healthy_res = healthy_res + 1u64
+        }
+    }
+    let healthy_wk = 0u64
+    for i in 0..engine.workers.len() {
+        if engine.workers[i].healthy {
+            healthy_wk = healthy_wk + 1u64
+        }
+    }
+    let pending = engine.store.list_pending_events()?
+    let total = engine.store.count_executions()?
+    kloks_blood.karma_contract.KarmaHealthStatus {
+        contract_version: kloks_blood.karma_contract.KARMA_ENGINE_CONTRACT_VERSION
+        healthy: healthy_res > 0u64 && healthy_wk > 0u64
+        registered_resources: engine.resources.len()
+        healthy_resources: healthy_res
+        registered_workers: engine.workers.len()
+        healthy_workers: healthy_wk
+        pending_queue_events: pending.len()
+        total_executions: total
+    }
+}

@@ -1,0 +1,30 @@
+namespace kloks_blood.tests
+
+test "hydrive compatibility adapter delegates to canonical hydra store" {
+    assert kloks_blood.hydrive.COMPAT_REMOVAL_VERSION == "0.4.0"
+    let compat = kloks_blood.hydrive.HydriveCompatAdapter.new()
+    compat.register_shard(kloks_blood.hydra.HydraShard {
+        shard_id: "sh-compat-1"
+        provider_family: "object-store"
+        account_ref: "ACC_COMPAT_1"
+        namespace_ref: "bucket/compat"
+        label: "Compat Shard"
+        storage_class: "standard"
+        verified_total_bytes: .Some(1000u64)
+        verified_used_bytes: .Some(100u64)
+    })?
+    let fld = compat.create_folder("fld-compat", "owner-1", "Migrated", .None, 100u64)?
+    assert fld.folder_id == "fld-compat"
+    let sids: Vec<str> = Vec.new()
+    sids.push("sh-compat-1")
+    let head = compat.attach_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-compat"
+        owner_id: "owner-1"
+        head_id: "head-compat-main"
+        label: "Main"
+        shard_ids: move sids
+        make_main: true
+        now_ms: 101u64
+    })?
+    assert head.role == .Main
+}

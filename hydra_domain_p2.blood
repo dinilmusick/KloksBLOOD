@@ -1,0 +1,163 @@
+namespace kloks_blood.hydra
+
+// --- Pure normalization, credential guard, and deterministic checksum helpers ---
+
+pub fn normalize_provider_family(raw: str) -> str {
+    let trimmed = raw.trim()
+    let raw_bytes = std.bytes.of_str(trimmed)
+    let out_bytes: Vec<u8> = Vec.new()
+    for i in 0..raw_bytes.len() {
+        let b = raw_bytes[i]
+        if b >= 65u8 && b <= 90u8 {
+            out_bytes.push(b + 32u8)
+        } else {
+            out_bytes.push(b)
+        }
+    }
+    std.bytes.to_str(out_bytes.view_of()) ?? trimmed.clone()
+}
+
+pub fn contains_forbidden_secret_pattern(raw: str) -> bool {
+    let lower = normalize_provider_family(raw)
+    if lower.contains("postgres://") || lower.contains("postgresql://") { return true }
+    if lower.contains("mysql://") || lower.contains("mongodb://") { return true }
+    if lower.contains("password=") || lower.contains("secret=") { return true }
+    if lower.contains("token=") || lower.contains("api_key=") { return true }
+    if lower.contains("ghp_") || lower.contains("glpat-") || lower.contains("sk_") { return true }
+    false
+}
+
+priv fn fnv1a_update(hash: u64, text: str) -> u64 {
+    let h = hash
+    let bs = std.bytes.of_str(text)
+    for i in 0..bs.len() {
+        h = h ^ bs[i].to_u64()
+        h = h.wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+priv fn hex_nibble(n: u64) -> str {
+    match n & 15u64 {
+        0u64 => "0"
+        1u64 => "1"
+        2u64 => "2"
+        3u64 => "3"
+        4u64 => "4"
+        5u64 => "5"
+        6u64 => "6"
+        7u64 => "7"
+        8u64 => "8"
+        9u64 => "9"
+        10u64 => "a"
+        11u64 => "b"
+        12u64 => "c"
+        13u64 => "d"
+        14u64 => "e"
+        _ => "f"
+    }
+}
+
+priv fn u64_to_hex(val: u64) -> str {
+    let out = ""
+    for shift_idx in 0..16u64 {
+        let shift = (15u64 - shift_idx) * 4u64
+        out.push(hex_nibble(val >> shift))
+    }
+    out
+}
+
+pub fn compute_manifest_checksum(assets: Vec<HydraAsset>) -> str {
+    let h = 14695981039346656037u64
+    for a in assets {
+        h = fnv1a_update(h, a.asset_id)
+        h = fnv1a_update(h, "|")
+        h = fnv1a_update(h, a.logical_path)
+        h = fnv1a_update(h, "|")
+        h = fnv1a_update(h, "${a.size_bytes}")
+        h = fnv1a_update(h, "|")
+        h = fnv1a_update(h, a.content_checksum)
+        h = fnv1a_update(h, "\n")
+    }
+    "fnv1a64:${u64_to_hex(h)}"
+}
+
+// --- HydraStore methods ---
+
+pub fn HydraStore.new() -> HydraStore {
+    HydraStore {
+        shards: Vec.new()
+        folders: Vec.new()
+        heads: Vec.new()
+        folder_assets: Vec.new()
+    }
+}
+
+pub fn HydraStore.find_shard_idx(store: HydraStore, shard_id: str) -> Option<u64> {
+    for i in 0..store.shards.len() {
+        if store.shards[i].shard_id == shard_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn HydraStore.find_folder_idx(store: HydraStore, folder_id: str) -> Option<u64> {
+    for i in 0..store.folders.len() {
+        if store.folders[i].folder_id == folder_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn HydraStore.find_head_idx(store: HydraStore, head_id: str) -> Option<u64> {
+    for i in 0..store.heads.len() {
+        if store.heads[i].head_id == head_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn HydraStore.find_folder_assets_idx(store: HydraStore, folder_id: str) -> Option<u64> {
+    for i in 0..store.folder_assets.len() {
+        if store.folder_assets[i].folder_id == folder_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn HydraStore.register_shard(mut store: HydraStore, shard: HydraShard) -> () fails { HydraError } {
+    if shard.shard_id.is_empty() { fail .EmptyId }
+    if shard.label.is_empty() { fail .EmptyName }
+    let norm_family = normalize_provider_family(shard.provider_family)
+    if norm_family.is_empty() { fail .EmptyProviderFamily }
+    if shard.account_ref.trim().is_empty() { fail .EmptyAccountRef }
+    if contains_forbidden_secret_pattern(shard.account_ref) || contains_forbidden_secret_pattern(shard.namespace_ref) {
+        fail .ForbiddenCredentials
+    }
+    if store.find_shard_idx(shard.shard_id) is .Some(_) {
+        fail .DuplicateShard
+    }
+    store.shards.push(HydraShard {
+        shard_id: shard.shard_id.clone()
+        provider_family: norm_family
+        account_ref: shard.account_ref.trim().clone()
+        namespace_ref: shard.namespace_ref.trim().clone()
+        label: shard.label.clone()
+        storage_class: shard.storage_class.clone()
+        verified_total_bytes: shard.verified_total_bytes
+        verified_used_bytes: shard.verified_used_bytes
+    })
+    ()
+}
+
+pub fn HydraStore.get_shard(store: HydraStore, shard_id: str) -> HydraShard fails { HydraError } {
+    let idx = match store.find_shard_idx(shard_id) {
+        .Some(i) => i
+        .None => fail .ShardNotFound
+    }
+    store.shards[idx].clone()
+}

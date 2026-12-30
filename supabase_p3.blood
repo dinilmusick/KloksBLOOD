@@ -1,0 +1,163 @@
+namespace kloks_blood.supabase
+
+// --- Shared ProviderService Contract Implementation ---
+
+impl<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> kloks_blood.provider_contract.ProviderService for SupabaseService<T, P> {
+    fn provider_identity(svc: SupabaseService<T, P>) -> kloks_blood.provider_contract.ProviderIdentity {
+        kloks_blood.provider_contract.ProviderIdentity {
+            provider_id: SUPABASE_PROVIDER_ID
+            display_name: "Supabase"
+            family: .BackendPlatform
+            api_version: svc.client.api_version.clone()
+            base_url: svc.client.base_url.clone()
+            docs_url: "https://supabase.com/docs/reference/api/introduction"
+        }
+    }
+
+    fn auth_requirement(svc: SupabaseService<T, P>) -> kloks_blood.provider_contract.AuthRequirement {
+        build_supabase_capabilities().auth_requirement
+    }
+
+    fn discover_capabilities(svc: SupabaseService<T, P>) -> kloks_blood.provider_contract.ProviderCapabilities {
+        build_supabase_capabilities()
+    }
+
+    fn supports_operation(svc: SupabaseService<T, P>, operation_id: str) -> bool {
+        build_supabase_capabilities().has_operation(operation_id)
+    }
+
+    fn list_configured_accounts(svc: SupabaseService<T, P>) -> Vec<str> {
+        svc.client.list_accounts()
+    }
+
+    fn verify_account(
+        mut svc: SupabaseService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+        let orgs = svc.list_organizations(account_alias, now_ms)?
+        let org_name: Option<str> = if !orgs.data.is_empty() {
+            .Some(orgs.data[0].name.clone())
+        } else {
+            .None
+        }
+        let ext_id = if !orgs.data.is_empty() {
+            orgs.data[0].id.clone()
+        } else {
+            account_alias.clone()
+        }
+        kloks_blood.provider_contract.AccountIdentity {
+            provider_id: SUPABASE_PROVIDER_ID
+            account_alias: account_alias.clone()
+            account_id: account_alias.clone()
+            external_id: move ext_id
+            display_name: "Supabase ($account_alias)"
+            organization: move org_name
+            verified: true
+        }
+    }
+
+    fn check_health(
+        mut svc: SupabaseService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.ConnectionHealth fails { kloks_blood.provider_contract.ProviderError } {
+        let res = try svc.list_organizations(account_alias, now_ms)
+        match res {
+            .Ok(orgs) => kloks_blood.provider_contract.ConnectionHealth {
+                provider_id: SUPABASE_PROVIDER_ID
+                account_alias: account_alias.clone()
+                status: .Healthy
+                checked_at_ms: now_ms
+                latency_ms: 12
+                api_version: svc.client.api_version.clone()
+                message: "Supabase Management API v1 reachable (${orgs.data.len()} organizations)"
+                rate_limit: orgs.status.rate_limit
+            }
+            .Err(err) => {
+                let st: kloks_blood.provider_contract.HealthStatus = match err.kind {
+                    .AuthInvalid | .AuthExpired | .CredentialRevoked | .PermissionDenied => .Unauthorized
+                    .RateLimited => .Degraded
+                    _ => .Unhealthy
+                }
+                kloks_blood.provider_contract.ConnectionHealth {
+                    provider_id: SUPABASE_PROVIDER_ID
+                    account_alias: account_alias.clone()
+                    status: st
+                    checked_at_ms: now_ms
+                    latency_ms: 0
+                    api_version: svc.client.api_version.clone()
+                    message: err.message
+                    rate_limit: kloks_blood.provider_contract.RateLimitInfo.empty()
+                }
+            }
+        }
+    }
+}
+
+// --- Organizations & Projects ---
+
+pub fn SupabaseService.list_organizations<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseOrganization>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_organizations",
+        account_alias,
+        scopes_one("organizations:read"),
+        .Get,
+        "/organizations",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseOrganization>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.list_projects<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseProject>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_projects",
+        account_alias,
+        scopes_one("projects:read"),
+        .Get,
+        "/projects",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseProject>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}

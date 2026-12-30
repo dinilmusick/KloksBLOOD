@@ -1,0 +1,161 @@
+namespace kloks_blood.tests
+
+test "karma service lifecycle idempotency redaction and policy boundaries" {
+    let svc = kloks_blood.karma.KarmaService.new()
+
+    // Register a valid cloud sandbox adapter
+    let kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    kinds.push(.Code)
+    kinds.push(.BuildTest)
+    svc.register_adapter(kloks_blood.karma.KarmaAdapterDescriptor {
+        adapter_id: "daytona-sandbox-v1"
+        provider: "daytona"
+        family: .CloudSandbox
+        supported_kinds: move kinds
+        supports_cancel: true
+        supports_logs: true
+        supports_artifacts: true
+    })?
+
+    // Reject Codespaces adapter registration
+    let cs_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    cs_kinds.push(.Code)
+    let cs_blocked = try {
+        svc.register_adapter(kloks_blood.karma.KarmaAdapterDescriptor {
+            adapter_id: "bad-cs"
+            provider: "github_codespaces"
+            family: .CloudSandbox
+            supported_kinds: move cs_kinds
+            supports_cancel: true
+            supports_logs: true
+            supports_artifacts: false
+        })?
+        false
+    } catch {
+        kloks_blood.karma.KarmaError.ExcludedProviderCodespaces => true
+        _ => ?
+    }
+    assert cs_blocked
+
+    // Execute a valid workload routed by Gravity
+    let env_ok: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    env_ok.push(kloks_blood.karma.KarmaEnvVar { key: "NODE_ENV", value: "test" })
+    let srefs: Vec<str> = Vec.new()
+    srefs.push("VAULT_GH_DINILMUSICK")
+    let req = kloks_blood.karma.KarmaExecutionRequest {
+        execution_id: "krm-001"
+        owner_id: "user-1"
+        idempotency_key: .Some("idem-1")
+        workload_kind: .Code
+        runtime: "blood"
+        entrypoint: "kloks_tests.blood"
+        inline_source_bytes: 2048u64
+        repo_scoped: false
+        lightweight_edge: false
+        fmrl_explicit_approved: false
+        env_vars: move env_ok
+        secret_refs: move srefs
+        gravity_decision: kloks_blood.karma.KarmaGravityDecision {
+            decision_id: "grav-001"
+            provider: "daytona"
+            account_alias: "DAYTONA_MAIN"
+            profile_id: "techne.transient-code"
+            score: 0.94f64
+        }
+    }
+    let receipt = svc.execute(req)?
+    assert receipt.contract_version == "karma.v1"
+    assert receipt.status == .Accepted
+    assert receipt.adapter_id == "daytona-sandbox-v1"
+
+    // Idempotent replay returns same execution_id
+    let env_ok2: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    let srefs2: Vec<str> = Vec.new()
+    let replay_req = kloks_blood.karma.KarmaExecutionRequest {
+        execution_id: "krm-002-ignored"
+        owner_id: "user-1"
+        idempotency_key: .Some("idem-1")
+        workload_kind: .Code
+        runtime: "blood"
+        entrypoint: "kloks_tests.blood"
+        inline_source_bytes: 2048u64
+        repo_scoped: false
+        lightweight_edge: false
+        fmrl_explicit_approved: false
+        env_vars: move env_ok2
+        secret_refs: move srefs2
+        gravity_decision: kloks_blood.karma.KarmaGravityDecision {
+            decision_id: "grav-002"
+            provider: "daytona"
+            account_alias: "DAYTONA_MAIN"
+            profile_id: "techne.transient-code"
+            score: 0.94f64
+        }
+    }
+    let replayed = svc.execute(replay_req)?
+    assert replayed.execution_id == "krm-001"
+
+    // Logs redact secret lines and enforce owner isolation
+    svc.append_log("krm-001", "starting build", false)?
+    svc.append_log("krm-001", "ghp_supersecret", true)?
+    let lines = svc.logs("krm-001", "user-1")?
+    assert lines.len() == 2u64
+    assert lines[0u64] == "starting build"
+    assert lines[1u64] == "[REDACTED]"
+
+    let denied = try {
+        let _ = svc.get("krm-001", "user-2")?
+        false
+    } catch {
+        kloks_blood.karma.KarmaError.OwnerAccessDenied => true
+        _ => ?
+    }
+    assert denied
+
+    // Complete with verified SHA-256 artifact
+    let art = kloks_blood.karma.KarmaArtifact {
+        artifact_id: "art-1"
+        owner_id: "user-1"
+        sha256_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        size_bytes: 4096u64
+        media_type: "application/octet-stream"
+    }
+    let done = svc.complete("krm-001", "user-1", 0i64, .Some(move art))?
+    assert done.status == .Succeeded
+    let collected = svc.collect_artifacts("krm-001", "user-1")?
+    assert collected.len() == 1u64
+    assert collected[0u64].artifact_id == "art-1"
+
+    // Reject plaintext secrets in env_vars
+    let bad_env: Vec<kloks_blood.karma.KarmaEnvVar> = Vec.new()
+    bad_env.push(kloks_blood.karma.KarmaEnvVar { key: "GITHUB_TOKEN", value: "ghp_leak" })
+    let bad_srefs: Vec<str> = Vec.new()
+    let secret_rejected = try {
+        let _ = svc.execute(kloks_blood.karma.KarmaExecutionRequest {
+            execution_id: "krm-bad-secret"
+            owner_id: "user-1"
+            idempotency_key: .None
+            workload_kind: .Code
+            runtime: "blood"
+            entrypoint: "main.blood"
+            inline_source_bytes: 128u64
+            repo_scoped: false
+            lightweight_edge: false
+            fmrl_explicit_approved: false
+            env_vars: move bad_env
+            secret_refs: move bad_srefs
+            gravity_decision: kloks_blood.karma.KarmaGravityDecision {
+                decision_id: "grav-003"
+                provider: "daytona"
+                account_alias: "DAYTONA_MAIN"
+                profile_id: "techne.transient-code"
+                score: 0.9f64
+            }
+        })?
+        false
+    } catch {
+        kloks_blood.karma.KarmaError.SecretInEnvRejected => true
+        _ => ?
+    }
+    assert secret_rejected
+}

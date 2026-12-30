@@ -1,0 +1,177 @@
+namespace kloks_blood.cloudflare
+
+// --- KV Namespace Operations ---
+
+pub fn CloudflareService.list_kv_namespaces<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareKvNamespace>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/accounts/$account_id/storage/kv/namespaces",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "cloudflare.kv.list_namespaces",
+        account_alias,
+        scopes_one("kv:read"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareKvNamespace>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: page_from_result_info(env.result_info)
+    }
+}
+
+pub fn CloudflareService.create_kv_namespace<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    title: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<CloudflareKvNamespace> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(CreateKvNamespaceInput { title: title.clone() })
+    let exec = svc.client.execute(
+        "cloudflare.kv.create_namespace",
+        account_alias,
+        scopes_one("kv:edit"),
+        .Post,
+        "/accounts/$account_id/storage/kv/namespaces",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareKvNamespace>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.kv_get_value<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    namespace_id: str,
+    key: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<str> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_key = kloks_blood.provider_http.url_encode_segment(key)
+    let exec = svc.client.execute(
+        "cloudflare.kv.get_value",
+        account_alias,
+        scopes_one("kv:read"),
+        .Get,
+        "/accounts/$account_id/storage/kv/namespaces/$namespace_id/values/$enc_key",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: exec.response.body.clone()
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.kv_put_value<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    namespace_id: str,
+    key: str,
+    value: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_key = kloks_blood.provider_http.url_encode_segment(key)
+    let hdrs: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    hdrs.push(kloks_blood.provider_http.HttpHeader {
+        name: "Content-Type"
+        value: "text/plain"
+    })
+    let exec = svc.client.execute(
+        "cloudflare.kv.put_value",
+        account_alias,
+        scopes_one("kv:edit"),
+        .Put,
+        "/accounts/$account_id/storage/kv/namespaces/$namespace_id/values/$enc_key",
+        hdrs,
+        .Some(value.clone()),
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}
+
+pub fn CloudflareService.kv_delete_value<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    namespace_id: str,
+    key: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_key = kloks_blood.provider_http.url_encode_segment(key)
+    let exec = svc.client.execute(
+        "cloudflare.kv.delete_value",
+        account_alias,
+        scopes_one("kv:edit"),
+        .Delete,
+        "/accounts/$account_id/storage/kv/namespaces/$namespace_id/values/$enc_key",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}
+
+/// Account-wide resource discovery across Zones, Workers, R2 Buckets, and KV Namespaces.
+pub fn CloudflareService.discover_account_resources<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    now_ms: u64,
+) -> CloudflareResourceInventory fails { kloks_blood.provider_contract.ProviderError } {
+    let zones = svc.list_zones(account_alias, .None, now_ms)?
+    let workers = svc.list_workers(account_alias, account_id, now_ms)?
+    let r2 = svc.list_r2_buckets(account_alias, account_id, now_ms)?
+    let kv = svc.list_kv_namespaces(account_alias, account_id, .None, now_ms)?
+    CloudflareResourceInventory {
+        account_id: account_id.clone()
+        zones: move zones.data
+        workers: move workers.data
+        r2_buckets: move r2.data
+        kv_namespaces: move kv.data
+    }
+}

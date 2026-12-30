@@ -1,0 +1,170 @@
+namespace kloks_blood.karma_contract
+
+pub fn KarmaEngineError.with_provider(
+    code: KarmaErrorCode,
+    message: str,
+    retryable: bool,
+    provider: str,
+    diagnostic: str,
+) -> KarmaEngineError {
+    KarmaEngineError {
+        code: code
+        message: redact_sensitive_text(message)
+        retryable: retryable
+        provider: .Some(provider.clone())
+        provider_diagnostic: .Some(redact_sensitive_text(diagnostic))
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaDataRef {
+    pub ref_id: str
+    pub uri: str
+    pub media_type: str
+    pub inline_payload: Option<str>
+    pub sha256_hex: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct KarmaSecretRef {
+    pub env_name: str
+    pub credential_alias: str
+    pub required_scope: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct KarmaArtifactExpectation {
+    pub name: str
+    pub media_type: str
+    pub max_bytes: u64
+    pub required: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct KarmaResourceRequirements {
+    pub cpu_millicores: u64
+    pub memory_mb: u64
+    pub disk_mb: u64
+    pub requires_gpu: bool
+    pub repo_scoped: bool
+    pub lightweight_edge: bool
+    pub requires_persistent_host: bool
+}
+
+pub fn KarmaResourceRequirements.standard() -> KarmaResourceRequirements {
+    KarmaResourceRequirements {
+        cpu_millicores: 1000u64
+        memory_mb: 512u64
+        disk_mb: 1024u64
+        requires_gpu: false
+        repo_scoped: false
+        lightweight_edge: false
+        requires_persistent_host: false
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaRoutingConstraints {
+    pub preferred_provider: Option<str>
+    pub preferred_family: Option<kloks_blood.karma.KarmaAdapterFamily>
+    pub preferred_account_alias: Option<str>
+    pub excluded_providers: Vec<str>
+    pub repo_owner: Option<str>
+    pub repo_name: Option<str>
+    pub git_ref: Option<str>
+    pub workflow_id: Option<str>
+    pub project_ref: Option<str>
+    pub fmrl_explicit_approved: bool
+    pub fmrl_account_alias: Option<str>
+}
+
+pub fn KarmaRoutingConstraints.default() -> KarmaRoutingConstraints {
+    KarmaRoutingConstraints {
+        preferred_provider: .None
+        preferred_family: .None
+        preferred_account_alias: .None
+        excluded_providers: Vec.new()
+        repo_owner: .None
+        repo_name: .None
+        git_ref: .None
+        workflow_id: .None
+        project_ref: .None
+        fmrl_explicit_approved: false
+        fmrl_account_alias: .None
+    }
+}
+
+@derive(Show, std.Json)
+pub struct KarmaCallerAuth {
+    pub service_id: str
+    pub owner_id: str
+    pub auth_token: str
+}
+
+@derive(Show)
+pub struct WorkloadSubmission {
+    pub auth: KarmaCallerAuth
+    pub idempotency_key: Option<str>
+    pub workload_kind: kloks_blood.karma.KarmaWorkloadKind
+    pub runtime: str
+    pub entrypoint: str
+    pub source_code: Option<str>
+    pub input_refs: Vec<KarmaDataRef>
+    pub resources: KarmaResourceRequirements
+    pub env_vars: Vec<kloks_blood.karma.KarmaEnvVar>
+    pub secret_refs: Vec<KarmaSecretRef>
+    pub required_provider_scopes: Vec<str>
+    pub expected_artifacts: Vec<KarmaArtifactExpectation>
+    pub timeout_ms: u64
+    pub async_preferred: bool
+    pub max_retries: u64
+    pub routing: KarmaRoutingConstraints
+}
+
+@derive(Show, std.Json)
+pub struct KarmaResourceCandidate {
+    pub candidate_id: str
+    pub provider: str
+    pub account_alias: str
+    pub profile_id: str
+    pub adapter_id: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub supported_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>
+    pub healthy: bool
+    pub available_quota: u64
+    pub max_cpu_millicores: u64
+    pub max_memory_mb: u64
+    pub supports_gpu: bool
+    pub repo_scoped_only: bool
+    pub lightweight_edge_only: bool
+    pub reliability_score: f64
+    pub cost_score: f64
+    pub latency_score: f64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaRoutingRecord {
+    pub decision_id: str
+    pub candidate_id: str
+    pub provider: str
+    pub account_alias: str
+    pub profile_id: str
+    pub adapter_id: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub gravity_score: f64
+    pub admitted_candidates: u64
+    pub filtered_candidates: u64
+    pub routing_mode: str
+}
+
+@derive(Show, std.Json)
+pub struct KarmaProviderExecutionRef {
+    pub provider: str
+    pub external_run_id: str
+    pub adapter_id: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub account_alias: str
+    pub grant_id: str
+    pub reference_url: Option<str>
+    pub dispatched_at_ms: u64
+}

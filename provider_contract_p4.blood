@@ -1,0 +1,97 @@
+namespace kloks_blood.provider_contract
+
+pub fn MockPandoraResolver.revoke_account(
+    mut resolver: MockPandoraResolver,
+    provider_id: str,
+    account_alias: str,
+) -> bool {
+    let p = ascii_lower(provider_id.trim())
+    for g in mut resolver.grants {
+        if ascii_lower(g.provider_id) == p && g.account_alias == account_alias {
+            g.revoked = true
+            return true
+        }
+    }
+    false
+}
+
+priv fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+priv fn clone_grant(g: PandoraCredentialGrant) -> PandoraCredentialGrant {
+    PandoraCredentialGrant {
+        grant_id: g.grant_id.clone()
+        provider_id: g.provider_id.clone()
+        account_alias: g.account_alias.clone()
+        account_id: g.account_id.clone()
+        scheme: g.scheme
+        header_name: g.header_name.clone()
+        secret_value: g.secret_value.clone()
+        secondary_secret: clone_opt_str(g.secondary_secret)
+        granted_scopes: g.granted_scopes.clone()
+        issued_at_ms: g.issued_at_ms
+        expires_at_ms: g.expires_at_ms
+        revoked: g.revoked
+    }
+}
+
+impl PandoraCredentialResolver for MockPandoraResolver {
+    fn resolve_grant(
+        resolver: MockPandoraResolver,
+        cred_ref: PandoraCredentialRef,
+        now_ms: u64,
+    ) -> PandoraCredentialGrant fails { ProviderError } {
+        let target_provider = ascii_lower(cred_ref.provider_id.trim())
+        for g in resolver.grants {
+            if ascii_lower(g.provider_id) == target_provider
+                && g.account_alias == cred_ref.account_alias
+            {
+                if g.revoked {
+                    fail ProviderError.new(
+                        .CredentialRevoked,
+                        cred_ref.provider_id,
+                        "Pandora credential grant has been revoked for account ${cred_ref.account_alias}",
+                    )
+                }
+                if g.is_expired(now_ms) {
+                    fail ProviderError.new(
+                        .AuthExpired,
+                        cred_ref.provider_id,
+                        "Pandora credential grant expired for account ${cred_ref.account_alias}",
+                    )
+                }
+                if !g.has_all_scopes(cred_ref.requested_scopes) {
+                    fail ProviderError.new(
+                        .PermissionDenied,
+                        cred_ref.provider_id,
+                        "Pandora grant lacks required scopes for account ${cred_ref.account_alias}",
+                    )
+                }
+                return clone_grant(g)
+            }
+        }
+        fail ProviderError.new(
+            .AccountNotFound,
+            cred_ref.provider_id,
+            "No Pandora account registered for alias ${cred_ref.account_alias}",
+        )
+    }
+
+    fn list_account_aliases(
+        resolver: MockPandoraResolver,
+        provider_id: str,
+    ) -> Vec<str> {
+        let target = ascii_lower(provider_id.trim())
+        let out: Vec<str> = Vec.new()
+        for g in resolver.grants {
+            if ascii_lower(g.provider_id) == target && !g.revoked {
+                out.push(g.account_alias.clone())
+            }
+        }
+        move out
+    }
+}

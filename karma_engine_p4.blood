@@ -1,0 +1,153 @@
+namespace kloks_blood.karma_engine
+
+priv fn append_redacted_logs<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    execution_id: str,
+    lines: Vec<str>,
+    level: kloks_blood.karma_contract.KarmaLogLevel,
+    stream: str,
+    now_ms: u64,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let existing = engine.store.list_logs(execution_id)?
+    let seq = existing.len()
+    for i in 0..lines.len() {
+        seq = seq + 1u64
+        engine.store.append_log(kloks_blood.karma_contract.KarmaLogEntry {
+            execution_id: execution_id.clone()
+            seq: seq
+            timestamp_ms: now_ms
+            level: level
+            stream: stream.clone()
+            message: kloks_blood.karma_contract.redact_sensitive_text(lines[i])
+        })?
+    }
+    ()
+}
+
+priv fn build_result<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    rec: kloks_blood.karma_contract.KarmaExecutionRecord,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let logs = engine.store.list_logs(rec.execution_id)?
+    let artifacts = engine.store.list_artifacts(rec.execution_id)?
+    kloks_blood.karma_contract.KarmaExecutionResult {
+        execution_id: rec.execution_id.clone()
+        accepted: true
+        status: rec.status
+        routing: kloks_blood.karma_storage.clone_routing_record(rec.routing)
+        provider_ref: kloks_blood.karma_storage.clone_opt_provider_ref(rec.provider_ref)
+        exit_code: rec.exit_code
+        output_summary: clone_opt_str(rec.output_summary)
+        output_refs: {
+            let refs_copy: Vec<str> = Vec.new()
+            for ri in 0..rec.output_refs.len() {
+                refs_copy.push(rec.output_refs[ri].clone())
+            }
+            move refs_copy
+        }
+        logs: move logs
+        artifacts: move artifacts
+        attempt_count: rec.attempt_count
+        error_code: rec.error_code
+        error_message: clone_opt_str(rec.error_message)
+        created_at_ms: rec.created_at_ms
+        updated_at_ms: rec.updated_at_ms
+        completed_at_ms: rec.completed_at_ms
+    }
+}
+
+priv fn find_payload_idx<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    execution_id: str,
+) -> Option<u64> {
+    for i in 0..engine.payloads.len() {
+        if engine.payloads[i].execution_id == execution_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn worker_can_handle(
+    w: kloks_blood.karma_contract.KarmaWorkerDescriptor,
+    provider: str,
+    family: kloks_blood.karma.KarmaAdapterFamily,
+) -> bool {
+    if !w.healthy || w.active_jobs >= w.max_concurrency {
+        return false
+    }
+    let fam_ok = w.supported_families.len() == 0u64 || family_vec_contains(w.supported_families, family)
+    if !fam_ok {
+        return false
+    }
+    if w.supported_providers.len() == 0u64 {
+        return true
+    }
+    let norm = kloks_blood.karma.normalize_provider_name(provider)
+    let canon = kloks_blood.karma_adapters.normalize_canonical_provider(provider)
+    for i in 0..w.supported_providers.len() {
+        let wp = kloks_blood.karma.normalize_provider_name(w.supported_providers[i])
+        if wp == norm || kloks_blood.karma_adapters.normalize_canonical_provider(wp) == canon {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_eligible_worker_id<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    provider: str,
+    family: kloks_blood.karma.KarmaAdapterFamily,
+) -> Option<str> {
+    for i in 0..engine.workers.len() {
+        if worker_can_handle(engine.workers[i], provider, family) {
+            return .Some(engine.workers[i].worker_id.clone())
+        }
+    }
+    .None
+}
+
+priv fn revoke_grant_quiet<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    owner_id: str,
+    grant_id: str,
+    now_ms: u64,
+) -> () {
+    let _ = try {
+        let _ = engine.pandora.revoke_grant(owner_id, grant_id, now_ms)?
+        true
+    } catch {
+        kloks_blood.pandora_contract.PandoraError { .. } => false
+    }
+    ()
+}

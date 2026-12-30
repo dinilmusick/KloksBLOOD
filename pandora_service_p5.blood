@@ -1,0 +1,159 @@
+namespace kloks_blood.pandora_service
+
+pub fn PandoraService.update_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.UpdateAccountRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(req.owner_id, req.account_id)?
+    if req.label is .Some(lbl) {
+        if !lbl.trim().is_empty() {
+            acc.label = lbl.trim()
+        }
+    }
+    if req.status is .Some(st) {
+        acc.status = st
+    }
+    if req.categories is .Some(cats) {
+        acc.categories = cats.clone()
+    }
+    if req.capability_refs is .Some(refs) {
+        acc.capability_refs = refs.clone()
+    }
+    if req.metadata is .Some(meta) {
+        acc.metadata = meta.clone()
+    }
+    if req.organization is .Some(org) {
+        acc.organization = .Some(org.clone())
+    }
+    acc.updated_at_ms = now_ms
+
+    svc.store.save_account(acc.clone())?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .AccountUpdated
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .None
+            grant_id: .None
+            detail: "Updated provider account ${acc.alias}"
+        },
+        Vec.new(),
+    )?
+    acc
+}
+
+pub fn PandoraService.remove_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+    let acc = svc.get_account(owner_id, account_id)?
+
+    // Revoke all active grants and delete stored encrypted credentials for this account
+    let grants = svc.store.list_grants_for_account(acc.account_id)?
+    for g in grants {
+        if g.status != .Revoked {
+            let updated_g = g.clone()
+            updated_g.status = .Revoked
+            updated_g.revoked_at_ms = .Some(now_ms)
+            svc.store.save_grant(updated_g)?
+        }
+    }
+    let creds = svc.store.list_credentials_for_account(acc.account_id)?
+    for c in creds {
+        let _ = svc.store.delete_credential(c.credential_id)?
+    }
+
+    let removed = svc.store.delete_account(acc.account_id)?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: acc.owner_id.clone()
+            action: .AccountRemoved
+            outcome: .Allowed
+            provider_id: .Some(acc.provider_id.clone())
+            account_id: .Some(acc.account_id.clone())
+            credential_id: .None
+            grant_id: .None
+            detail: "Removed provider account ${acc.alias} and purged associated credentials"
+        },
+        Vec.new(),
+    )?
+    removed
+}
+
+pub fn PandoraService.discover_accounts<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    query: kloks_blood.pandora_contract.AccountDiscoveryQuery,
+) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    let owner_accounts = svc.store.list_accounts_by_owner(query.owner_id.trim())?
+    let out: Vec<kloks_blood.pandora_contract.ProviderAccountRecord> = Vec.new()
+    for acc in owner_accounts {
+        let ok = true
+        if !query.include_disabled && acc.status != .Active {
+            ok = false
+        }
+        if ok {
+            if query.provider_id is .Some(pid) {
+                if acc.provider_id != kloks_blood.pandora_contract.normalize_id(pid) {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            if query.alias is .Some(a) {
+                if acc.alias != a.trim() {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            if query.label is .Some(lbl) {
+                if acc.label != lbl.trim() {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            if query.category is .Some(cat) {
+                if !acc.has_category(cat) {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            out.push(acc.clone())
+        }
+    }
+    move out
+}
+
+pub fn PandoraService.list_accounts<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    svc.store.list_accounts_by_owner(owner_id.trim())?
+}

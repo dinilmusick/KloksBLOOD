@@ -1,0 +1,144 @@
+namespace kloks_blood.karma_engine
+
+pub fn KarmaEngine.submit_workload<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    // 1. Validate workload contract & hard policy boundaries
+    kloks_blood.karma_contract.validate_workload_submission(sub)?
+
+    let effective_timeout_ms = if sub.timeout_ms == 0u64 {
+        kloks_blood.karma_contract.KARMA_DEFAULT_TIMEOUT_MS
+    } else {
+        sub.timeout_ms
+    }
+
+    // 2. Authenticate & authorize caller
+    authenticate_caller(engine, sub, effective_timeout_ms)?
+
+    // 3. Idempotency check (prevents duplicate execution)
+    if sub.idempotency_key is .Some(ikey) {
+        if engine.store.find_by_idempotency(sub.auth.owner_id, ikey)? is .Some(existing) {
+            return build_result(engine, existing)?
+        }
+    }
+
+    // 4. Filter compatible resources and invoke Gravity internally (Gravity decides WHERE)
+    let compatible_indices: Vec<u64> = Vec.new()
+    let magni_candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    for i in 0..engine.resources.len() {
+        let cand = engine.resources[i]
+        if resource_is_compatible(cand, sub) && engine.dispatcher.supports_provider(cand.provider) {
+            compatible_indices.push(i)
+            let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "reliability", value: .NumberVal(cand.reliability_score) })
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .NumberVal(cand.cost_score) })
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(cand.latency_score) })
+            attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(cand.healthy) })
+            magni_candidates.push(kloks_blood.gravity.MagniCandidate {
+                id: cand.candidate_id.clone()
+                attrs: move attrs
+            })
+        }
+    }
+
+    if magni_candidates.len() == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "No healthy, policy-compliant compute resource matches workload requirements",
+            false,
+        )
+    }
+
+    let grav_res = try {
+        engine.gravity.route(magni_candidates, 0.5f64)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "Gravity routing failed to score candidates",
+            false,
+        )
+    }
+
+    let picked = match grav_res.routing.selected {
+        .Some(item) => item
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "Gravity filtered out all candidate resources below cutoff",
+            false,
+        )
+    }
+
+    let selected_idx = for i in 0..compatible_indices.len() {
+        let ridx = compatible_indices[i]
+        if engine.resources[ridx].candidate_id == picked.id {
+            break Option<u64>.Some(ridx)
+        }
+    } else {
+        .None
+    }
+    let res_idx = match selected_idx {
+        .Some(idx) => idx
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.NoCompatibleResource, "Selected Gravity candidate missing from catalog", false)
+    }
+    let chosen = engine.resources[res_idx]
+
+    let exec_id = next_id(mut engine, "krm")
+    let decision_id = next_id(mut engine, "grav")
+
+    // 5. Request scoped, purpose-bound account access from Pandora
+    let pandora_provider = kloks_blood.karma_adapters.normalize_canonical_provider(chosen.provider)
+    let scopes: Vec<str> = Vec.new()
+    for i in 0..sub.required_provider_scopes.len() {
+        scopes.push(sub.required_provider_scopes[i].clone())
+    }
+    for i in 0..sub.secret_refs.len() {
+        if sub.secret_refs[i].required_scope is .Some(sc) {
+            if !str_vec_contains(scopes, sc) {
+                scopes.push(sc.clone())
+            }
+        }
+    }
+    let grant_ttl = effective_timeout_ms + 60000u64
+    let access_req = kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: engine.karma_service_id.clone()
+            owner_id: sub.auth.owner_id.clone()
+            auth_token: engine.karma_pandora_token.clone()
+        }
+        provider_id: pandora_provider.clone()
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(chosen.account_alias)
+        purpose: "karma.execute:${exec_id}"
+        required_scopes: move scopes
+        requested_ttl_ms: grant_ttl
+        idempotency_key: .Some("karma-grant-${exec_id}")
+    }
+
+    let access_res = try {
+        engine.pandora.request_account_access(access_req, now_ms)?
+    } catch {
+        pe => fail map_pandora_error(chosen.provider, pe)
+    }
+
+    let grant = match access_res.grant {
+        .Some(g) => g
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .UnauthorizedCaller,
+            "Pandora denied account access for execution",
+            false,
+            chosen.provider,
+            match access_res.denial_reason { .Some(r) => r, .None => "denied" },
+        )
+    }
+
+    persist_and_dispatch_execution(
+        mut engine, sub, exec_id, move decision_id, chosen, picked, grav_res, effective_timeout_ms, grant, now_ms,
+    )?
+}

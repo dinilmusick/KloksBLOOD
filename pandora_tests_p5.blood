@@ -1,0 +1,128 @@
+namespace kloks_blood.pandora_tests
+
+// ============================================================================
+// 4. INTEGRATION WITH ALL 6 PROVIDER SERVICES + UNSUPPORTED & FAILURE CASES
+// ============================================================================
+
+test "pandora verifies accounts through all six KloksBLOOD provider services" {
+    let pandora = make_test_pandora()
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+
+    // Queue deterministic responses for all 6 providers in verification order
+    // 1. GitHub GET /user
+    transport.enqueue_json(200u64, r#"{"id":101,"login":"octocat","name":"The Octocat"}"#)
+    // 2. GitLab GET /user
+    transport.enqueue_json(200u64, r#"{"id":202,"username":"gl-dev","name":"GitLab Dev"}"#)
+    // 3. Backblaze POST /b2api/v3/b2_authorize_account
+    transport.enqueue_json(
+        200u64,
+        r#"{"accountId":"b2-acct-303","authorizationToken":"b2-sess-tok","apiInfo":{"storageApi":{"apiUrl":"https://api001.backblazeb2.com","downloadUrl":"https://f001.backblazeb2.com","recommendedPartSize":104857600,"absoluteMinimumPartSize":5000000}}}"#,
+    )
+    // 4. Cloudflare GET /user/tokens/verify
+    transport.enqueue_json(
+        200u64,
+        r#"{"success":true,"errors":[],"messages":[],"result":{"id":"cf-tok-404","status":"active"}}"#,
+    )
+    // 5. Neon GET /users/me
+    transport.enqueue_json(
+        200u64,
+        r#"{"id":"neon-user-505","email":"dev@kloks.io","name":"Neon Dev"}"#,
+    )
+    // 6. Supabase GET /organizations
+    transport.enqueue_json(
+        200u64,
+        r#"[{"id":"supa-org-606","name":"Kloks Org"}]"#,
+    )
+
+    let verifier = kloks_blood.pandora_service.KloksProviderVerifier.new(move transport)
+
+    let gh = register_basic_account(mut pandora, "owner-1", "github", "gh-main", .SourceControl, .BearerToken, "Authorization", 4000u64)?
+    let gl = register_basic_account(mut pandora, "owner-1", "gitlab", "gl-main", .SourceControl, .PrivateTokenHeader, "PRIVATE-TOKEN", 4001u64)?
+    let b2 = register_basic_account(mut pandora, "owner-1", "backblaze", "b2-main", .ObjectStorage, .BasicKeyPair, "Authorization", 4002u64)?
+    let cf = register_basic_account(mut pandora, "owner-1", "cloudflare", "cf-main", .EdgePlatform, .BearerToken, "Authorization", 4003u64)?
+    let ne = register_basic_account(mut pandora, "owner-1", "neon", "neon-main", .ServerlessDatabase, .BearerToken, "Authorization", 4004u64)?
+    let sb = register_basic_account(mut pandora, "owner-1", "supabase", "supa-main", .BackendPlatform, .BearerToken, "Authorization", 4005u64)?
+    let custom = register_basic_account(mut pandora, "owner-1", "custom-erp", "erp-1", .General, .BearerToken, "Authorization", 4006u64)?
+
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: gh.account_id.clone(), secret_value: "ghp_verify_1", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4010u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: gl.account_id.clone(), secret_value: "glpat-verify-2", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4011u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: b2.account_id.clone(), secret_value: "b2_key_id_3", secondary_secret: .Some("b2_app_key_3"), scopes: ["*"], expires_at_ms: .None
+    }, 4012u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: cf.account_id.clone(), secret_value: "cf_tok_verify_4", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4013u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: ne.account_id.clone(), secret_value: "neon_tok_verify_5", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4014u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: sb.account_id.clone(), secret_value: "sbp_verify_6", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4015u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1", account_id: custom.account_id.clone(), secret_value: "erp_tok_7", secondary_secret: .None, scopes: ["*"], expires_at_ms: .None
+    }, 4016u64)?
+
+    let r_gh = pandora.verify_account("owner-1", gh.account_id, mut verifier, 4100u64)?
+    assert r_gh.verified && r_gh.connection_status == .Connected
+
+    let r_gl = pandora.verify_account("owner-1", gl.account_id, mut verifier, 4101u64)?
+    assert r_gl.verified && r_gl.connection_status == .Connected
+
+    let r_b2 = pandora.verify_account("owner-1", b2.account_id, mut verifier, 4102u64)?
+    assert r_b2.verified && r_b2.connection_status == .Connected
+
+    let r_cf = pandora.verify_account("owner-1", cf.account_id, mut verifier, 4103u64)?
+    assert r_cf.verified && r_cf.connection_status == .Connected
+
+    let r_ne = pandora.verify_account("owner-1", ne.account_id, mut verifier, 4104u64)?
+    assert r_ne.verified && r_ne.connection_status == .Connected
+
+    let r_sb = pandora.verify_account("owner-1", sb.account_id, mut verifier, 4105u64)?
+    assert r_sb.verified && r_sb.connection_status == .Connected
+
+    // Unsupported provider reports UnsupportedProvider cleanly without failing Pandora
+    let r_custom = try pandora.verify_account("owner-1", custom.account_id, mut verifier, 4106u64)
+    match r_custom {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .UnsupportedProvider
+    }
+}
+
+test "pandora handles provider verification auth failure and redacts secret from diagnostics" {
+    let pandora = make_test_pandora()
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let leaked_secret = "ghp_do_not_leak_this_token_777"
+    transport.enqueue_json(401u64, r#"{"message":"Bad credentials for ghp_do_not_leak_this_token_777"}"#)
+
+    let verifier = kloks_blood.pandora_service.KloksProviderVerifier.new(move transport)
+    let gh = register_basic_account(mut pandora, "owner-1", "github", "bad-cred", .SourceControl, .BearerToken, "Authorization", 4500u64)?
+    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+        owner_id: "owner-1"
+        account_id: gh.account_id.clone()
+        secret_value: leaked_secret.clone()
+        secondary_secret: .None
+        scopes: ["read:user"]
+        expires_at_ms: .None
+    }, 4510u64)?
+
+    let res = try pandora.verify_account("owner-1", gh.account_id.clone(), mut verifier, 4520u64)
+    match res {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .ProviderVerificationFailed
+            assert !err.message.contains(leaked_secret)
+        }
+    }
+
+    // Account connection status updated to AuthFailed and audits contain no raw secret
+    let acc_after = pandora.get_account("owner-1", gh.account_id)?
+    assert acc_after.connection_status == .AuthFailed
+    let audits = pandora.list_audit_records("owner-1")?
+    for a in audits {
+        assert !a.detail.contains(leaked_secret)
+    }
+}

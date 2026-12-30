@@ -1,0 +1,133 @@
+namespace kloks_blood.hydra_engines
+
+priv fn sync_single_secondary<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
+    mut store: kloks_blood.hydra.HydraStore,
+    mut adapter: A,
+    folder_id: str,
+    main_head_id: str,
+    target_head: kloks_blood.hydra.HydraHead,
+    snapshot: kloks_blood.hydra_adapter.HeadSnapshot,
+    resume_from_index: u64,
+    now_ms: u64,
+) -> HeadSyncOutcome fails { kloks_blood.hydra.HydraError } {
+    let target_id = target_head.head_id.clone()
+    let expected_cs = snapshot.checksum.clone()
+    let target_ver = snapshot.version
+    let resumed = resume_from_index > 0u64
+
+    let transfer_res: Option<kloks_blood.hydra_adapter.TransferBatchResult> = try {
+        let r = adapter.sync_head_from_snapshot(
+            target_id,
+            target_head.shard_ids,
+            snapshot,
+            resume_from_index,
+        )?
+        .Some(r)
+    } catch {
+        kloks_blood.hydra_adapter.AdapterFault.TransientFailure => .None
+        kloks_blood.hydra_adapter.AdapterFault.InterruptedTransfer => .None
+        kloks_blood.hydra_adapter.AdapterFault.IntegrityCorruption => .None
+        kloks_blood.hydra_adapter.AdapterFault.NotFound => .None
+        kloks_blood.hydra_adapter.AdapterFault.Unauthorized => .None
+    }
+
+    match transfer_res {
+        .None => {
+            store.update_head_sync_record(
+                target_id,
+                .Failed,
+                target_head.version,
+                target_head.checksum,
+                .None,
+                .None,
+                .Some("storage adapter sync failed"),
+                target_head.checkpoint,
+            )?
+            HeadSyncOutcome {
+                head_id: target_id
+                sync_state: .Failed
+                synced_version: target_head.version
+                checksum: .None
+                transferred_assets: 0u64
+                resumed_from_checkpoint: resumed
+                error_message: .Some("storage adapter sync failed")
+            }
+        }
+        .Some(res) => {
+            if !res.completed {
+                let cp = kloks_blood.hydra.SyncCheckpoint {
+                    folder_id: folder_id.clone()
+                    source_head_id: main_head_id.clone()
+                    target_head_id: target_id.clone()
+                    target_version: target_ver
+                    transferred_asset_count: res.transferred_count
+                    total_asset_count: res.total_count
+                    last_asset_id: res.last_asset_id
+                    interrupted_at_ms: now_ms
+                }
+                store.update_head_sync_record(
+                    target_id,
+                    .Interrupted,
+                    target_head.version,
+                    target_head.checksum,
+                    .None,
+                    .None,
+                    res.error_message,
+                    .Some(move cp),
+                )?
+                HeadSyncOutcome {
+                    head_id: target_id
+                    sync_state: .Interrupted
+                    synced_version: target_head.version
+                    checksum: .None
+                    transferred_assets: res.transferred_count
+                    resumed_from_checkpoint: resumed
+                    error_message: res.error_message
+                }
+            } else {
+                let written_ok = option_str_eq(res.written_checksum, .Some(expected_cs.clone()))
+                if !written_ok {
+                    store.update_head_sync_record(
+                        target_id,
+                        .Failed,
+                        target_head.version,
+                        res.written_checksum,
+                        .None,
+                        .Some(now_ms),
+                        .Some("post-sync checksum verification failed"),
+                        .None,
+                    )?
+                    HeadSyncOutcome {
+                        head_id: target_id
+                        sync_state: .Failed
+                        synced_version: target_head.version
+                        checksum: res.written_checksum
+                        transferred_assets: res.transferred_count
+                        resumed_from_checkpoint: resumed
+                        error_message: .Some("post-sync checksum verification failed")
+                    }
+                } else {
+                    store.update_head_sync_record(
+                        target_id,
+                        .Synced,
+                        target_ver,
+                        .Some(expected_cs.clone()),
+                        .Some(now_ms),
+                        .Some(now_ms),
+                        .None,
+                        .None,
+                    )?
+                    HeadSyncOutcome {
+                        head_id: target_id
+                        sync_state: .Synced
+                        synced_version: target_ver
+                        checksum: .Some(expected_cs)
+                        transferred_assets: res.transferred_count
+                        resumed_from_checkpoint: resumed
+                        error_message: .None
+                    }
+                }
+            }
+        }
+    }
+}

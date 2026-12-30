@@ -1,0 +1,161 @@
+namespace kloks_blood.pandora_service
+
+impl<T: kloks_blood.provider_http.HttpTransport + std.Storable> ProviderVerifier for KloksProviderVerifier<T> {
+    fn supported_providers(verifier: KloksProviderVerifier<T>) -> Vec<str> {
+        verifier.enabled_providers.clone()
+    }
+
+    fn supports_provider(verifier: KloksProviderVerifier<T>, provider_id: str) -> bool {
+        let p = kloks_blood.pandora_contract.normalize_id(provider_id)
+        for ep in verifier.enabled_providers {
+            if kloks_blood.pandora_contract.normalize_id(ep) == p {
+                return true
+            }
+        }
+        false
+    }
+
+    fn verify_with_grant(
+        mut verifier: KloksProviderVerifier<T>,
+        move grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+        let provider_id = kloks_blood.pandora_contract.normalize_id(grant.provider_id)
+        let alias = grant.account_alias.clone()
+        if !verifier.supports_provider(provider_id) {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .UnsupportedOperation,
+                provider_id,
+                "Provider verifier is not available for ${provider_id}",
+            )
+        }
+        let transport_opt = std.mem.replace(mut verifier.transport, .None)
+        let transport = match transport_opt {
+            .Some(t) => move t
+            .None => fail kloks_blood.provider_contract.ProviderError.new(
+                .ProviderUnavailable,
+                provider_id,
+                "HTTP transport unavailable for provider verification",
+            )
+        }
+        let resolver = PandoraSingleGrantResolver.new(move grant)
+
+        if provider_id == "github" {
+            let svc = kloks_blood.github.GitHubService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "gitlab" {
+            let svc = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "backblaze" {
+            let svc = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "cloudflare" {
+            let svc = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "neon" {
+            let svc = kloks_blood.neon.NeonService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+        if provider_id == "supabase" {
+            let svc = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+            let res = try svc.verify_account(alias, now_ms)
+            verifier.transport = .Some(move svc.client.transport)
+            match res {
+                .Ok(id) => return id
+                .Err(e) => fail e
+            }
+        }
+
+        verifier.transport = .Some(move transport)
+        fail kloks_blood.provider_contract.ProviderError.new(
+            .UnsupportedOperation,
+            provider_id,
+            "No provider verification integration registered for ${provider_id}",
+        )
+    }
+}
+
+// --- Pandora Standalone Service ---
+
+pub struct PandoraService<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+> {
+    pub store: S
+    pub kms: K
+    pub cipher: C
+    pub sequence: u64
+}
+
+pub fn PandoraService.new<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    move store: S,
+    move kms: K,
+    move cipher: C,
+) -> PandoraService<S, K, C> {
+    PandoraService {
+        store: move store
+        kms: move kms
+        cipher: move cipher
+        sequence: 0u64
+    }
+}
+
+pub fn PandoraService.next_id<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    prefix: str,
+    now_ms: u64,
+) -> str {
+    svc.sequence = svc.sequence + 1u64
+    "${prefix}-${now_ms}-${svc.sequence}"
+}
+
+priv struct AuditWriteInput {
+    pub timestamp_ms: u64
+    pub actor_service_id: str
+    pub owner_id: str
+    pub action: kloks_blood.pandora_contract.AuditAction
+    pub outcome: kloks_blood.pandora_contract.AuditOutcome
+    pub provider_id: Option<str>
+    pub account_id: Option<str>
+    pub credential_id: Option<str>
+    pub grant_id: Option<str>
+    pub detail: str
+}

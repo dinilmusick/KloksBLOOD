@@ -1,0 +1,157 @@
+namespace kloks_blood.provider_services_tests
+
+test "github handles malformed json, rate limit exhaustion, and invalid credentials" {
+    let secret = "mock_gh_bad_secret_999"
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("github", "acct", secret, ["*"]))
+
+    // 1. Malformed JSON
+    transport.enqueue_json(200u64, "{not-valid-json")
+    // 2. 401 Invalid credentials echoing secret
+    transport.enqueue_response(401u64, [], "Bad credentials for ${secret}")
+    // 3. 429 Rate limited (no retry policy)
+    transport.enqueue_response(429u64, [kloks_blood.provider_http.HttpHeader { name: "Retry-After", value: "60" }], "{\"message\":\"API rate limit exceeded\"}")
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move pandora)
+    gh.client.with_retry_policy(kloks_blood.provider_contract.RetryPolicy.no_retry())
+
+    if (try gh.list_repositories("acct", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .MalformedResponse
+    } else {
+        assert false
+    }
+
+    if (try gh.verify_account("acct", 1000u64)) is .Err(e) {
+        assert e.kind == .AuthInvalid
+        assert !e.message.contains(secret)
+    } else {
+        assert false
+    }
+
+    if (try gh.list_repositories("acct", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .RateLimited
+        assert e.retryable
+    } else {
+        assert false
+    }
+}
+
+// ============================================================================
+// 2. GITLAB SERVICE TESTS
+// ============================================================================
+
+test "gitlab core operations, PRIVATE-TOKEN auth, pagination, and pipelines" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_gitlab("gl-main", "mock_gl_token_abc", ["*"]))
+
+    // 1. verify_account
+    transport.enqueue_json(200u64, "{\"id\":55,\"username\":\"devuser\",\"name\":\"Dev User\",\"state\":\"active\"}")
+    // 2. list_projects with X-Next-Page header
+    transport.enqueue_response(
+        200u64,
+        [
+            kloks_blood.provider_http.HttpHeader { name: "X-Next-Page", value: "2" },
+            kloks_blood.provider_http.HttpHeader { name: "X-Total", value: "10" },
+        ],
+        "[{\"id\":301,\"name\":\"kloks\",\"path_with_namespace\":\"group/kloks\",\"default_branch\":\"main\",\"visibility\":\"private\"}]",
+    )
+    // 3. list_branches
+    transport.enqueue_json(200u64, "[{\"name\":\"main\",\"default\":true,\"protected\":true,\"commit\":{\"id\":\"deadbeef\"}}]")
+    // 4. create_merge_request
+    transport.enqueue_json(201u64, "{\"id\":1001,\"iid\":12,\"title\":\"Add providers\",\"state\":\"opened\",\"source_branch\":\"feat/providers\",\"target_branch\":\"main\"}")
+    // 5. trigger_pipeline
+    transport.enqueue_json(201u64, "{\"id\":7001,\"status\":\"pending\",\"ref\":\"main\",\"sha\":\"deadbeef\"}")
+    // 6. get_pipeline_status
+    transport.enqueue_json(200u64, "{\"id\":7001,\"status\":\"success\",\"ref\":\"main\",\"sha\":\"deadbeef\"}")
+    // 7. list_pipeline_jobs
+    transport.enqueue_json(200u64, "[{\"id\":8001,\"name\":\"test\",\"stage\":\"test\",\"status\":\"success\",\"artifacts_file\":{\"filename\":\"artifacts.zip\",\"size\":2048}}]")
+    // 8. list_releases
+    transport.enqueue_json(200u64, "[{\"tag_name\":\"v1.0.0\",\"name\":\"Release 1.0\",\"description\":\"Initial\"}]")
+
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move pandora)
+
+    let acct = gl.verify_account("gl-main", 1000u64)?
+    assert acct.external_id == "55"
+    assert acct.display_name == "Dev User"
+
+    let projects = gl.list_projects("gl-main", .Some(kloks_blood.provider_contract.PageRequest.first(5u64)), 1000u64)?
+    assert projects.data.len() == 1u64
+    assert projects.data[0u64].path_with_namespace == "group/kloks"
+    if projects.page_info is .Some(pi) {
+        assert pi.has_more
+        assert pi.next_cursor == .Some("2")
+    } else {
+        assert false
+    }
+
+    let branches = gl.list_branches("gl-main", "group/kloks", .None, 1000u64)?
+    assert branches.data.len() == 1u64
+
+    let mr = gl.create_merge_request(
+        "gl-main",
+        "group/kloks",
+        kloks_blood.gitlab.CreateMergeRequestInput {
+            source_branch: "feat/providers",
+            target_branch: "main",
+            title: "Add providers",
+            description: .Some("Provider modules"),
+        },
+        1000u64,
+    )?
+    assert mr.data.iid == 12u64
+
+    let pipe = gl.trigger_pipeline("gl-main", "group/kloks", "main", 1000u64)?
+    assert pipe.data.id == 7001u64
+
+    let status = gl.get_pipeline_status("gl-main", "group/kloks", 7001u64, 1000u64)?
+    assert status.data.status == "success"
+
+    let jobs = gl.list_pipeline_jobs("gl-main", "group/kloks", 7001u64, .None, 1000u64)?
+    assert jobs.data.len() == 1u64
+    assert jobs.data[0u64].name == "test"
+
+    let rels = gl.list_releases("gl-main", "group/kloks", .None, 1000u64)?
+    assert rels.data.len() == 1u64
+
+    // Verify PRIVATE-TOKEN header was injected
+    let saw_private_token = false
+    for hdr in gl.client.transport.recorded[0u64].headers {
+        if hdr.name == "PRIVATE-TOKEN" && hdr.value == "mock_gl_token_abc" {
+            saw_private_token = true
+        }
+    }
+    assert saw_private_token
+}
+
+test "gitlab handles 403 permission denied, timeout, and malformed response" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_gitlab("gl-err", "mock_gl_err_tok", ["*"]))
+
+    transport.enqueue_response(403u64, [], "{\"message\":\"403 Forbidden\"}")
+    transport.enqueue_fault(.Timeout)
+    transport.enqueue_json(200u64, "<<<invalid>>>")
+
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move pandora)
+    gl.client.with_retry_policy(kloks_blood.provider_contract.RetryPolicy.no_retry())
+
+    if (try gl.list_projects("gl-err", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .PermissionDenied
+    } else {
+        assert false
+    }
+
+    if (try gl.list_projects("gl-err", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .Timeout
+    } else {
+        assert false
+    }
+
+    if (try gl.list_projects("gl-err", .None, 1000u64)) is .Err(e) {
+        assert e.kind == .MalformedResponse
+    } else {
+        assert false
+    }
+}

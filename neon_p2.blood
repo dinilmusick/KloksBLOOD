@@ -1,0 +1,155 @@
+namespace kloks_blood.neon
+
+@derive(std.Json, Show)
+pub struct CreateDatabaseBody {
+    pub name: str
+    pub owner_name: str
+}
+
+@derive(std.Json, Show)
+pub struct CreateDatabaseRequest {
+    pub database: CreateDatabaseBody
+}
+
+@derive(std.Json, Show)
+pub struct NeonRole {
+    pub branch_id: str
+    pub name: str
+    pub protected: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct NeonRolesEnvelope {
+    pub roles: Vec<NeonRole>
+}
+
+@derive(Show)
+pub struct NeonProjectStatus {
+    pub project_id: str
+    pub name: str
+    pub region_id: str
+    pub branch_count: u64
+    pub endpoint_count: u64
+    pub active_endpoints: u64
+}
+
+// --- Service Implementation ---
+
+pub struct NeonService<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub client: kloks_blood.provider_http.ProviderClient<T, P>
+}
+
+pub fn NeonService.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    move transport: T,
+    move resolver: P,
+) -> NeonService<T, P> {
+    NeonService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            NEON_PROVIDER_ID,
+            NEON_DEFAULT_BASE_URL,
+            NEON_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_neon_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("neon.verify_account", .Identity, "Verify Neon Management API user", false, false, "neon:read"))
+    caps.push(make_cap("neon.list_projects", .DatabaseManagement, "List Neon projects via Management API", false, true, "neon:read"))
+    caps.push(make_cap("neon.get_project", .DatabaseManagement, "Retrieve Neon project metadata", false, false, "neon:read"))
+    caps.push(make_cap("neon.create_project", .DatabaseManagement, "Provision a new Neon project", true, false, "neon:write"))
+    caps.push(make_cap("neon.delete_project", .DatabaseManagement, "Delete a Neon project", true, false, "neon:write"))
+    caps.push(make_cap("neon.get_project_status", .DatabaseManagement, "Inspect project branch and compute endpoint status", false, false, "neon:read"))
+    caps.push(make_cap("neon.list_branches", .Branching, "List project database branches", false, false, "neon:read"))
+    caps.push(make_cap("neon.create_branch", .Branching, "Create a copy-on-write database branch", true, false, "neon:write"))
+    caps.push(make_cap("neon.delete_branch", .Branching, "Delete a database branch", true, false, "neon:write"))
+    caps.push(make_cap("neon.list_endpoints", .Configuration, "List compute endpoints for a project", false, false, "neon:read"))
+    caps.push(make_cap("neon.create_endpoint", .Configuration, "Create a compute endpoint on a branch", true, false, "neon:write"))
+    caps.push(make_cap("neon.update_endpoint_compute", .Configuration, "Update autoscaling CU and suspend timeout", true, false, "neon:write"))
+    caps.push(make_cap("neon.get_connection_metadata", .Configuration, "Retrieve redacted direct PostgreSQL connection metadata", false, false, "neon:read"))
+    caps.push(make_cap("neon.list_databases", .DatabaseManagement, "List databases on a branch (Management API)", false, false, "neon:read"))
+    caps.push(make_cap("neon.create_database", .DatabaseManagement, "Create a database on a branch (Management API)", true, false, "neon:write"))
+    caps.push(make_cap("neon.list_roles", .DatabaseManagement, "List PostgreSQL roles on a branch (Management API)", false, false, "neon:read"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("neon:read")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("neon.management_api_v2")
+    exts.push("neon.copy_on_write_branching")
+    exts.push("neon.autoscaling_compute")
+    exts.push("boundary.distinguishes_management_api_from_direct_postgres")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: NEON_PROVIDER_ID
+        api_version: NEON_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .BearerToken
+            header_name: "Authorization"
+            required_scopes: move req_scopes
+            supports_token_refresh: false
+            supports_multi_account: true
+        }
+        supports_pagination: true
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}
+
+/// Redact password segment from a postgres://user:pass@host/db URI.
+pub fn redact_postgres_uri(uri: str) -> str {
+    let at_idx_res = try uri.find("@")
+    let .Ok(at_idx) = at_idx_res else { return uri.clone() }
+    let scheme_end_res = try uri.find("://")
+    let .Ok(scheme_end) = scheme_end_res else { return uri.clone() }
+    let creds_start = scheme_end + 3
+    if creds_start >= at_idx {
+        return uri.clone()
+    }
+    let user_pass = uri[creds_start..at_idx]
+    let colon_res = try user_pass.find(":")
+    let .Ok(colon_rel) = colon_res else { return uri.clone() }
+    let prefix = uri[0..(creds_start + colon_rel + 1)]
+    let suffix = uri[at_idx..uri.len()]
+    "$prefix[REDACTED]$suffix"
+}

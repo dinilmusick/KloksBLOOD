@@ -1,0 +1,94 @@
+namespace kloks_blood.pandora_service
+
+/// 7-step Account Access Broker flow:
+/// 1. Authenticate requesting service
+/// 2. Authorize requested provider, category, scopes, and TTL
+/// 3. Enforce idempotency for duplicate/concurrent requests
+/// 4. Resolve an eligible account (never silently falling back to an unauthorized/disabled account)
+/// 5. Verify active, non-expired, non-revoked credential has all required scopes
+/// 6. Issue and persist least-privilege ScopedAccessGrant
+/// 7. Record sanitized audit log and return structured AccountAccessResult
+priv fn issue_scoped_access_grant<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.AccountAccessRequest,
+    principal: kloks_blood.pandora_contract.ServicePrincipal,
+    provider_id: str,
+    req_scopes: Vec<str>,
+    move account: kloks_blood.pandora_contract.ProviderAccountRecord,
+    cred: kloks_blood.pandora_contract.StoredCredentialRecord,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.AccountAccessResult fails { kloks_blood.pandora_contract.PandoraError } {
+    // Step 6: Compute least-privilege TTL & scopes and persist ScopedAccessGrant
+    let effective_ttl = if req.requested_ttl_ms == 0u64 {
+        if principal.max_grant_ttl_ms < kloks_blood.pandora_contract.PANDORA_DEFAULT_GRANT_TTL_MS {
+            principal.max_grant_ttl_ms
+        } else {
+            kloks_blood.pandora_contract.PANDORA_DEFAULT_GRANT_TTL_MS
+        }
+    } else if req.requested_ttl_ms > principal.max_grant_ttl_ms {
+        principal.max_grant_ttl_ms
+    } else {
+        req.requested_ttl_ms
+    }
+    let grant_expires = now_ms + effective_ttl
+    let capped_expires = match cred.expires_at_ms {
+        .Some(cred_exp) => if cred_exp < grant_expires { cred_exp } else { grant_expires }
+        .None => grant_expires
+    }
+
+    // Least privilege: grant ONLY the specifically requested scopes (never widen)
+    let granted_scopes = if req.required_scopes.is_empty() {
+        Vec.new()
+    } else {
+        req.required_scopes.clone()
+    }
+
+    let grant_id = svc.next_id("grt", now_ms)
+    let grant = kloks_blood.pandora_contract.ScopedAccessGrant {
+        grant_id: grant_id.clone()
+        credential_id: cred.credential_id.clone()
+        account_id: account.account_id.clone()
+        account_alias: account.alias.clone()
+        provider_id: account.provider_id.clone()
+        owner_id: account.owner_id.clone()
+        service_id: principal.service_id.clone()
+        purpose: req.purpose.trim()
+        granted_scopes: granted_scopes
+        status: .Active
+        issued_at_ms: now_ms
+        expires_at_ms: capped_expires
+        revoked_at_ms: .None
+        idempotency_key: opt_str_clone(req.idempotency_key)
+    }
+
+    svc.store.save_grant(grant.clone())?
+
+    // Step 7: Audit and return structured AccessResult (handle only, no raw secret)
+    let audit_id = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: principal.service_id.clone()
+            owner_id: principal.owner_id.clone()
+            action: .GrantIssued
+            outcome: .Allowed
+            provider_id: .Some(account.provider_id.clone())
+            account_id: .Some(account.account_id.clone())
+            credential_id: .Some(cred.credential_id.clone())
+            grant_id: .Some(grant_id)
+            detail: "Issued scoped grant for ${principal.service_id} on ${account.provider_id}/${account.alias} (${req.purpose})"
+        },
+        [req.auth.auth_token.clone()],
+    )?
+
+    kloks_blood.pandora_contract.AccountAccessResult {
+        authorized: true
+        grant: .Some(grant)
+        account: .Some(account)
+        denial_reason: .None
+        audit_id: audit_id
+    }
+}

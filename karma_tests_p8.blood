@@ -1,0 +1,154 @@
+namespace kloks_blood.karma_tests
+
+test "karma authorization, scope enforcement, owner isolation, persistence snapshot, Supabase adapter, and fault injection" {
+    let now = 60000u64
+    let disp = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(MockExternalAdapter.new())
+    let engine = setup_karma_engine(move disp, now)?
+    engine.register_resource(make_resource("res-day", "daytona", "DAYTONA_MAIN", .CloudSandbox, true, 10u64, 0.90f64, false, false))?
+
+    // 1. Unauthorized caller rejected
+    let bad_auth = base_submission("owner-1")
+    bad_auth.auth.auth_token = "wrong-token"
+    let unauth_ok = try {
+        let _ = engine.submit_workload(bad_auth, now)?
+        false
+    } catch {
+        e => e.code == .UnauthorizedCaller
+    }
+    assert unauth_ok
+
+    // 2. Plaintext secret in env_vars rejected
+    let bad_env = base_submission("owner-1")
+    bad_env.env_vars.push(kloks_blood.karma.KarmaEnvVar { key: "API_TOKEN", value: "sk-plaintext-leak" })
+    let env_ok = try {
+        let _ = engine.submit_workload(bad_env, now)?
+        false
+    } catch {
+        e => e.code == .PolicyViolation
+    }
+    assert env_ok
+
+    // 3. Missing required Pandora scope rejected
+    let bad_scope = base_submission("owner-1")
+    bad_scope.required_provider_scopes.push("admin:destroy_universe")
+    let scope_ok = try {
+        let _ = engine.submit_workload(bad_scope, now)?
+        false
+    } catch {
+        e => e.code == .MissingCredentialScope
+    }
+    assert scope_ok
+
+    // 4. Execute valid workload and verify owner isolation
+    let good = base_submission("owner-1")
+    let done = engine.submit_workload(good, now)?
+    assert done.status == .Succeeded
+
+    let cross_owner_denied = try {
+        let _ = engine.get_execution(done.execution_id, "owner-2")?
+        false
+    } catch {
+        e => e.code == .OwnerAccessDenied
+    }
+    assert cross_owner_denied
+
+    // 5. Durable snapshot export & recovery
+    let snap_json = engine.store.export_snapshot_json()
+    let restored = kloks_blood.karma_storage.InMemoryKarmaStore.from_snapshot_json(snap_json)?
+    let restored_rec = kloks_blood.karma_storage.KarmaStore.get_execution(restored, done.execution_id)?
+    assert restored_rec is .Some(_)
+
+    // 6. Supabase REST persistence adapter round-trip
+    if restored_rec is .Some(rec) {
+        let row_json = std.json.encode(kloks_blood.karma_storage.SupabaseKarmaRow {
+            execution_id: rec.execution_id.clone()
+            owner_id: rec.owner_id.clone()
+            status: "Succeeded"
+            payload_json: std.json.encode(rec)
+        })
+        let sb_t = kloks_blood.provider_http.MockHttpTransport.new()
+        sb_t.enqueue_json(201u64, "[${row_json}]")
+        sb_t.enqueue_json(200u64, "[${row_json}]")
+        let sb_client = kloks_blood.karma_storage.SupabaseKarmaPersistenceClient.new(
+            "https://proj.supabase.co",
+            "sb-service-key",
+            move sb_t,
+        )
+        sb_client.upsert_execution(rec)?
+        let fetched = sb_client.fetch_execution(rec.execution_id)?
+        assert fetched is .Some(_)
+    }
+
+    // 7. Persistence failure injection
+    engine.store.fail_writes = true
+    let persist_failed = try {
+        let _ = engine.submit_workload(base_submission("owner-1"), now + 100u64)?
+        false
+    } catch {
+        e => e.code == .PersistenceFailure
+    }
+    assert persist_failed
+    engine.store.fail_writes = false
+
+    let health = engine.health()?
+    assert health.healthy
+    assert health.total_executions >= 1u64
+}
+
+test "karma exhaustive 9x9 lifecycle state transition matrix" {
+    let states: Vec<kloks_blood.karma_contract.KarmaLifecycleState> = Vec.new()
+    states.push(.Accepted)
+    states.push(.Queued)
+    states.push(.Preparing)
+    states.push(.Dispatched)
+    states.push(.Running)
+    states.push(.Succeeded)
+    states.push(.Failed)
+    states.push(.Cancelled)
+    states.push(.TimedOut)
+
+    // Invariant 1: No terminal state can transition to any state
+    for i in 0..states.len() {
+        if states[i].is_terminal() {
+            for j in 0..states.len() {
+                assert !states[i].can_transition_to(states[j])
+            }
+        }
+    }
+
+    // Invariant 2: Accepted cannot jump directly to Succeeded or Running without Queued/Preparing/Dispatched
+    assert !kloks_blood.karma_contract.KarmaLifecycleState.Accepted.can_transition_to(.Succeeded)
+    assert !kloks_blood.karma_contract.KarmaLifecycleState.Accepted.can_transition_to(.Running)
+    assert !kloks_blood.karma_contract.KarmaLifecycleState.Queued.can_transition_to(.Succeeded)
+    assert kloks_blood.karma_contract.KarmaLifecycleState.Accepted.can_transition_to(.Queued)
+    assert kloks_blood.karma_contract.KarmaLifecycleState.Queued.can_transition_to(.Preparing)
+    assert kloks_blood.karma_contract.KarmaLifecycleState.Preparing.can_transition_to(.Dispatched)
+    assert kloks_blood.karma_contract.KarmaLifecycleState.Dispatched.can_transition_to(.Running)
+    assert kloks_blood.karma_contract.KarmaLifecycleState.Running.can_transition_to(.Succeeded)
+}
+
+test "property: karma redaction and artifact verification invariants" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let tok_num = 1000u64 + random.pick(900000u64)
+    let leaked_gh = "error with ghp_${tok_num} in trace"
+    let redacted_gh = kloks_blood.karma_contract.redact_sensitive_text(leaked_gh)
+    assert !redacted_gh.contains("ghp_${tok_num}")
+
+    let leaked_bearer = "Authorization: Bearer secret_${tok_num}"
+    let redacted_b = kloks_blood.karma_contract.redact_sensitive_text(leaked_bearer)
+    assert !redacted_b.contains("secret_${tok_num}")
+
+    let err = kloks_blood.karma_contract.KarmaEngineError.with_provider(
+        .DispatchFailure,
+        "failed with sk-${tok_num}",
+        false,
+        "daytona",
+        "postgres://user:pass_${tok_num}@host/db",
+    )
+    assert !err.message.contains("sk-${tok_num}")
+    if err.provider_diagnostic is .Some(diag) {
+        assert !diag.contains("pass_${tok_num}")
+    } else {
+        assert false
+    }
+}

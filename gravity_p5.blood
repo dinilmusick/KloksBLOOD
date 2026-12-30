@@ -1,0 +1,40 @@
+namespace kloks_blood.gravity
+
+// --- Unified Gravity Engine ---
+
+@derive(Show)
+pub struct GravityRouteResult {
+    pub scoring: MagniBatchResult
+    pub routing: YangZSelectionResult
+}
+
+pub struct GravityEngine {
+    pub magni: MagniScorer
+    pub yangz: YangZRouter
+    pub default_cutoff: Option<MagniCutoff>
+}
+
+pub fn GravityEngine.new(
+    move magni: MagniScorer,
+    move yangz: YangZRouter,
+    default_cutoff: Option<MagniCutoff>,
+) -> GravityEngine {
+    GravityEngine {
+        magni: move magni
+        yangz: move yangz
+        default_cutoff: default_cutoff
+    }
+}
+
+pub fn GravityEngine.route(
+    mut engine: GravityEngine,
+    candidates: Vec<MagniCandidate>,
+    sample_unit: f64,
+) -> GravityRouteResult fails { GravityError } {
+    let batch = engine.magni.score_many(candidates, engine.default_cutoff)?
+    let routing = engine.yangz.select(batch.admitted, sample_unit)
+    GravityRouteResult {
+        scoring: move batch
+        routing: move routing
+    }
+}

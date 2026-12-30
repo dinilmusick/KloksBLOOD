@@ -1,0 +1,49 @@
+namespace kloks_blood.karma
+
+pub fn KarmaService.cancel(
+    mut svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+    reason: str,
+) -> KarmaExecutionReceipt fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    if svc.receipts[idx].status.is_terminal() {
+        fail .AlreadyTerminal
+    }
+    svc.receipts[idx].status = .Cancelled
+    svc.receipts[idx].cancel_reason = .Some(reason.clone())
+    clone_receipt(svc.receipts[idx])
+}
+
+pub fn KarmaService.collect_artifacts(
+    svc: KarmaService,
+    execution_id: str,
+    owner_id: str,
+) -> Vec<KarmaArtifact> fails { KarmaError } {
+    let idx = match find_receipt_idx(svc, execution_id) {
+        .Some(i) => i
+        .None => fail .ExecutionNotFound
+    }
+    if svc.receipts[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let out: Vec<KarmaArtifact> = Vec.new()
+    for i in 0..svc.artifacts_exec_ids.len() {
+        if svc.artifacts_exec_ids[i] == execution_id {
+            out.push(KarmaArtifact {
+                artifact_id: svc.artifacts[i].artifact_id.clone()
+                owner_id: svc.artifacts[i].owner_id.clone()
+                sha256_hex: svc.artifacts[i].sha256_hex.clone()
+                size_bytes: svc.artifacts[i].size_bytes
+                media_type: svc.artifacts[i].media_type.clone()
+            })
+        }
+    }
+    move out
+}

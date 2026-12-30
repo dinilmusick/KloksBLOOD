@@ -1,0 +1,178 @@
+namespace kloks_blood.karma_adapters
+
+priv fn dispatch_gitlab_provider<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    req: KarmaDispatchRequest,
+) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if !req.repo_scoped {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PolicyViolation,
+            "GitLab CI dispatch requires repo_scoped=true",
+            false,
+        )
+    }
+    let project_ref = match req.project_ref {
+        .Some(p) => p
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "GitLab CI requires routing.project_ref", false)
+    }
+    let git_ref = match req.git_ref {
+        .Some(r) => r
+        .None => "main"
+    }
+
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+    let resp = try {
+        gl.trigger_pipeline(req.account_alias, project_ref, git_ref, req.now_ms)?
+    } catch {
+        e => fail map_provider_error("gitlab", e)
+    }
+    let pipe = resp.data
+    let state = if pipe.status == "success" {
+        kloks_blood.karma_contract.KarmaLifecycleState.Succeeded
+    } else if pipe.status == "failed" {
+        kloks_blood.karma_contract.KarmaLifecycleState.Failed
+    } else if pipe.status == "running" {
+        kloks_blood.karma_contract.KarmaLifecycleState.Running
+    } else {
+        kloks_blood.karma_contract.KarmaLifecycleState.Dispatched
+    }
+    let logs: Vec<str> = Vec.new()
+    logs.push("Triggered GitLab CI pipeline #${pipe.id} on ${project_ref}@${git_ref} (status=${pipe.status})")
+    return KarmaDispatchOutcome {
+        external_run_id: "${pipe.id}"
+        state: state
+        exit_code: if state == .Succeeded { .Some(0i64) } else if state == .Failed { .Some(1i64) } else { .None }
+        output_summary: .Some("GitLab pipeline #${pipe.id} (${pipe.status})")
+        reference_url: if pipe.web_url.len() > 0u64 { .Some(pipe.web_url.clone()) } else { .None }
+        logs: move logs
+        artifacts: Vec.new()
+    }
+}
+
+priv fn dispatch_cloudflare_provider<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    req: KarmaDispatchRequest,
+) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let cf_account_id = match req.project_ref {
+        .Some(a) => a
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Cloudflare Workers requires routing.project_ref (Cloudflare account ID)", false)
+    }
+    let script_body = match req.source_code {
+        .Some(src) => src
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Cloudflare Workers requires inline source_code", false)
+    }
+    let cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+    let deployed = try {
+        cf.put_worker_script(req.account_alias, cf_account_id, req.entrypoint, script_body, req.now_ms)?
+    } catch {
+        e => fail map_provider_error("cloudflare", e)
+    }
+    let logs: Vec<str> = Vec.new()
+    logs.push("Deployed Cloudflare Worker script ${deployed.data.id} (etag=${deployed.data.etag})")
+    return KarmaDispatchOutcome {
+        external_run_id: deployed.data.id.clone()
+        state: .Succeeded
+        exit_code: .Some(0i64)
+        output_summary: .Some("Cloudflare Worker ${deployed.data.id} deployed")
+        reference_url: .Some("https://dash.cloudflare.com/${cf_account_id}/workers/services/view/${req.entrypoint}")
+        logs: move logs
+        artifacts: Vec.new()
+    }
+}
+
+priv fn dispatch_supabase_provider<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    req: KarmaDispatchRequest,
+) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if !req.lightweight_edge {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PolicyViolation,
+            "Supabase is forbidden for heavy compute; only lightweight_edge=true workloads are allowed",
+            false,
+        )
+    }
+    let project_ref = match req.project_ref {
+        .Some(p) => p
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Supabase Edge requires routing.project_ref", false)
+    }
+    let fn_body = match req.source_code {
+        .Some(src) => src
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.InvalidWorkload, "Supabase Edge requires inline source_code", false)
+    }
+    let sb = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+    let deployed = try {
+        sb.deploy_edge_function(
+            req.account_alias,
+            project_ref,
+            kloks_blood.supabase.DeployEdgeFunctionInput {
+                slug: req.entrypoint.clone()
+                name: req.entrypoint.clone()
+                body: fn_body.clone()
+                verify_jwt: true
+            },
+            req.now_ms,
+        )?
+    } catch {
+        e => fail map_provider_error("supabase", e)
+    }
+    let logs: Vec<str> = Vec.new()
+    logs.push("Deployed lightweight Supabase Edge Function ${deployed.data.slug} (version=${deployed.data.version})")
+    return KarmaDispatchOutcome {
+        external_run_id: deployed.data.id.clone()
+        state: .Succeeded
+        exit_code: .Some(0i64)
+        output_summary: .Some("Supabase Edge Function ${deployed.data.slug} active")
+        reference_url: .Some("https://supabase.com/dashboard/project/${project_ref}/functions/${deployed.data.slug}")
+        logs: move logs
+        artifacts: Vec.new()
+    }
+}
+
+pub fn dispatch_via_provider_service<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    req: KarmaDispatchRequest,
+) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let canonical = normalize_canonical_provider(req.provider)
+
+    if canonical == "backblaze" {
+        fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .UnsupportedOperation,
+            "Backblaze B2 is an object storage service managed by Hydra and does not support compute execution",
+            false,
+            "backblaze",
+            "compute_not_supported",
+        )
+    }
+    if canonical == "neon" {
+        fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .UnsupportedOperation,
+            "Neon is a serverless Postgres database service and does not support general compute execution",
+            false,
+            "neon",
+            "compute_not_supported",
+        )
+    }
+
+    if canonical == "github" {
+        return dispatch_github_provider(move transport, move resolver, req)?
+    }
+    if canonical == "gitlab" {
+        return dispatch_gitlab_provider(move transport, move resolver, req)?
+    }
+    if canonical == "cloudflare" {
+        return dispatch_cloudflare_provider(move transport, move resolver, req)?
+    }
+    if canonical == "supabase" {
+        return dispatch_supabase_provider(move transport, move resolver, req)?
+    }
+
+    fail kloks_blood.karma_contract.KarmaEngineError.new(
+        .UnsupportedOperation,
+        "Provider ${req.provider} is not a core Kloks provider service",
+        false,
+    )
+}

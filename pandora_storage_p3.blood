@@ -1,0 +1,122 @@
+namespace kloks_blood.pandora_storage
+
+priv struct MacTagInput {
+    pub key_material: str
+    pub aad: str
+    pub nonce_hex: str
+    pub ciphertext_hex: str
+}
+
+priv fn compute_mac_tag(m: MacTagInput) -> str {
+    let t1 = kloks_blood.pandora_contract.fnv1a64_hex(
+        "mac1|${m.key_material}|${m.aad}|${m.nonce_hex}|${m.ciphertext_hex}",
+    )
+    let t2 = kloks_blood.pandora_contract.fnv1a64_hex(
+        "mac2|${m.ciphertext_hex}|${m.nonce_hex}|${m.aad}|${m.key_material}",
+    )
+    "${t1}${t2}"
+}
+
+impl VaultCipher for AuthenticatedStreamCipher {
+    fn algorithm_name(cipher: AuthenticatedStreamCipher) -> str {
+        PANDORA_CIPHER_ALGORITHM
+    }
+
+    fn encrypt(
+        cipher: AuthenticatedStreamCipher,
+        input: CipherEncryptInput,
+    ) -> kloks_blood.pandora_contract.EncryptedEnvelope fails { kloks_blood.pandora_contract.PandoraError } {
+        if cipher.fail_encrypt {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "Vault cipher encryption fault injected",
+            )
+        }
+        if input.key_material.is_empty() || input.nonce_hex.is_empty() {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "Key material and nonce are required for vault encryption",
+            )
+        }
+        let ct: Vec<u8> = Vec.new()
+        let idx = 0u64
+        for b in std.bytes.of_str(input.plaintext) {
+            let ks = keystream_byte(input.key_material, input.nonce_hex, input.aad, idx)
+            ct.push(b ^ ks)
+            idx = idx + 1u64
+        }
+        let ct_hex = bytes_to_hex(ct)
+        let aad_hash = kloks_blood.pandora_contract.fnv1a64_hex(input.aad)
+        let tag = compute_mac_tag(MacTagInput { key_material: input.key_material.clone(), aad: input.aad.clone(), nonce_hex: input.nonce_hex.clone(), ciphertext_hex: ct_hex.clone() })
+        kloks_blood.pandora_contract.EncryptedEnvelope {
+            version: PANDORA_ENVELOPE_VERSION
+            algorithm: PANDORA_CIPHER_ALGORITHM
+            key_id: input.key_id.clone()
+            nonce_hex: input.nonce_hex.clone()
+            aad_hash: aad_hash
+            ciphertext_hex: ct_hex
+            tag_hex: tag
+        }
+    }
+
+    fn decrypt(
+        cipher: AuthenticatedStreamCipher,
+        input: CipherDecryptInput,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        if cipher.fail_decrypt {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Vault cipher decryption fault injected",
+            )
+        }
+        if input.envelope.version != PANDORA_ENVELOPE_VERSION
+            || input.envelope.algorithm != PANDORA_CIPHER_ALGORITHM
+        {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Unsupported encrypted credential envelope version or algorithm",
+            )
+        }
+        let expected_aad_hash = kloks_blood.pandora_contract.fnv1a64_hex(input.aad)
+        if input.envelope.aad_hash != expected_aad_hash {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Credential AAD binding mismatch",
+            )
+        }
+        let expected_tag = compute_mac_tag(MacTagInput {
+            key_material: input.key_material.clone()
+            aad: input.aad.clone()
+            nonce_hex: input.envelope.nonce_hex.clone()
+            ciphertext_hex: input.envelope.ciphertext_hex.clone()
+        })
+        if input.envelope.tag_hex != expected_tag {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Credential envelope authentication tag verification failed",
+            )
+        }
+        let ct_bytes = hex_to_bytes(input.envelope.ciphertext_hex)?
+        let out = ""
+        let idx = 0u64
+        for b in ct_bytes {
+            let ks = keystream_byte(input.key_material, input.envelope.nonce_hex, input.aad, idx)
+            let plain_byte = b ^ ks
+            out.push_char(std.text.Char(plain_byte.to_u32()))
+            idx = idx + 1u64
+        }
+        out
+    }
+}
+
+// --- Durable Storage Trait (PandoraStore) ---
+
+@derive(Show, std.Json)
+pub struct PandoraStoreSnapshot {
+    pub version: u64
+    pub accounts: Vec<kloks_blood.pandora_contract.ProviderAccountRecord>
+    pub credentials: Vec<kloks_blood.pandora_contract.StoredCredentialRecord>
+    pub grants: Vec<kloks_blood.pandora_contract.ScopedAccessGrant>
+    pub services: Vec<kloks_blood.pandora_contract.ServicePrincipal>
+    pub audits: Vec<kloks_blood.pandora_contract.AuditRecord>
+}

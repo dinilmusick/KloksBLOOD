@@ -1,0 +1,154 @@
+namespace kloks_blood.karma_tests
+
+// ---------------------------------------------------------------------------
+// 2. Test Fixture Builders (Pandora + Gravity + KarmaEngine)
+// ---------------------------------------------------------------------------
+
+fn register_pandora_provider_account(
+    mut pandora: kloks_blood.pandora_service.PandoraService<
+        kloks_blood.pandora_storage.MemoryPandoraStore,
+        kloks_blood.pandora_storage.InMemoryKms,
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+    >,
+    owner_id: str,
+    provider_id: str,
+    alias: str,
+    secret_val: str,
+    move scopes: Vec<str>,
+    now_ms: u64,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    let cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    cats.push(.Compute)
+    cats.push(.Deployment)
+    cats.push(.SourceControl)
+    cats.push(.ObjectStorage)
+    let acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: owner_id.clone()
+            provider_id: provider_id.clone()
+            alias: alias.clone()
+            label: "${provider_id}-${alias}"
+            categories: move cats
+            auth_scheme: .BearerToken
+            header_name: "Authorization"
+            capability_refs: ["${provider_id}.execute"]
+            metadata: Vec.new()
+            organization: .Some("kloks-org")
+        },
+        now_ms,
+    )?
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: owner_id.clone()
+            account_id: acc.account_id
+            secret_value: secret_val.clone()
+            secondary_secret: .None
+            scopes: move scopes
+            expires_at_ms: .Some(now_ms + 36000000u64)
+        },
+        now_ms,
+    )?
+    ()
+}
+
+fn setup_pandora_for_karma(
+    now_ms: u64,
+) -> kloks_blood.pandora_service.PandoraService<
+    kloks_blood.pandora_storage.MemoryPandoraStore,
+    kloks_blood.pandora_storage.InMemoryKms,
+    kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+> fails { kloks_blood.pandora_contract.PandoraError } {
+    let pstore = kloks_blood.pandora_storage.MemoryPandoraStore.new()
+    let kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+        "karma-kms-key-001",
+        "karma-test-master-key-material-32bytes!",
+        now_ms,
+    )
+    let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
+    let pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
+
+    // Register Karma as an authorized Pandora service consumer
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "karma-engine"
+            display_name: "Karma Compute Engine"
+            owner_id: "owner-1"
+            auth_token: "karma-pandora-tok"
+            allowed_providers: ["github", "gitlab", "cloudflare", "supabase", "backblaze", "neon", "daytona", "e2b", "atax_remote", "circleci", "gitea_actions", "render", "fmrl"]
+            allowed_categories: [.Compute, .Deployment, .SourceControl, .ObjectStorage]
+            allowed_scopes: ["actions:write", "actions:read", "repo:read", "api", "read_api", "workers:edit", "functions:write", "listBuckets", "readFiles", "db:read", "sandbox:run", "compute:exec", "ci:run", "host:deploy"]
+            max_grant_ttl_ms: 3600000u64
+        },
+        now_ms,
+    )?
+
+    // Register accounts for core providers + external compute providers under owner-1
+    let gh_scopes: Vec<str> = Vec.new()
+    gh_scopes.push("actions:write")
+    gh_scopes.push("actions:read")
+    gh_scopes.push("repo:read")
+    register_pandora_provider_account(mut pandora, "owner-1", "github", "GH_MAIN", "ghp_test_secret_token_111", move gh_scopes, now_ms)?
+
+    let gl_scopes: Vec<str> = Vec.new()
+    gl_scopes.push("api")
+    gl_scopes.push("read_api")
+    register_pandora_provider_account(mut pandora, "owner-1", "gitlab", "GL_MAIN", "glpat-test-secret-222", move gl_scopes, now_ms)?
+
+    let cf_scopes: Vec<str> = Vec.new()
+    cf_scopes.push("workers:edit")
+    register_pandora_provider_account(mut pandora, "owner-1", "cloudflare", "CF_MAIN", "cf_secret_token_333", move cf_scopes, now_ms)?
+
+    let sb_scopes: Vec<str> = Vec.new()
+    sb_scopes.push("functions:write")
+    register_pandora_provider_account(mut pandora, "owner-1", "supabase", "SB_MAIN", "sb_secret_token_444", move sb_scopes, now_ms)?
+
+    let b2_scopes: Vec<str> = Vec.new()
+    b2_scopes.push("listBuckets")
+    b2_scopes.push("readFiles")
+    register_pandora_provider_account(mut pandora, "owner-1", "backblaze", "B2_MAIN", "b2_secret_token_555", move b2_scopes, now_ms)?
+
+    let neon_scopes: Vec<str> = Vec.new()
+    neon_scopes.push("db:read")
+    register_pandora_provider_account(mut pandora, "owner-1", "neon", "NEON_MAIN", "neon_secret_token_666", move neon_scopes, now_ms)?
+
+    let day_scopes: Vec<str> = Vec.new()
+    day_scopes.push("sandbox:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "daytona", "DAYTONA_MAIN", "daytona_secret_777", move day_scopes, now_ms)?
+
+    let e2b_scopes: Vec<str> = Vec.new()
+    e2b_scopes.push("sandbox:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "e2b", "E2B_MAIN", "e2b_secret_888", move e2b_scopes, now_ms)?
+
+    let atax_scopes: Vec<str> = Vec.new()
+    atax_scopes.push("compute:exec")
+    register_pandora_provider_account(mut pandora, "owner-1", "atax_remote", "ATAX_NATIVE_1", "atax_secret_999", move atax_scopes, now_ms)?
+
+    let ci_scopes: Vec<str> = Vec.new()
+    ci_scopes.push("ci:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "circleci", "CIRCLE_MAIN", "circle_secret_101", move ci_scopes, now_ms)?
+
+    let gitea_scopes: Vec<str> = Vec.new()
+    gitea_scopes.push("ci:run")
+    register_pandora_provider_account(mut pandora, "owner-1", "gitea_actions", "GITEA_MAIN", "gitea_secret_102", move gitea_scopes, now_ms)?
+
+    let render_scopes: Vec<str> = Vec.new()
+    render_scopes.push("host:deploy")
+    register_pandora_provider_account(mut pandora, "owner-1", "render", "RENDER_MAIN", "render_secret_103", move render_scopes, now_ms)?
+
+    let fmrl_scopes: Vec<str> = Vec.new()
+    fmrl_scopes.push("compute:exec")
+    register_pandora_provider_account(mut pandora, "owner-1", "fmrl", "FMRL_EXPLICIT_1", "fmrl_secret_104", move fmrl_scopes, now_ms)?
+
+    move pandora
+}
+
+fn all_kinds() -> Vec<kloks_blood.karma.KarmaWorkloadKind> {
+    let ks: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    ks.push(.Code)
+    ks.push(.Script)
+    ks.push(.Command)
+    ks.push(.BuildTest)
+    ks.push(.Artifact)
+    ks.push(.Deploy)
+    move ks
+}

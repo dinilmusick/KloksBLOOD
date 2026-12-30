@@ -1,0 +1,138 @@
+namespace kloks_blood.pandora_tests
+
+// ============================================================================
+// 3. OWNER ISOLATION, UNAUTHORIZED ACCESS, SCOPE & EXPIRY ENFORCEMENT
+// ============================================================================
+
+test "pandora enforces owner isolation, service auth, least privilege, expiry, and idempotency" {
+    let pandora = make_test_pandora()
+    let acc_a = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "cloudflare",
+        "prod",
+        .Deployment,
+        .BearerToken,
+        "Authorization",
+        3000u64,
+    )?
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc_a.account_id.clone()
+            secret_value: "cf_secret_alice_token"
+            secondary_secret: .None
+            scopes: ["workers:read", "workers:write"]
+            expires_at_ms: .Some(10000u64)
+        },
+        3010u64,
+    )?
+
+    // Owner Bob cannot read, update, remove, or list credentials for Alice's account
+    let bob_read = try pandora.get_account("owner-bob", acc_a.account_id)
+    match bob_read {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .OwnerAccessDenied
+    }
+    let bob_refs = try pandora.list_credential_refs("owner-bob", acc_a.account_id)
+    match bob_refs {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .OwnerAccessDenied
+    }
+
+    // Register Terra for Alice (limited to cloudflare + workers:read only)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "terra"
+            display_name: "Terra Deployment"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+            allowed_providers: ["cloudflare"]
+            allowed_categories: [.Deployment]
+            allowed_scopes: ["workers:read"]
+            max_grant_ttl_ms: 4000u64
+        },
+        3020u64,
+    )?
+    // Register Hydra for Alice (cannot steal Terra's grants)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "hydra"
+            display_name: "Hydra Storage"
+            owner_id: "owner-alice"
+            auth_token: "hydra-secret-auth-888"
+            allowed_providers: ["backblaze"]
+            allowed_categories: [.ObjectStorage]
+            allowed_scopes: ["b2:read"]
+            max_grant_ttl_ms: 4000u64
+        },
+        3025u64,
+    )?
+
+    // Bad auth token rejected
+    let bad_auth = try pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "wrong-token-000"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "deploy"
+            required_scopes: ["workers:read"]
+            requested_ttl_ms: 2000u64
+            idempotency_key: .None
+        },
+        3030u64,
+    )
+    match bad_auth {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .ServiceUnauthorized
+    }
+
+    // Disallowed provider rejected (Hydra asking for Cloudflare)
+    let bad_prov = try pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "hydra"
+                owner_id: "owner-alice"
+                auth_token: "hydra-secret-auth-888"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "unauthorized"
+            required_scopes: ["b2:read"]
+            requested_ttl_ms: 2000u64
+            idempotency_key: .None
+        },
+        3035u64,
+    )
+    match bad_prov {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .ServiceUnauthorized
+    }
+
+    // Scope escalation rejected (Terra asking for workers:write)
+    let bad_scope = try pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "terra-secret-auth-999"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "escalate"
+            required_scopes: ["workers:write"]
+            requested_ttl_ms: 2000u64
+            idempotency_key: .None
+        },
+        3040u64,
+    )
+    match bad_scope {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .InsufficientScope
+    }
+
+}

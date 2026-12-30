@@ -1,0 +1,175 @@
+namespace kloks_blood.gravity
+
+pub fn MagniScorer.new(move fields: Vec<MagniFieldDef>) -> MagniScorer fails { GravityError } {
+    if fields.len() == 0u64 {
+        fail .EmptyDefinition
+    }
+    for i in 0..fields.len() {
+        match fields[i] {
+            .EnumField { name: _, entries, weight, default_score } => {
+                validate_weight(weight)?
+                if entries.len() == 0u64 {
+                    fail .EmptyEnumValues
+                }
+                for j in 0..entries.len() {
+                    validate_unit_score(entries[j].score)?
+                }
+                if default_score is .Some(ds) {
+                    validate_unit_score(ds)?
+                }
+            }
+            .NumberField { name: _, min_val, max_val, weight, clamp: _, default_score } => {
+                validate_weight(weight)?
+                if max_val <= min_val {
+                    fail .InvalidNumberRange
+                }
+                if default_score is .Some(ds) {
+                    validate_unit_score(ds)?
+                }
+            }
+            .BooleanField { name: _, true_score, false_score, weight, default_score } => {
+                validate_weight(weight)?
+                validate_unit_score(true_score)?
+                validate_unit_score(false_score)?
+                if default_score is .Some(ds) {
+                    validate_unit_score(ds)?
+                }
+            }
+        }
+    }
+    MagniScorer { fields: move fields }
+}
+
+fn find_attr_index(attrs: Vec<MagniAttr>, field_name: str) -> Option<u64> {
+    for i in 0..attrs.len() {
+        if attrs[i].name == field_name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn MagniScorer.score(scorer: MagniScorer, candidate: MagniCandidate) -> MagniScoredItem fails { GravityError } {
+    if candidate.id.trim().len() == 0u64 {
+        fail .InvalidCandidateId
+    }
+    let total_weight = 0.0f64
+    let weighted_sum = 0.0f64
+
+    for i in 0..scorer.fields.len() {
+        match scorer.fields[i] {
+            .EnumField { name, entries, weight, default_score } => {
+                let raw = match find_attr_index(candidate.attrs, name) {
+                    .Some(idx) => match candidate.attrs[idx].value {
+                        .EnumVal(label) => {
+                            let found = for j in 0..entries.len() {
+                                if entries[j].label == label {
+                                    break Option<f64>.Some(entries[j].score)
+                                }
+                            } else {
+                                .None
+                            }
+                            match found {
+                                .Some(s) => s
+                                .None => fail .UnknownEnumValue
+                            }
+                        }
+                        _ => fail .UnknownEnumValue
+                    }
+                    .None => match default_score {
+                        .Some(ds) => ds
+                        .None => fail .MissingField
+                    }
+                }
+                total_weight = total_weight + weight
+                weighted_sum = weighted_sum + (raw * weight)
+            }
+            .NumberField { name, min_val, max_val, weight, clamp, default_score } => {
+                let raw = match find_attr_index(candidate.attrs, name) {
+                    .Some(idx) => match candidate.attrs[idx].value {
+                        .NumberVal(val) => {
+                            if !clamp && (val < min_val || val > max_val) {
+                                fail .NumberOutOfRange
+                            }
+                            clamp01((val - min_val) / (max_val - min_val))
+                        }
+                        _ => fail .NumberOutOfRange
+                    }
+                    .None => match default_score {
+                        .Some(ds) => ds
+                        .None => fail .MissingField
+                    }
+                }
+                total_weight = total_weight + weight
+                weighted_sum = weighted_sum + (raw * weight)
+            }
+            .BooleanField { name, true_score, false_score, weight, default_score } => {
+                let raw = match find_attr_index(candidate.attrs, name) {
+                    .Some(idx) => match candidate.attrs[idx].value {
+                        .BoolVal(b) => if b { true_score } else { false_score }
+                        _ => fail .MissingField
+                    }
+                    .None => match default_score {
+                        .Some(ds) => ds
+                        .None => fail .MissingField
+                    }
+                }
+                total_weight = total_weight + weight
+                weighted_sum = weighted_sum + (raw * weight)
+            }
+        }
+    }
+
+    let final_score = if total_weight > 0.0f64 {
+        clamp01(weighted_sum / total_weight)
+    } else {
+        0.0f64
+    }
+
+    MagniScoredItem {
+        id: candidate.id.clone()
+        score: final_score
+    }
+}
+
+pub fn MagniScorer.score_many(
+    scorer: MagniScorer,
+    candidates: Vec<MagniCandidate>,
+    cutoff: Option<MagniCutoff>,
+) -> MagniBatchResult fails { GravityError } {
+    let scored: Vec<MagniScoredItem> = Vec.new()
+    let admitted: Vec<MagniScoredItem> = Vec.new()
+    let filtered_out: Vec<MagniScoredItem> = Vec.new()
+
+    for i in 0..candidates.len() {
+        let item = scorer.score(candidates[i])?
+        let item_copy = MagniScoredItem { id: item.id.clone(), score: item.score }
+        scored.push(move item)
+        let ok = match cutoff {
+            .Some(c) => c.passes(item_copy.score)
+            .None => true
+        }
+        if ok {
+            admitted.push(move item_copy)
+        } else {
+            filtered_out.push(move item_copy)
+        }
+    }
+
+    MagniBatchResult {
+        scored: move scored
+        admitted: move admitted
+        filtered_out: move filtered_out
+    }
+}
+
+// --- YangZ Router Engine ---
+
+@derive(Copy, Eq, Show)
+pub enum YangZRoutingMode {
+    HighestScore
+    LowestScore
+    ProbabilityProportional
+    ProbabilityInverse
+    RoundRobin
+}

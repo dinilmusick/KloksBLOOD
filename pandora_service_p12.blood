@@ -1,0 +1,144 @@
+namespace kloks_blood.pandora_service
+
+priv fn resolve_account_and_issue_grant<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.AccountAccessRequest,
+    principal: kloks_blood.pandora_contract.ServicePrincipal,
+    provider_id: str,
+    req_scopes: Vec<str>,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.AccountAccessResult fails { kloks_blood.pandora_contract.PandoraError } {
+    // Step 4: Resolve an eligible account strictly within owner + provider boundary
+    // Never silently fall back to another owner, another provider, or a disabled account.
+    let selected_opt: Option<kloks_blood.pandora_contract.ProviderAccountRecord> = .None
+    if req.selection.account_id is .Some(target_id) {
+        let acc = svc.get_account(principal.owner_id, target_id)?
+        if acc.provider_id != provider_id {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .AccountNotFound,
+                "Account ${target_id} does not belong to provider ${provider_id}",
+            )
+        }
+        if acc.status != .Active {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .AccountDisabled,
+                "Requested account ${target_id} is not active",
+            )
+        }
+        if req.selection.required_category is .Some(cat) {
+            if !acc.has_category(cat) {
+                fail kloks_blood.pandora_contract.PandoraError.new(
+                    .AccountNotFound,
+                    "Requested account ${target_id} does not support required category",
+                )
+            }
+        }
+        selected_opt = .Some(acc)
+    } else {
+        let candidates = svc.discover_accounts(kloks_blood.pandora_contract.AccountDiscoveryQuery {
+            owner_id: principal.owner_id.clone()
+            provider_id: .Some(provider_id.clone())
+            alias: opt_str_clone(req.selection.account_alias)
+            label: opt_str_clone(req.selection.label)
+            category: req.selection.required_category
+            include_disabled: false
+        })?
+        if candidates.len() == 1u64 {
+            selected_opt = .Some(candidates[0].clone())
+        } else if candidates.len() > 1u64 {
+            // Multiple accounts exist for this provider; require explicit disambiguation
+            // unless one matches strictly. Never silently pick an arbitrary account when ambiguous.
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .Conflict,
+                "Multiple active ${provider_id} accounts match criteria; specify account_id or account_alias",
+            )
+        }
+    }
+
+    let account = match selected_opt {
+        .Some(a) => a
+        .None => {
+            let _ = svc.record_audit(
+                AuditWriteInput {
+                    timestamp_ms: now_ms
+                    actor_service_id: principal.service_id.clone()
+                    owner_id: principal.owner_id.clone()
+                    action: .AccessDenied
+                    outcome: .Denied
+                    provider_id: .Some(provider_id.clone())
+                    account_id: .None
+                    credential_id: .None
+                    grant_id: .None
+                    detail: "No eligible active ${provider_id} account matched selection criteria"
+                },
+                [req.auth.auth_token.clone()],
+            )?
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .AccountNotFound,
+                "No eligible active ${provider_id} account matched selection criteria",
+            )
+        }
+    }
+
+    // Step 5: Verify account has an active, non-expired, non-revoked credential with required scopes
+    let cred_id = match account.active_credential_id {
+        .Some(cid) => cid.clone()
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Account ${account.alias} has no active credential registered",
+        )
+    }
+    let cred_opt = svc.store.get_credential(cred_id)?
+    let cred = match cred_opt {
+        .Some(c) => c
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Active credential ${cred_id} for account ${account.alias} not found",
+        )
+    }
+    if cred.status == .Revoked {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialRevoked,
+            "Credential for account ${account.alias} has been revoked",
+        )
+    }
+    if cred.status != .Active {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Credential for account ${account.alias} is not active",
+        )
+    }
+    if cred.is_expired(now_ms) {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialExpired,
+            "Credential for account ${account.alias} has expired",
+        )
+    }
+    if !cred.has_all_scopes(req.required_scopes) {
+        let _ = svc.record_audit(
+            AuditWriteInput {
+                timestamp_ms: now_ms
+                actor_service_id: principal.service_id.clone()
+                owner_id: principal.owner_id.clone()
+                action: .AccessDenied
+                outcome: .Denied
+                provider_id: .Some(account.provider_id.clone())
+                account_id: .Some(account.account_id.clone())
+                credential_id: .Some(cred.credential_id.clone())
+                grant_id: .None
+                detail: "Account ${account.alias} credential lacks required provider scopes"
+            },
+            [req.auth.auth_token.clone()],
+        )?
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .InsufficientScope,
+            "Account ${account.alias} credential lacks required provider scopes",
+        )
+    }
+
+    issue_scoped_access_grant(mut svc, req, principal, provider_id, req_scopes, move account, cred, now_ms)?
+}

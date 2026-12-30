@@ -1,0 +1,140 @@
+namespace kloks_blood.pandora_service
+
+pub fn PandoraService.record_audit<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    input: AuditWriteInput,
+    known_secrets: Vec<str>,
+) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+    let audit_id = svc.next_id("aud", input.timestamp_ms)
+    let clean_detail = kloks_blood.pandora_contract.redact_diagnostic_message(
+        input.detail,
+        known_secrets,
+    )
+    let rec = kloks_blood.pandora_contract.AuditRecord {
+        audit_id: audit_id.clone()
+        timestamp_ms: input.timestamp_ms
+        actor_service_id: input.actor_service_id.clone()
+        owner_id: input.owner_id.clone()
+        action: input.action
+        outcome: input.outcome
+        provider_id: opt_str_clone(input.provider_id)
+        account_id: opt_str_clone(input.account_id)
+        credential_id: opt_str_clone(input.credential_id)
+        grant_id: opt_str_clone(input.grant_id)
+        detail: clean_detail
+    }
+    svc.store.append_audit(rec)?
+    audit_id
+}
+
+// ============================================================================
+// SUBSYSTEM A: ACCOUNT REGISTRY
+// ============================================================================
+
+pub fn PandoraService.register_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.RegisterAccountRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    let owner_id = req.owner_id.trim()
+    let provider_id = kloks_blood.pandora_contract.normalize_id(req.provider_id)
+    let alias = req.alias.trim()
+    if owner_id.is_empty() || provider_id.is_empty() || alias.is_empty() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .InvalidRequest,
+            "owner_id, provider_id, and alias are required to register an account",
+        )
+    }
+
+    // Enforce uniqueness per (owner_id, provider_id, alias) while allowing multiple accounts per provider
+    let existing = svc.store.list_accounts_by_owner(owner_id)?
+    for acc in existing {
+        if acc.provider_id == provider_id && acc.alias == alias {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .AccountAlreadyExists,
+                "Account alias ${alias} already registered for provider ${provider_id}",
+            )
+        }
+    }
+
+    let account_id = svc.next_id("acc", now_ms)
+    let label = if req.label.trim().is_empty() { alias.clone() } else { req.label.trim() }
+    let header_name = if req.header_name.trim().is_empty() {
+        "Authorization"
+    } else {
+        req.header_name.trim()
+    }
+    let record = kloks_blood.pandora_contract.ProviderAccountRecord {
+        account_id: account_id.clone()
+        owner_id: owner_id.clone()
+        provider_id: provider_id.clone()
+        alias: alias.clone()
+        label: label
+        status: .Active
+        connection_status: .Unverified
+        categories: req.categories.clone()
+        auth_scheme: kloks_blood.pandora_contract.auth_scheme_to_str(req.auth_scheme)
+        header_name: header_name
+        capability_refs: req.capability_refs.clone()
+        metadata: req.metadata.clone()
+        external_account_id: .None
+        organization: opt_str_clone(req.organization)
+        active_credential_id: .None
+        verified_at_ms: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+
+    svc.store.save_account(record.clone())?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: owner_id
+            action: .AccountRegistered
+            outcome: .Allowed
+            provider_id: .Some(provider_id)
+            account_id: .Some(account_id)
+            credential_id: .None
+            grant_id: .None
+            detail: "Registered provider account alias ${alias}"
+        },
+        Vec.new(),
+    )?
+    record
+}
+
+pub fn PandoraService.get_account<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+    account_id: str,
+) -> kloks_blood.pandora_contract.ProviderAccountRecord fails { kloks_blood.pandora_contract.PandoraError } {
+    let found = svc.store.get_account(account_id)?
+    match found {
+        .Some(acc) => {
+            if acc.owner_id != owner_id.trim() {
+                fail kloks_blood.pandora_contract.PandoraError.new(
+                    .OwnerAccessDenied,
+                    "Owner isolation violation for account ${account_id}",
+                )
+            }
+            acc
+        }
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .AccountNotFound,
+            "Provider account ${account_id} not found",
+        )
+    }
+}

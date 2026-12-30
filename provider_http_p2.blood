@@ -1,0 +1,156 @@
+namespace kloks_blood.provider_http
+
+pub fn parse_rate_limit_headers(headers: Vec<HttpHeader>) -> kloks_blood.provider_contract.RateLimitInfo {
+    let limit: Option<u64> = .None
+    let remaining: Option<u64> = .None
+    let reset_at_ms: Option<u64> = .None
+    let retry_after_ms: Option<u64> = .None
+
+    if extract_header(headers, "X-RateLimit-Limit") is .Some(v) {
+        if parse_u64_opt(v) is .Some(n) {
+            limit = .Some(n)
+        }
+    } else if extract_header(headers, "RateLimit-Limit") is .Some(v) {
+        if parse_u64_opt(v) is .Some(n) {
+            limit = .Some(n)
+        }
+    }
+
+    if extract_header(headers, "X-RateLimit-Remaining") is .Some(v) {
+        if parse_u64_opt(v) is .Some(n) {
+            remaining = .Some(n)
+        }
+    } else if extract_header(headers, "RateLimit-Remaining") is .Some(v) {
+        if parse_u64_opt(v) is .Some(n) {
+            remaining = .Some(n)
+        }
+    }
+
+    if extract_header(headers, "X-RateLimit-Reset") is .Some(v) {
+        if parse_u64_opt(v) is .Some(n) {
+            reset_at_ms = .Some(n * 1000)
+        }
+    } else if extract_header(headers, "RateLimit-Reset") is .Some(v) {
+        if parse_u64_opt(v) is .Some(n) {
+            reset_at_ms = .Some(n * 1000)
+        }
+    }
+
+    if extract_header(headers, "Retry-After") is .Some(v) {
+        if parse_u64_opt(v) is .Some(secs) {
+            retry_after_ms = .Some(secs * 1000)
+        }
+    }
+
+    kloks_blood.provider_contract.RateLimitInfo {
+        limit: limit
+        remaining: remaining
+        reset_at_ms: reset_at_ms
+        retry_after_ms: retry_after_ms
+    }
+}
+
+/// Parse RFC 5988 Link header (GitHub/GitLab) for rel="next".
+pub fn parse_link_next_url(headers: Vec<HttpHeader>) -> Option<str> {
+    if extract_header(headers, "Link") is .Some(link_val) {
+        let parts = link_val.split(",")
+        for p in parts {
+            if p.contains("rel=\"next\"") {
+                let trimmed = p.trim()
+                if trimmed.starts_with("<") {
+                    if (try trimmed.find(">")) is .Ok(end_idx) {
+                        if end_idx > 1 {
+                            return .Some(trimmed[1..end_idx].clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn build_page_query(page_req: Option<kloks_blood.provider_contract.PageRequest>) -> str {
+    let .Some(pr) = page_req else { return "" }
+    let params: Vec<str> = Vec.new()
+    if pr.page is .Some(p) {
+        params.push("page=$p")
+    }
+    if pr.per_page is .Some(pp) {
+        params.push("per_page=$pp")
+    }
+    if pr.cursor is .Some(cur) {
+        let enc = url_encode_segment(cur)
+        params.push("cursor=$enc")
+    }
+    if pr.prefix is .Some(pref) {
+        let enc = url_encode_segment(pref)
+        params.push("prefix=$enc")
+    }
+    if params.is_empty() {
+        return ""
+    }
+    std.text.join(params, "&")
+}
+
+pub fn append_query(path: str, query: str) -> str {
+    if query.is_empty() {
+        return path.clone()
+    }
+    if path.contains("?") {
+        return "$path&$query"
+    }
+    "$path?$query"
+}
+
+priv fn redact_headers(headers: Vec<HttpHeader>, known_secret: Option<str>) -> Vec<HttpHeader> {
+    let out: Vec<HttpHeader> = Vec.new()
+    for h in headers {
+        let safe_val = if kloks_blood.provider_contract.is_sensitive_header(h.name) {
+            "[REDACTED]"
+        } else {
+            kloks_blood.provider_contract.sanitize_diagnostic_text(h.value, known_secret)
+        }
+        out.push(HttpHeader { name: h.name.clone(), value: safe_val })
+    }
+    move out
+}
+
+priv fn build_auth_header(
+    grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+) -> HttpHeader {
+    match grant.scheme {
+        .BearerToken => HttpHeader {
+            name: "Authorization"
+            value: "Bearer ${grant.secret_value}"
+        }
+        .PrivateTokenHeader => HttpHeader {
+            name: "PRIVATE-TOKEN"
+            value: grant.secret_value.clone()
+        }
+        .BasicKeyPair => {
+            let pair = if grant.secondary_secret is .Some(sec2) {
+                "${grant.secret_value}:$sec2"
+            } else {
+                "${grant.secret_value}:"
+            }
+            let encoded = base64_encode(pair)
+            HttpHeader {
+                name: "Authorization"
+                value: "Basic $encoded"
+            }
+        }
+        .ApiKeyHeader => HttpHeader {
+            name: if grant.header_name.is_empty() { "X-API-Key" } else { grant.header_name.clone() }
+            value: grant.secret_value.clone()
+        }
+        .SessionToken => HttpHeader {
+            name: "Authorization"
+            value: grant.secret_value.clone()
+        }
+        .CustomHeader => HttpHeader {
+            name: if grant.header_name.is_empty() { "Authorization" } else { grant.header_name.clone() }
+            value: grant.secret_value.clone()
+        }
+    }
+}

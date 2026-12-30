@@ -1,0 +1,161 @@
+namespace kloks_blood.karma_tests
+
+test "karma real provider service dispatch: GitHub Actions, GitLab CI, Cloudflare Workers, Supabase Edge" {
+    let now = 20000u64
+    let disp = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(MockExternalAdapter.new())
+
+    // 1. GitHub dispatch_workflow (204) + poll (list_workflow_runs + list_artifacts)
+    let gh_disp_t = kloks_blood.provider_http.MockHttpTransport.new()
+    gh_disp_t.enqueue_json(204u64, "")
+    disp.push_transport(move gh_disp_t)
+
+    let gh_poll_t = kloks_blood.provider_http.MockHttpTransport.new()
+    gh_poll_t.enqueue_json(200u64, "{\"total_count\":1,\"workflow_runs\":[{\"id\":9001,\"name\":\"CI\",\"status\":\"completed\",\"conclusion\":\"success\",\"head_branch\":\"main\",\"head_sha\":\"abc123\",\"html_url\":\"https://github.com/dinilmusick/KloksBLOOD/actions/runs/9001\"}]}")
+    gh_poll_t.enqueue_json(200u64, "{\"total_count\":1,\"artifacts\":[{\"id\":701,\"name\":\"karma-bin\",\"size_in_bytes\":8192,\"expired\":false,\"archive_download_url\":\"https://api.github.com/artifacts/701\"}]}")
+    disp.push_transport(move gh_poll_t)
+
+    // 2. GitLab trigger_pipeline (201 running) + poll (200 success)
+    let gl_disp_t = kloks_blood.provider_http.MockHttpTransport.new()
+    gl_disp_t.enqueue_json(201u64, "{\"id\":4200,\"status\":\"running\",\"ref\":\"main\",\"sha\":\"def456\",\"web_url\":\"https://gitlab.com/org/repo/-/pipelines/4200\"}")
+    disp.push_transport(move gl_disp_t)
+
+    let gl_poll_t = kloks_blood.provider_http.MockHttpTransport.new()
+    gl_poll_t.enqueue_json(200u64, "{\"id\":4200,\"status\":\"success\",\"ref\":\"main\",\"sha\":\"def456\",\"web_url\":\"https://gitlab.com/org/repo/-/pipelines/4200\"}")
+    disp.push_transport(move gl_poll_t)
+
+    // 3. Cloudflare put_worker_script (200)
+    let cf_disp_t = kloks_blood.provider_http.MockHttpTransport.new()
+    cf_disp_t.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"messages\":[],\"result\":{\"id\":\"karma-edge-fn\",\"etag\":\"etag-1\",\"modified_on\":\"2026-12-29T00:00:00Z\"}}")
+    disp.push_transport(move cf_disp_t)
+
+    // 4. Supabase deploy_edge_function (201)
+    let sb_disp_t = kloks_blood.provider_http.MockHttpTransport.new()
+    sb_disp_t.enqueue_json(201u64, "{\"id\":\"fn-sb-1\",\"slug\":\"lightweight-hook\",\"name\":\"lightweight-hook\",\"status\":\"ACTIVE\",\"version\":1,\"verify_jwt\":true}")
+    disp.push_transport(move sb_disp_t)
+
+    let engine = setup_karma_engine(move disp, now)?
+    engine.register_resource(make_resource("res-gh", "github_actions", "GH_MAIN", .RepoHostedCi, true, 10u64, 0.90f64, true, false))?
+    engine.register_resource(make_resource("res-gl", "gitlab_ci", "GL_MAIN", .RepoHostedCi, true, 10u64, 0.88f64, true, false))?
+    engine.register_resource(make_resource("res-cf", "cloudflare_workers", "CF_MAIN", .EdgeServerless, true, 10u64, 0.92f64, false, false))?
+    engine.register_resource(make_resource("res-sb", "supabase_edge", "SB_MAIN", .EdgeServerless, true, 10u64, 0.85f64, false, true))?
+
+    // --- GitHub Actions ---
+    let gh_sub = base_submission("owner-1")
+    gh_sub.workload_kind = .BuildTest
+    gh_sub.resources.repo_scoped = true
+    gh_sub.required_provider_scopes.push("actions:write")
+    gh_sub.required_provider_scopes.push("actions:read")
+    gh_sub.routing.preferred_provider = .Some("github_actions")
+    gh_sub.routing.repo_owner = .Some("dinilmusick")
+    gh_sub.routing.repo_name = .Some("KloksBLOOD")
+    gh_sub.routing.workflow_id = .Some("blood-ci.yml")
+    gh_sub.routing.git_ref = .Some("main")
+    let gh_res = engine.submit_workload(gh_sub, now)?
+    assert gh_res.status == .Dispatched
+    let gh_done = engine.poll_execution(gh_res.execution_id, "owner-1", now + 5000u64)?
+    assert gh_done.status == .Succeeded
+    assert gh_done.artifacts.len() == 1u64
+    assert gh_done.artifacts[0u64].name == "karma-bin"
+    assert gh_done.artifacts[0u64].verified
+
+    // --- GitLab CI ---
+    let gl_sub = base_submission("owner-1")
+    gl_sub.workload_kind = .BuildTest
+    gl_sub.resources.repo_scoped = true
+    gl_sub.required_provider_scopes.push("api")
+    gl_sub.required_provider_scopes.push("read_api")
+    gl_sub.routing.preferred_provider = .Some("gitlab_ci")
+    gl_sub.routing.project_ref = .Some("dinilmusick/kloks")
+    gl_sub.routing.git_ref = .Some("main")
+    let gl_res = engine.submit_workload(gl_sub, now + 100u64)?
+    assert gl_res.status == .Running
+    let gl_done = engine.poll_execution(gl_res.execution_id, "owner-1", now + 6000u64)?
+    assert gl_done.status == .Succeeded
+
+    // --- Cloudflare Workers ---
+    let cf_sub = base_submission("owner-1")
+    cf_sub.workload_kind = .Deploy
+    cf_sub.entrypoint = "karma-edge-fn"
+    cf_sub.source_code = .Some("export default { fetch() { return new Response('ok'); } }")
+    cf_sub.required_provider_scopes.push("workers:edit")
+    cf_sub.routing.preferred_provider = .Some("cloudflare_workers")
+    cf_sub.routing.project_ref = .Some("cf-acct-123")
+    let cf_res = engine.submit_workload(cf_sub, now + 200u64)?
+    assert cf_res.status == .Succeeded
+    assert cf_res.routing.provider == "cloudflare_workers"
+
+    // --- Supabase Lightweight Edge ---
+    let sb_sub = base_submission("owner-1")
+    sb_sub.workload_kind = .Deploy
+    sb_sub.entrypoint = "lightweight-hook"
+    sb_sub.resources.lightweight_edge = true
+    sb_sub.required_provider_scopes.push("functions:write")
+    sb_sub.routing.preferred_provider = .Some("supabase_edge")
+    sb_sub.routing.project_ref = .Some("sb-proj-ref")
+    let sb_res = engine.submit_workload(sb_sub, now + 300u64)?
+    assert sb_res.status == .Succeeded
+}
+
+test "karma non-compute provider boundaries: Backblaze and Neon reject compute, Backblaze verifies artifact metadata" {
+    let now = 30000u64
+    let disp = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(MockExternalAdapter.new())
+    let engine = setup_karma_engine(move disp, now)?
+
+    engine.register_resource(make_resource("res-b2", "backblaze", "B2_MAIN", .PersistentHosting, true, 5u64, 0.90f64, false, false))?
+    engine.register_resource(make_resource("res-neon", "neon", "NEON_MAIN", .PersistentHosting, true, 5u64, 0.90f64, false, false))?
+
+    let b2_sub = base_submission("owner-1")
+    b2_sub.routing.preferred_provider = .Some("backblaze")
+    let b2_res = engine.submit_workload(b2_sub, now)?
+    assert b2_res.status == .Failed
+    assert b2_res.error_code == .Some(.UnsupportedOperation)
+
+    let neon_sub = base_submission("owner-1")
+    neon_sub.routing.preferred_provider = .Some("neon")
+    let neon_res = engine.submit_workload(neon_sub, now + 10u64)?
+    assert neon_res.status == .Failed
+    assert neon_res.error_code == .Some(.UnsupportedOperation)
+
+    // Verify Backblaze artifact metadata via BackblazeService without turning Karma into Hydra
+    let b2_t = kloks_blood.provider_http.MockHttpTransport.new()
+    b2_t.enqueue_json(200u64, "{\"accountId\":\"acc-1\",\"authorizationToken\":\"b2-tok\",\"apiInfo\":{\"storageApi\":{\"apiUrl\":\"https://api001.backblazeb2.com\",\"downloadUrl\":\"https://f001.backblazeb2.com\",\"recommendedPartSize\":100000000,\"absoluteMinimumPartSize\":5000000}}}")
+    b2_t.enqueue_json(200u64, "{\"fileId\":\"file-b2-99\",\"fileName\":\"out.tar.gz\",\"contentLength\":1024,\"contentType\":\"application/gzip\"}")
+    let grant_res = engine.pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "karma-engine"
+                owner_id: "owner-1"
+                auth_token: "karma-pandora-tok"
+            }
+            provider_id: "backblaze"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("B2_MAIN")
+            purpose: "karma.artifact.verify"
+            required_scopes: ["listBuckets", "readFiles"]
+            requested_ttl_ms: 60000u64
+            idempotency_key: .None
+        },
+        now + 20u64,
+    )?
+    if grant_res.grant is .Some(g) {
+        let resolver = engine.pandora.resolver_for_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "karma-engine"
+                owner_id: "owner-1"
+                auth_token: "karma-pandora-tok"
+            },
+            g.grant_id,
+            now + 25u64,
+        )?
+        let verified = kloks_blood.karma_adapters.verify_backblaze_artifact_metadata(
+            move b2_t,
+            move resolver,
+            "B2_MAIN",
+            "file-b2-99",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            now + 25u64,
+        )?
+        assert verified
+    } else {
+        assert false
+    }
+}

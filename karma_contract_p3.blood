@@ -1,0 +1,167 @@
+namespace kloks_blood.karma_contract
+
+@derive(Show, std.Json)
+pub struct KarmaCallerPolicy {
+    pub service_id: str
+    pub auth_token: str
+    pub allowed_owners: Vec<str>
+    pub allowed_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>
+    pub max_timeout_ms: u64
+    pub enabled: bool
+}
+
+@derive(Show, std.Json)
+pub struct KarmaWorkerDescriptor {
+    pub worker_id: str
+    pub supported_families: Vec<kloks_blood.karma.KarmaAdapterFamily>
+    pub supported_providers: Vec<str>
+    pub max_concurrency: u64
+    pub active_jobs: u64
+    pub healthy: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaLogLevel {
+    Info
+    Warn
+    Error
+}
+
+@derive(Show, std.Json)
+pub struct KarmaLogEntry {
+    pub execution_id: str
+    pub seq: u64
+    pub timestamp_ms: u64
+    pub level: KarmaLogLevel
+    pub stream: str
+    pub message: str
+}
+
+@derive(Show, std.Json)
+pub struct KarmaArtifactRecord {
+    pub artifact_id: str
+    pub execution_id: str
+    pub owner_id: str
+    pub name: str
+    pub storage_ref: str
+    pub sha256_hex: str
+    pub size_bytes: u64
+    pub media_type: str
+    pub verified: bool
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaExecutionRecord {
+    pub contract_version: str
+    pub execution_id: str
+    pub owner_id: str
+    pub caller_service_id: str
+    pub idempotency_key: Option<str>
+    pub workload_kind: kloks_blood.karma.KarmaWorkloadKind
+    pub runtime: str
+    pub entrypoint: str
+    pub status: KarmaLifecycleState
+    pub routing: KarmaRoutingRecord
+    pub provider_ref: Option<KarmaProviderExecutionRef>
+    pub grant_id: str
+    pub exit_code: Option<i64>
+    pub output_summary: Option<str>
+    pub output_refs: Vec<str>
+    pub artifact_ids: Vec<str>
+    pub attempt_count: u64
+    pub max_retries: u64
+    pub worker_id: Option<str>
+    pub error_code: Option<KarmaErrorCode>
+    pub error_message: Option<str>
+    pub cancel_reason: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub started_at_ms: Option<u64>
+    pub completed_at_ms: Option<u64>
+    pub timeout_at_ms: u64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaQueueEventStatus {
+    Pending
+    Claimed
+    Completed
+    DeadLetter
+}
+
+@derive(Show, std.Json)
+pub struct KarmaQueueEvent {
+    pub event_id: str
+    pub execution_id: str
+    pub owner_id: str
+    pub provider: str
+    pub adapter_family: kloks_blood.karma.KarmaAdapterFamily
+    pub status: KarmaQueueEventStatus
+    pub claimed_by_worker: Option<str>
+    pub lease_expires_at_ms: u64
+    pub attempt: u64
+    pub max_retries: u64
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct KarmaAuditEntry {
+    pub audit_id: str
+    pub timestamp_ms: u64
+    pub execution_id: str
+    pub owner_id: str
+    pub actor_service_id: str
+    pub action: str
+    pub outcome: str
+    pub provider: Option<str>
+    pub detail: str
+}
+
+@derive(Show, std.Json)
+pub struct KarmaExecutionResult {
+    pub execution_id: str
+    pub accepted: bool
+    pub status: KarmaLifecycleState
+    pub routing: KarmaRoutingRecord
+    pub provider_ref: Option<KarmaProviderExecutionRef>
+    pub exit_code: Option<i64>
+    pub output_summary: Option<str>
+    pub output_refs: Vec<str>
+    pub logs: Vec<KarmaLogEntry>
+    pub artifacts: Vec<KarmaArtifactRecord>
+    pub attempt_count: u64
+    pub error_code: Option<KarmaErrorCode>
+    pub error_message: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub completed_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct KarmaHealthStatus {
+    pub contract_version: str
+    pub healthy: bool
+    pub registered_resources: u64
+    pub healthy_resources: u64
+    pub registered_workers: u64
+    pub healthy_workers: u64
+    pub pending_queue_events: u64
+    pub total_executions: u64
+}
+
+pub fn is_valid_sha256_hex(hex: str) -> bool {
+    if hex.len() != 64u64 {
+        return false
+    }
+    for c in hex.chars() {
+        let is_digit = c >= 48u32 && c <= 57u32
+        let is_lower = c >= 97u32 && c <= 102u32
+        let is_upper = c >= 65u32 && c <= 70u32
+        if !is_digit && !is_lower && !is_upper {
+            return false
+        }
+    }
+    true
+}

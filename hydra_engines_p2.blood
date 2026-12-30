@@ -1,0 +1,91 @@
+namespace kloks_blood.hydra_engines
+
+@derive(Show)
+pub struct SyncStep {
+    pub source_head_id: str
+    pub target_head_id: str
+    pub source_version: u64
+    pub target_version: u64
+    pub resume_from_index: u64
+    pub action: SyncActionKind
+}
+
+@derive(Show)
+pub struct SyncPlan {
+    pub folder_id: str
+    pub main_head_id: str
+    pub main_version: u64
+    pub trigger: kloks_blood.hydra.SyncTrigger
+    pub steps: Vec<SyncStep>
+}
+
+@derive(Show)
+pub struct HeadSyncOutcome {
+    pub head_id: str
+    pub sync_state: kloks_blood.hydra.HeadSyncState
+    pub synced_version: u64
+    pub checksum: Option<str>
+    pub transferred_assets: u64
+    pub resumed_from_checkpoint: bool
+    pub error_message: Option<str>
+}
+
+@derive(Show)
+pub struct SyncExecutionReport {
+    pub folder_id: str
+    pub main_head_id: str
+    pub trigger: kloks_blood.hydra.SyncTrigger
+    pub target_version: u64
+    pub outcomes: Vec<HeadSyncOutcome>
+    pub all_succeeded: bool
+}
+
+pub fn plan_sync(
+    store: kloks_blood.hydra.HydraStore,
+    folder_id: str,
+    owner_id: str,
+    trigger: kloks_blood.hydra.SyncTrigger,
+) -> SyncPlan fails { kloks_blood.hydra.HydraError } {
+    let main_head = store.get_main_head(folder_id, owner_id)?
+    let all_heads = store.list_heads(folder_id, owner_id)?
+    let steps: Vec<SyncStep> = Vec.new()
+
+    // Synchronization direction is strictly MAIN HEAD -> SECONDARY HEADS
+    for h in all_heads {
+        if h.role == .Secondary {
+            if h.sync_state == .Interrupted {
+                if h.checkpoint is .Some(cp) {
+                    if cp.target_version == main_head.version {
+                        steps.push(SyncStep {
+                            source_head_id: main_head.head_id.clone()
+                            target_head_id: h.head_id.clone()
+                            source_version: main_head.version
+                            target_version: h.version
+                            resume_from_index: cp.transferred_asset_count
+                            action: .ResumeCheckpoint
+                        })
+                        continue
+                    }
+                }
+            }
+            let cs_matches = option_str_eq(main_head.checksum, h.checksum)
+            let already = h.sync_state == .Synced && h.version == main_head.version && cs_matches
+            steps.push(SyncStep {
+                source_head_id: main_head.head_id.clone()
+                target_head_id: h.head_id.clone()
+                source_version: main_head.version
+                target_version: h.version
+                resume_from_index: 0u64
+                action: if already { SyncActionKind.AlreadySynced } else { SyncActionKind.FullSync }
+            })
+        }
+    }
+
+    SyncPlan {
+        folder_id: folder_id.clone()
+        main_head_id: main_head.head_id
+        main_version: main_head.version
+        trigger: trigger
+        steps: move steps
+    }
+}

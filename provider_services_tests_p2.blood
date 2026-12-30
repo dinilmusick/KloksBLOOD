@@ -1,0 +1,144 @@
+namespace kloks_blood.provider_services_tests
+
+// ============================================================================
+// 1. GITHUB SERVICE TESTS
+// ============================================================================
+
+test "github core operations, pagination, and actions workflows" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("github", "primary", "mock_gh_tok_primary", ["*"]))
+
+    // 1. verify_account
+    transport.enqueue_json(200u64, "{\"id\":101,\"login\":\"octocat\",\"name\":\"The Octocat\",\"type\":\"User\"}")
+    // 2. list_repositories with Link next header
+    transport.enqueue_response(
+        200u64,
+        [
+            kloks_blood.provider_http.HttpHeader {
+                name: "Link",
+                value: "<https://api.github.com/user/repos?page=2&per_page=1>; rel=\"next\"",
+            },
+        ],
+        "[{\"id\":1,\"name\":\"KloksBLOOD\",\"full_name\":\"DINILMUSICK/KloksBLOOD\",\"private\":false,\"default_branch\":\"main\",\"html_url\":\"https://github.com/DINILMUSICK/KloksBLOOD\"}]",
+    )
+    // 3. create_repository
+    transport.enqueue_json(201u64, "{\"id\":2,\"name\":\"new-repo\",\"full_name\":\"octocat/new-repo\",\"private\":true,\"default_branch\":\"main\"}")
+    // 4. list_branches
+    transport.enqueue_json(200u64, "[{\"name\":\"main\",\"protected\":true,\"commit\":{\"sha\":\"abc123\"}}]")
+    // 5. list_commits
+    transport.enqueue_json(200u64, "[{\"sha\":\"abc123\",\"commit\":{\"message\":\"initial commit\"}}]")
+    // 6. get_file_content
+    transport.enqueue_json(200u64, "{\"name\":\"README.md\",\"path\":\"README.md\",\"sha\":\"sha1\",\"size\":12,\"type\":\"file\",\"content\":\"SGVsbG8=\",\"encoding\":\"base64\"}")
+    // 7. create_pull_request
+    transport.enqueue_json(201u64, "{\"id\":10,\"number\":42,\"title\":\"feat: providers\",\"state\":\"open\"}")
+    // 8. create_issue
+    transport.enqueue_json(201u64, "{\"id\":20,\"number\":7,\"title\":\"Track provider tests\",\"state\":\"open\"}")
+    // 9. list_workflows
+    transport.enqueue_json(200u64, "{\"total_count\":1,\"workflows\":[{\"id\":99,\"name\":\"CI\",\"path\":\".github/workflows/ci.yml\",\"state\":\"active\"}]}")
+    // 10. list_workflow_runs
+    transport.enqueue_json(200u64, "{\"total_count\":1,\"workflow_runs\":[{\"id\":501,\"name\":\"CI\",\"status\":\"completed\",\"conclusion\":\"success\"}]}")
+    // 11. dispatch_workflow
+    transport.enqueue_response(204u64, [], "")
+    // 12. create_release
+    transport.enqueue_json(201u64, "{\"id\":77,\"tag_name\":\"v0.4.0\",\"name\":\"v0.4.0\",\"draft\":false,\"prerelease\":false}")
+    // 13. list_artifacts
+    transport.enqueue_json(200u64, "{\"total_count\":1,\"artifacts\":[{\"id\":88,\"name\":\"build-logs\",\"size_in_bytes\":1024,\"expired\":false}]}")
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move pandora)
+
+    let acct = gh.verify_account("primary", 1000u64)?
+    assert acct.external_id == "101"
+    assert acct.display_name == "The Octocat"
+    assert acct.verified
+
+    let repos = gh.list_repositories("primary", .Some(kloks_blood.provider_contract.PageRequest.first(1u64)), 1000u64)?
+    assert repos.data.len() == 1u64
+    assert repos.data[0u64].name == "KloksBLOOD"
+    if repos.page_info is .Some(pi) {
+        assert pi.has_more
+    } else {
+        assert false
+    }
+
+    let created = gh.create_repository(
+        "primary",
+        kloks_blood.github.CreateRepositoryInput {
+            name: "new-repo",
+            description: .Some("test"),
+            r#private: true,
+            auto_init: true,
+        },
+        1000u64,
+    )?
+    assert created.data.name == "new-repo"
+
+    let branches = gh.list_branches("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert branches.data.len() == 1u64
+    assert branches.data[0u64].name == "main"
+
+    let commits = gh.list_commits("primary", "octocat", "new-repo", .Some("main"), .None, 1000u64)?
+    assert commits.data.len() == 1u64
+    assert commits.data[0u64].sha == "abc123"
+
+    let file = gh.get_file_content("primary", "octocat", "new-repo", "README.md", .Some("main"), 1000u64)?
+    assert file.data.name == "README.md"
+
+    let pr = gh.create_pull_request(
+        "primary",
+        "octocat",
+        "new-repo",
+        kloks_blood.github.CreatePullRequestInput {
+            title: "feat: providers",
+            head: "feat/providers",
+            base: "main",
+            body: .Some("Implements 6 providers"),
+            draft: false,
+        },
+        1000u64,
+    )?
+    assert pr.data.number == 42u64
+
+    let issue = gh.create_issue(
+        "primary",
+        "octocat",
+        "new-repo",
+        kloks_blood.github.CreateIssueInput {
+            title: "Track provider tests",
+            body: .Some("Deterministic tests"),
+        },
+        1000u64,
+    )?
+    assert issue.data.number == 7u64
+
+    let wfs = gh.list_workflows("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert wfs.data.len() == 1u64
+    assert wfs.data[0u64].name == "CI"
+
+    let runs = gh.list_workflow_runs("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert runs.data.len() == 1u64
+    assert runs.data[0u64].conclusion == .Some("success")
+
+    let disp = gh.dispatch_workflow("primary", "octocat", "new-repo", "ci.yml", "main", 1000u64)?
+    assert disp.state == .Succeeded
+
+    let rel = gh.create_release(
+        "primary",
+        "octocat",
+        "new-repo",
+        kloks_blood.github.CreateReleaseInput {
+            tag_name: "v0.4.0",
+            target_commitish: .Some("main"),
+            name: .Some("v0.4.0"),
+            body: .Some("Release notes"),
+            draft: false,
+            prerelease: false,
+        },
+        1000u64,
+    )?
+    assert rel.data.tag_name == "v0.4.0"
+
+    let arts = gh.list_artifacts("primary", "octocat", "new-repo", .None, 1000u64)?
+    assert arts.data.len() == 1u64
+    assert arts.data[0u64].name == "build-logs"
+}

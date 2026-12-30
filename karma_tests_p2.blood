@@ -1,0 +1,141 @@
+namespace kloks_blood.karma_tests
+
+impl kloks_blood.karma_adapters.KarmaExternalAdapter for MockExternalAdapter {
+    fn supports_provider(adapter: Self, provider: str) -> bool {
+        let _ = adapter
+        let p = kloks_blood.karma.normalize_provider_name(provider)
+        p == "atax_remote" || p == "local_worker" || p == "remote_native"
+            || p == "daytona" || p == "e2b" || p == "modal" || p == "blaxel"
+            || p == "circleci" || p == "semaphore" || p == "buildkite" || p == "appveyor"
+            || p == "gitea_actions"
+            || p == "render" || p == "fly" || p == "railway" || p == "fmrl"
+    }
+
+    fn dispatch_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaDispatchRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        // Verify PandoraSingleGrantResolver yields a valid scoped credential grant
+        let _grant = try {
+            kloks_blood.provider_contract.PandoraCredentialResolver.resolve_grant(
+                resolver,
+                kloks_blood.provider_contract.PandoraCredentialRef {
+                    provider_id: kloks_blood.karma_adapters.normalize_canonical_provider(req.provider)
+                    account_alias: req.account_alias.clone()
+                    account_id: .None
+                    requested_scopes: Vec.new()
+                },
+                req.now_ms,
+            )?
+        } catch {
+            pe => fail kloks_blood.karma_adapters.map_provider_error(req.provider, pe)
+        }
+
+        adapter.dispatch_count = adapter.dispatch_count + 1u64
+        if adapter.dispatch_count <= adapter.fail_first_n {
+            fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .ProviderUnavailable,
+                "Transient external provider error (ghp_leaked_diag_should_redact)",
+                adapter.fail_retryable,
+                req.provider,
+                "HTTP 503 with Bearer secret_token_xyz",
+            )
+        }
+
+        let logs: Vec<str> = Vec.new()
+        logs.push("Dispatched ${req.execution_id} to ${req.provider} (${req.adapter_family})")
+        if adapter.emit_secret_in_log {
+            logs.push("DEBUG Authorization: Bearer super_secret_token_999")
+        }
+
+        let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if adapter.emit_artifact && !adapter.async_mode {
+            arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "art-${req.execution_id}"
+                execution_id: req.execution_id.clone()
+                owner_id: req.owner_id.clone()
+                name: "build-output.tar.gz"
+                storage_ref: "hydra://artifacts/${req.execution_id}/build-output.tar.gz"
+                sha256_hex: if adapter.emit_invalid_artifact_hash {
+                    "not-a-valid-sha256"
+                } else {
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+                size_bytes: 4096u64
+                media_type: "application/gzip"
+                verified: true
+                created_at_ms: req.now_ms
+            })
+        }
+
+        let state = if adapter.async_mode {
+            kloks_blood.karma_contract.KarmaLifecycleState.Dispatched
+        } else {
+            kloks_blood.karma_contract.KarmaLifecycleState.Succeeded
+        }
+        kloks_blood.karma_adapters.KarmaDispatchOutcome {
+            external_run_id: "ext-${req.provider}-${adapter.dispatch_count}"
+            state: state
+            exit_code: if adapter.async_mode { .None } else { .Some(0i64) }
+            output_summary: .Some("Executed on ${req.provider}")
+            reference_url: .Some("https://${req.provider}.example/runs/${req.execution_id}")
+            logs: move logs
+            artifacts: move arts
+        }
+    }
+
+    fn poll_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaPollRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> kloks_blood.karma_adapters.KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = move resolver
+        adapter.poll_step = adapter.poll_step + 1u64
+        let logs: Vec<str> = Vec.new()
+        let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if adapter.poll_step == 1u64 {
+            logs.push("Async workload ${req.external_run_id} running (50%)")
+            return kloks_blood.karma_adapters.KarmaPollOutcome {
+                state: .Running
+                exit_code: .None
+                output_summary: .Some("Running on ${req.provider}")
+                logs: move logs
+                artifacts: move arts
+            }
+        }
+        logs.push("Async workload ${req.external_run_id} finished")
+        if adapter.emit_artifact {
+            arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "art-async-${req.execution_id}"
+                execution_id: req.execution_id.clone()
+                owner_id: req.owner_id.clone()
+                name: "result.bin"
+                storage_ref: "hydra://artifacts/${req.execution_id}/result.bin"
+                sha256_hex: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                size_bytes: 2048u64
+                media_type: "application/octet-stream"
+                verified: true
+                created_at_ms: req.now_ms
+            })
+        }
+        kloks_blood.karma_adapters.KarmaPollOutcome {
+            state: .Succeeded
+            exit_code: .Some(0i64)
+            output_summary: .Some("Completed on ${req.provider}")
+            logs: move logs
+            artifacts: move arts
+        }
+    }
+
+    fn cancel_external(
+        mut adapter: Self,
+        req: kloks_blood.karma_adapters.KarmaCancelRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = req
+        let _ = move resolver
+        adapter.cancel_count = adapter.cancel_count + 1u64
+        true
+    }
+}
