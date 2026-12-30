@@ -1,0 +1,81 @@
+namespace kloks_blood.poseidon_contract
+
+// Poseidon Public Inference & Provider-Discovery Contract
+// Consumed by Indra (and any external client) without exposing Poseidon internals.
+
+@derive(Show)
+pub struct PoseidonInstanceSummary {
+    pub instance_id: str
+    pub display_name: str
+    pub endpoint_url: str
+    pub deployment_zone: str
+    pub runtime: PoseidonRuntimeKind
+    pub health: PoseidonHealthStatus
+    pub hardware: HardwareProfile
+    pub utilization: ResourceUtilization
+    pub auth_required: bool
+    pub loaded_model_count: u64
+}
+
+@derive(Show)
+pub struct PoseidonInferenceRequest {
+    pub request_id: str
+    pub instance_id: str
+    pub model_id: str
+    pub prompt: str
+    pub system_prompt: Option<str>
+    pub max_tokens: u64
+    pub temperature: f64
+    pub stream: bool
+    pub require_tool_calling: bool
+    pub require_structured_output: bool
+    pub auth_token: Option<str>
+    pub caller_id: str
+}
+
+@derive(Show)
+pub struct PoseidonStreamChunk {
+    pub chunk_index: u64
+    pub delta_text: str
+    pub is_final: bool
+}
+
+@derive(Show)
+pub struct PoseidonInferenceResponse {
+    pub request_id: str
+    pub instance_id: str
+    pub model_id: str
+    pub runtime: PoseidonRuntimeKind
+    pub output_text: str
+    pub chunks: Vec<PoseidonStreamChunk>
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    pub latency_ms: u64
+    pub streamed: bool
+}
+
+/// Public snapshot exported by a Poseidon instance so Indra can discover
+/// local models, capabilities, hardware capacity, and health cleanly.
+@derive(Show)
+pub struct PoseidonProviderSnapshot {
+    pub contract_version: str
+    pub instance: PoseidonInstanceSummary
+    pub models: Vec<LocalModelRecord>
+}
+
+pub fn sanitize_poseidon_text(text: str, known_secret: Option<str>) -> str {
+    let sanitized = kloks_blood.provider_contract.sanitize_diagnostic_text(
+        text,
+        known_secret,
+    )
+    sanitized
+        .replace("poseidon_tok_", "[REDACTED]")
+        .replace("x-poseidon-token:", "x-poseidon-token: [REDACTED]")
+}
+
+pub fn is_valid_karma_offline_op(op: str) -> bool {
+    op == "convert_gguf"
+        || op == "quantize_model"
+        || op == "verify_shards"
+        || op == "export_to_hydra"
+}

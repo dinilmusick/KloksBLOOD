@@ -1,0 +1,178 @@
+namespace kloks_blood.indra_scoring
+
+// Indra -> Gravity Routing Bridge (MagniScorer + YangZRouter)
+// Indra decides WHAT model is suitable; Gravity decides WHERE to route it.
+
+pub fn sort_breakdowns_desc(
+    items: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
+) -> Vec<kloks_blood.indra_contract.ScoreBreakdown> {
+    let out = items.clone()
+    let n = out.len()
+    for i in 0..n {
+        let best = i
+        for j in (i + 1u64)..n {
+            let better_score = out[j].suitability_score > out[best].suitability_score
+            let tie_break = out[j].suitability_score == out[best].suitability_score
+                && out[j].candidate_key < out[best].candidate_key
+            if better_score || tie_break {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = out[i].clone()
+            out[i] = out[best].clone()
+            out[best] = tmp
+        }
+    }
+    move out
+}
+
+priv fn profile_routing_weights(
+    profile: kloks_blood.indra_contract.RankingProfile,
+) -> (f64, f64, f64) {
+    match profile {
+        .Coding => (0.75f64, 0.15f64, 0.10f64)
+        .ComplexReasoning => (0.80f64, 0.10f64, 0.10f64)
+        .FastChat => (0.35f64, 0.45f64, 0.20f64)
+        .Mathematical => (0.80f64, 0.10f64, 0.10f64)
+        .LowCost => (0.30f64, 0.20f64, 0.50f64)
+        .Multimodal => (0.70f64, 0.15f64, 0.15f64)
+        .Balanced => (0.55f64, 0.25f64, 0.20f64)
+    }
+}
+
+pub fn build_gravity_routing_scorer(
+    profile: kloks_blood.indra_contract.RankingProfile,
+) -> kloks_blood.gravity.MagniScorer fails { kloks_blood.indra_contract.IndraError } {
+    let (w_suit, w_lat, w_cost) = profile_routing_weights(profile)
+    let fields: Vec<kloks_blood.gravity.MagniFieldDef> = Vec.new()
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "suitability"
+        min_val: 0.0f64
+        max_val: 1.0f64
+        weight: w_suit
+        clamp: true
+        default_score: .Some(0.0f64)
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "latency_eff"
+        min_val: 0.0f64
+        max_val: 1.0f64
+        weight: w_lat
+        clamp: true
+        default_score: .Some(0.5f64)
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "cost_eff"
+        min_val: 0.0f64
+        max_val: 1.0f64
+        weight: w_cost
+        clamp: true
+        default_score: .Some(0.5f64)
+    })
+    let res = try kloks_blood.gravity.MagniScorer.new(move fields)
+    match res {
+        .Ok(scorer) => move scorer
+        .Err(_) => fail kloks_blood.indra_contract.IndraError.new(
+            .RoutingFailed,
+            "Failed to initialize Gravity MagniScorer",
+            .None,
+            false,
+        )
+    }
+}
+
+priv fn build_gravity_candidates(
+    breakdowns: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
+) -> Vec<kloks_blood.gravity.MagniCandidate> {
+    let candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    for i in 0..breakdowns.len() {
+        let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+        attrs.push(kloks_blood.gravity.MagniAttr {
+            name: "suitability"
+            value: .NumberVal(breakdowns[i].suitability_score)
+        })
+        attrs.push(kloks_blood.gravity.MagniAttr {
+            name: "latency_eff"
+            value: .NumberVal(breakdowns[i].latency_efficiency)
+        })
+        attrs.push(kloks_blood.gravity.MagniAttr {
+            name: "cost_eff"
+            value: .NumberVal(breakdowns[i].cost_efficiency)
+        })
+        candidates.push(kloks_blood.gravity.MagniCandidate {
+            id: breakdowns[i].candidate_key.clone()
+            attrs: move attrs
+        })
+    }
+    move candidates
+}
+
+priv fn routing_mode_name(mode: kloks_blood.gravity.YangZRoutingMode) -> str {
+    match mode {
+        .HighestScore => "highest_score"
+        .LowestScore => "lowest_score"
+        .ProbabilityProportional => "probability_proportional"
+        .ProbabilityInverse => "probability_inverse"
+        .RoundRobin => "round_robin"
+    }
+}
+
+pub fn route_candidates_with_gravity(
+    breakdowns: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
+    profile: kloks_blood.indra_contract.RankingProfile,
+    mode: kloks_blood.gravity.YangZRoutingMode,
+    sample_unit: f64,
+    fallback_used: bool,
+) -> kloks_blood.indra_contract.GravityRoutingSummary fails { kloks_blood.indra_contract.IndraError } {
+    if breakdowns.len() == 0u64 {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .NoCompatibleModel,
+            "No eligible model candidates available for Gravity routing",
+            .None,
+            false,
+        )
+    }
+    let scorer = build_gravity_routing_scorer(profile)?
+    let candidates = build_gravity_candidates(breakdowns)
+    let batch_res = try scorer.score_many(candidates, .None)
+    let admitted = match batch_res {
+        .Ok(b) => b.admitted
+        .Err(_) => fail kloks_blood.indra_contract.IndraError.new(
+            .RoutingFailed,
+            "Gravity MagniScorer failed during candidate scoring",
+            .None,
+            false,
+        )
+    }
+    let router_res = try kloks_blood.gravity.YangZRouter.new(
+        mode,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+        kloks_blood.gravity.YangZFallbackConfig.none(),
+    )
+    let router = match router_res {
+        .Ok(r) => r
+        .Err(_) => fail kloks_blood.indra_contract.IndraError.new(
+            .RoutingFailed,
+            "Failed to construct Gravity YangZRouter",
+            .None,
+            false,
+        )
+    }
+    let selection = router.select(admitted, sample_unit)
+    if selection.selected is .Some(picked) {
+        return kloks_blood.indra_contract.GravityRoutingSummary {
+            selected_candidate_key: picked.id
+            gravity_score: picked.score
+            eligible_candidates: breakdowns.len()
+            routing_mode_label: routing_mode_name(mode)
+            fallback_used: fallback_used
+        }
+    }
+    fail kloks_blood.indra_contract.IndraError.new(
+        .RoutingFailed,
+        "Gravity router returned no selected candidate",
+        .None,
+        false,
+    )
+}

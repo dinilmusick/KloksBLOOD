@@ -44,6 +44,7 @@ pub enum TechneErrorCode {
     InvalidLifecycleTransition
     RunCancelled
     ExecutionFailed
+    InvalidStructuredOutput
     NonIdempotentRetryBlocked
     ConfirmationRequired
     LeaseConflict
@@ -166,6 +167,7 @@ pub enum ModuleCategory {
     Ferna
     Terra
     Agora
+    Indra
 }
 
 pub fn ModuleCategory.canonical_name(c: ModuleCategory) -> str {
@@ -176,5 +178,6 @@ pub fn ModuleCategory.canonical_name(c: ModuleCategory) -> str {
         .Ferna => "ferna"
         .Terra => "terra"
         .Agora => "agora"
+        .Indra => "indra"
     }
 }

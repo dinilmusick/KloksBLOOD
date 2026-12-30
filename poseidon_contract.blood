@@ -1,0 +1,154 @@
+namespace kloks_blood.poseidon_contract
+
+// Poseidon — Independent Local-Model Hosting & Inference-Serving Contract
+// Poseidon supplies the water (local model hosting & serving).
+// It is independently deployable and has ZERO dependency on Indra.
+
+pub const POSEIDON_CONTRACT_VERSION: str = "poseidon.v1"
+
+@derive(Copy, Eq, Show)
+pub enum PoseidonErrorCode {
+    Unauthorized
+    InstanceUnavailable
+    ModelNotFound
+    ModelNotLoaded
+    InsufficientMemory
+    InsufficientVram
+    RuntimeUnsupported
+    CapabilityUnsupported
+    InvalidRequest
+    LifecycleBusy
+    StorageError
+    KarmaDelegationRequired
+    InternalError
+}
+
+@derive(Show)
+pub struct PoseidonError {
+    pub code: PoseidonErrorCode
+    pub message: str
+    pub instance_id: Option<str>
+    pub retryable: bool
+}
+
+pub fn PoseidonError.new(
+    code: PoseidonErrorCode,
+    message: str,
+    instance_id: Option<str>,
+    retryable: bool,
+) -> PoseidonError {
+    PoseidonError {
+        code: code
+        message: message.clone()
+        instance_id: instance_id.clone()
+        retryable: retryable
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PoseidonRuntimeKind {
+    Ollama
+    LlamaCpp
+    Vllm
+    Mlx
+    LocalAi
+}
+
+pub fn PoseidonRuntimeKind.label(kind: PoseidonRuntimeKind) -> str {
+    match kind {
+        .Ollama => "ollama"
+        .LlamaCpp => "llama.cpp"
+        .Vllm => "vllm"
+        .Mlx => "mlx"
+        .LocalAi => "localai"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AcceleratorKind {
+    CpuOnly
+    AppleSiliconMetal
+    CudaGpu
+    RocmGpu
+    VulkanGpu
+}
+
+@derive(Copy, Eq, Show)
+pub enum PoseidonHealthStatus {
+    Healthy
+    Degraded
+    Overloaded
+    Draining
+    Offline
+}
+
+pub fn PoseidonHealthStatus.accepts_inference(status: PoseidonHealthStatus) -> bool {
+    match status {
+        .Healthy => true
+        .Degraded => true
+        .Overloaded => false
+        .Draining => false
+        .Offline => false
+    }
+}
+
+@derive(Show)
+pub struct HardwareProfile {
+    pub host_os: str
+    pub cpu_arch: str
+    pub accelerator: AcceleratorKind
+    pub cpu_cores: u64
+    pub total_ram_mb: u64
+    pub total_vram_mb: u64
+    pub disk_free_mb: u64
+}
+
+@derive(Copy, Show)
+pub struct ResourceUtilization {
+    pub used_ram_mb: u64
+    pub used_vram_mb: u64
+    pub active_requests: u64
+    pub max_concurrency: u64
+    pub queue_depth: u64
+}
+
+pub fn ResourceUtilization.idle(max_concurrency: u64) -> ResourceUtilization {
+    ResourceUtilization {
+        used_ram_mb: 0u64
+        used_vram_mb: 0u64
+        active_requests: 0u64
+        max_concurrency: max_concurrency
+        queue_depth: 0u64
+    }
+}
+
+pub fn ResourceUtilization.available_ram_mb(
+    util: ResourceUtilization,
+    hw: HardwareProfile,
+) -> u64 {
+    if util.used_ram_mb >= hw.total_ram_mb {
+        return 0u64
+    }
+    hw.total_ram_mb - util.used_ram_mb
+}
+
+pub fn ResourceUtilization.available_vram_mb(
+    util: ResourceUtilization,
+    hw: HardwareProfile,
+) -> u64 {
+    if util.used_vram_mb >= hw.total_vram_mb {
+        return 0u64
+    }
+    hw.total_vram_mb - util.used_vram_mb
+}
+
+pub fn ResourceUtilization.has_capacity_for(
+    util: ResourceUtilization,
+    hw: HardwareProfile,
+    ram_mb: u64,
+    vram_mb: u64,
+) -> bool {
+    let free_ram = util.available_ram_mb(hw)
+    let free_vram = util.available_vram_mb(hw)
+    ram_mb <= free_ram && vram_mb <= free_vram
+}

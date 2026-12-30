@@ -1,0 +1,99 @@
+namespace kloks_blood.indra_poseidon_property_tests
+
+// Property-Based Tests (std.Tape) for Poseidon and Indra Invariants
+
+test "property: poseidon resource capacity never underflows" (seed: u64, mut random: std.Tape) {
+    let total_ram = random.pick(65536u64) + 1024u64
+    let used_ram = random.pick(80000u64)
+    let total_vram = random.pick(32768u64)
+    let used_vram = random.pick(40000u64)
+    let hw = kloks_blood.poseidon_contract.HardwareProfile {
+        host_os: "linux"
+        cpu_arch: "x86_64"
+        accelerator: .CudaGpu
+        cpu_cores: 8u64
+        total_ram_mb: total_ram
+        total_vram_mb: total_vram
+        disk_free_mb: 100000u64
+    }
+    let util = kloks_blood.poseidon_contract.ResourceUtilization {
+        used_ram_mb: used_ram
+        used_vram_mb: used_vram
+        active_requests: 0u64
+        max_concurrency: 4u64
+        queue_depth: 0u64
+    }
+    let free_ram = util.available_ram_mb(hw)
+    let free_vram = util.available_vram_mb(hw)
+    assert free_ram <= total_ram
+    assert free_vram <= total_vram
+    if used_ram >= total_ram {
+        assert free_ram == 0u64
+    }
+    if used_vram >= total_vram {
+        assert free_vram == 0u64
+    }
+}
+
+test "property: indra suitability scores always remain in unit interval" (seed: u64, mut random: std.Tape) {
+    let r = (random.pick(101u64)).to_f64()
+    let c = (random.pick(101u64)).to_f64()
+    let m = (random.pick(101u64)).to_f64()
+    let lat = random.pick(15000u64) + 10u64
+    let ins: Vec<str> = Vec.new()
+    ins.push("text")
+    let outs: Vec<str> = Vec.new()
+    outs.push("text")
+    let intel = kloks_blood.indra_contract.IntelligenceProfile {
+        reasoning: r
+        coding: c
+        mathematics: m
+        general_knowledge: 70.0f64
+        instruction_following: 75.0f64
+        context_handling: 80.0f64
+        multimodal: 50.0f64
+        tool_usage: 60.0f64
+        reliability: 85.0f64
+        evidence_level: .Observed
+        evaluated_at_ms: 1000u64
+    }
+    let model = kloks_blood.indra_contract.IndraModelRecord {
+        model_id: "prop-model"
+        provider_id: "openai"
+        provider_kind: .CloudOpenAi
+        instance_id: .None
+        model_family: "prop"
+        category: .GeneralLanguage
+        role: .Dual
+        input_modalities: move ins
+        output_modalities: move outs
+        context_tokens: 32768u64
+        max_output_tokens: 4096u64
+        supports_tools: true
+        supports_structured_output: true
+        supports_reasoning: true
+        supports_streaming: true
+        cost_per_1k_usd: 0.01f64
+        avg_latency_ms: lat
+        available: true
+        healthy: true
+        model_version: "1.0"
+        intelligence: intel
+    }
+    let req = kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+    let bd = kloks_blood.indra_scoring.score_model_suitability(model, req, .Balanced, 2000u64)
+    assert bd.suitability_score >= 0.0f64
+    assert bd.suitability_score <= 1.0f64
+    assert bd.latency_efficiency >= 0.0f64
+    assert bd.latency_efficiency <= 1.0f64
+    assert bd.cost_efficiency >= 0.0f64
+    assert bd.cost_efficiency <= 1.0f64
+}
+
+test "property: indra secret redaction always removes known secret" (seed: u64, mut random: std.Tape) {
+    let suffix_n = random.pick(999999u64)
+    let secret = "sk-prop-${suffix_n}"
+    let payload = "upstream error token=${secret} and Bearer ${secret}"
+    let safe = kloks_blood.indra_contract.redact_indra_secrets(payload, .Some(secret.clone()))
+    assert !safe.contains(secret)
+}

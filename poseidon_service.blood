@@ -1,0 +1,185 @@
+namespace kloks_blood.poseidon_service
+
+// Poseidon Independent Local-Model Serving Instance & Lifecycle Manager
+// Separates model lifecycle management (register, load, unload, remove) from inference.
+
+@derive(Show)
+pub struct PoseidonInstance {
+    pub instance_id: str
+    pub display_name: str
+    pub endpoint_url: str
+    pub deployment_zone: str
+    pub runtime: kloks_blood.poseidon_contract.PoseidonRuntimeKind
+    pub health: kloks_blood.poseidon_contract.PoseidonHealthStatus
+    pub hardware: kloks_blood.poseidon_contract.HardwareProfile
+    pub utilization: kloks_blood.poseidon_contract.ResourceUtilization
+    pub auth_policy: kloks_blood.poseidon_contract.PoseidonAuthPolicy
+    pub models: Vec<kloks_blood.poseidon_contract.LocalModelRecord>
+    pub karma_jobs: Vec<kloks_blood.poseidon_contract.PoseidonKarmaJobSpec>
+    pub request_audit_ids: Vec<str>
+}
+
+pub fn PoseidonInstance.new(
+    instance_id: str,
+    display_name: str,
+    endpoint_url: str,
+    deployment_zone: str,
+    runtime: kloks_blood.poseidon_contract.PoseidonRuntimeKind,
+    hardware: kloks_blood.poseidon_contract.HardwareProfile,
+    max_concurrency: u64,
+    auth_policy: kloks_blood.poseidon_contract.PoseidonAuthPolicy,
+) -> PoseidonInstance fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if instance_id.is_empty() || endpoint_url.is_empty() {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InvalidRequest,
+            "Poseidon instance_id and endpoint_url must be non-empty",
+            .None,
+            false,
+        )
+    }
+    kloks_blood.poseidon_runtime.validate_runtime_for_hardware(runtime, hardware)?
+    let models: Vec<kloks_blood.poseidon_contract.LocalModelRecord> = Vec.new()
+    let jobs: Vec<kloks_blood.poseidon_contract.PoseidonKarmaJobSpec> = Vec.new()
+    let audit: Vec<str> = Vec.new()
+    PoseidonInstance {
+        instance_id: instance_id.clone()
+        display_name: display_name.clone()
+        endpoint_url: endpoint_url.clone()
+        deployment_zone: deployment_zone.clone()
+        runtime: runtime
+        health: .Healthy
+        hardware: hardware.clone()
+        utilization: kloks_blood.poseidon_contract.ResourceUtilization.idle(max_concurrency)
+        auth_policy: auth_policy.clone()
+        models: move models
+        karma_jobs: move jobs
+        request_audit_ids: move audit
+    }
+}
+
+pub fn PoseidonInstance.authorize(
+    inst: PoseidonInstance,
+    caller_id: str,
+    token: Option<str>,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if !inst.auth_policy.require_token && inst.auth_policy.allow_unauthenticated_local {
+        return ()
+    }
+    if token is .Some(provided) {
+        if provided != inst.auth_policy.expected_token_digest {
+            fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .Unauthorized,
+                "Invalid Poseidon access token",
+                .Some(inst.instance_id.clone()),
+                false,
+            )
+        }
+    } else {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .Unauthorized,
+            "Missing required Poseidon access token",
+            .Some(inst.instance_id.clone()),
+            false,
+        )
+    }
+    if inst.auth_policy.allowed_callers.len() > 0u64 {
+        let allowed = false
+        for c in inst.auth_policy.allowed_callers {
+            if c == "*" || c == caller_id {
+                allowed = true
+            }
+        }
+        if !allowed {
+            fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .Unauthorized,
+                "Caller is not authorized for this Poseidon instance",
+                .Some(inst.instance_id.clone()),
+                false,
+            )
+        }
+    }
+    ()
+}
+
+pub fn PoseidonInstance.register_model(
+    mut inst: PoseidonInstance,
+    model: kloks_blood.poseidon_contract.LocalModelRecord,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if model.runtime != inst.runtime {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .RuntimeUnsupported,
+            "Model runtime does not match Poseidon instance runtime",
+            .Some(inst.instance_id.clone()),
+            false,
+        )
+    }
+    kloks_blood.poseidon_runtime.validate_model_for_runtime(inst.runtime, model.capabilities)?
+    inst.models.push(model.clone())
+    ()
+}
+
+pub fn PoseidonInstance.load_model(
+    mut inst: PoseidonInstance,
+    model_id: str,
+    now_ms: u64,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    let found = false
+    for i in 0..inst.models.len() {
+        if inst.models[i].model_id == model_id {
+            found = true
+            if inst.models[i].state == .Loaded {
+                return ()
+            }
+            kloks_blood.poseidon_runtime.validate_hardware_fit(
+                inst.instance_id.clone(),
+                inst.hardware,
+                inst.utilization,
+                inst.models[i].ram_required_mb,
+                inst.models[i].vram_required_mb,
+            )?
+            inst.utilization.used_ram_mb = inst.utilization.used_ram_mb + inst.models[i].ram_required_mb
+            inst.utilization.used_vram_mb = inst.utilization.used_vram_mb + inst.models[i].vram_required_mb
+            inst.models[i].state = .Loaded
+            inst.models[i].loaded_at_ms = .Some(now_ms)
+            return ()
+        }
+    }
+    if !found {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .ModelNotFound,
+            "Model not found on Poseidon instance",
+            .Some(inst.instance_id.clone()),
+            false,
+        )
+    }
+    ()
+}
+
+pub fn PoseidonInstance.unload_model(
+    mut inst: PoseidonInstance,
+    model_id: str,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    for i in 0..inst.models.len() {
+        if inst.models[i].model_id == model_id {
+            if inst.models[i].state == .Loaded {
+                let ram = inst.models[i].ram_required_mb
+                let vram = inst.models[i].vram_required_mb
+                inst.utilization.used_ram_mb = if inst.utilization.used_ram_mb >= ram {
+                    inst.utilization.used_ram_mb - ram
+                } else { 0u64 }
+                inst.utilization.used_vram_mb = if inst.utilization.used_vram_mb >= vram {
+                    inst.utilization.used_vram_mb - vram
+                } else { 0u64 }
+                inst.models[i].state = .Available
+                inst.models[i].loaded_at_ms = .None
+            }
+            return ()
+        }
+    }
+    fail kloks_blood.poseidon_contract.PoseidonError.new(
+        .ModelNotFound,
+        "Model not found on Poseidon instance",
+        .Some(inst.instance_id.clone()),
+        false,
+    )
+}

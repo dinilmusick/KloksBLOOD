@@ -1,0 +1,166 @@
+namespace kloks_blood.poseidon_runtime
+
+// Poseidon Model-Serving Runtime Adapter & Honest Capability Matrix
+// Supports Ollama, llama.cpp, vLLM, MLX, and LocalAI without faking capabilities.
+
+@derive(Copy, Show)
+pub struct RuntimeCapabilityMatrix {
+    pub runtime: kloks_blood.poseidon_contract.PoseidonRuntimeKind
+    pub runtime_streaming: bool
+    pub runtime_tool_calling: bool
+    pub runtime_structured_output: bool
+    pub runtime_embeddings: bool
+    pub runtime_vision: bool
+    pub supports_kv_quantization: bool
+    pub requires_apple_silicon: bool
+    pub supports_continuous_batching: bool
+}
+
+pub fn runtime_capabilities(
+    kind: kloks_blood.poseidon_contract.PoseidonRuntimeKind,
+) -> RuntimeCapabilityMatrix {
+    match kind {
+        .Ollama => RuntimeCapabilityMatrix {
+            runtime: .Ollama
+            runtime_streaming: true
+            runtime_tool_calling: true
+            runtime_structured_output: true
+            runtime_embeddings: true
+            runtime_vision: true
+            supports_kv_quantization: true
+            requires_apple_silicon: false
+            supports_continuous_batching: false
+        }
+        .LlamaCpp => RuntimeCapabilityMatrix {
+            runtime: .LlamaCpp
+            runtime_streaming: true
+            runtime_tool_calling: true
+            runtime_structured_output: true
+            runtime_embeddings: true
+            runtime_vision: true
+            supports_kv_quantization: true
+            requires_apple_silicon: false
+            supports_continuous_batching: true
+        }
+        .Vllm => RuntimeCapabilityMatrix {
+            runtime: .Vllm
+            runtime_streaming: true
+            runtime_tool_calling: true
+            runtime_structured_output: true
+            runtime_embeddings: true
+            runtime_vision: true
+            supports_kv_quantization: true
+            requires_apple_silicon: false
+            supports_continuous_batching: true
+        }
+        .Mlx => RuntimeCapabilityMatrix {
+            runtime: .Mlx
+            runtime_streaming: true
+            runtime_tool_calling: false
+            runtime_structured_output: false
+            runtime_embeddings: false
+            runtime_vision: true
+            supports_kv_quantization: true
+            requires_apple_silicon: true
+            supports_continuous_batching: false
+        }
+        .LocalAi => RuntimeCapabilityMatrix {
+            runtime: .LocalAi
+            runtime_streaming: true
+            runtime_tool_calling: true
+            runtime_structured_output: true
+            runtime_embeddings: true
+            runtime_vision: false
+            supports_kv_quantization: false
+            requires_apple_silicon: false
+            supports_continuous_batching: false
+        }
+    }
+}
+
+pub fn validate_runtime_for_hardware(
+    runtime: kloks_blood.poseidon_contract.PoseidonRuntimeKind,
+    hw: kloks_blood.poseidon_contract.HardwareProfile,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    let mat = runtime_capabilities(runtime)
+    if mat.requires_apple_silicon && hw.accelerator != .AppleSiliconMetal {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .RuntimeUnsupported,
+            "MLX runtime requires Apple Silicon Metal accelerator",
+            .None,
+            false,
+        )
+    }
+    ()
+}
+
+pub fn validate_model_for_runtime(
+    runtime: kloks_blood.poseidon_contract.PoseidonRuntimeKind,
+    caps: kloks_blood.poseidon_contract.PoseidonModelCapabilities,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    let mat = runtime_capabilities(runtime)
+    if caps.supports_tool_calling && !mat.runtime_tool_calling {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .CapabilityUnsupported,
+            "Runtime does not support tool calling for this model",
+            .None,
+            false,
+        )
+    }
+    if caps.supports_structured_output && !mat.runtime_structured_output {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .CapabilityUnsupported,
+            "Runtime does not support structured output for this model",
+            .None,
+            false,
+        )
+    }
+    if caps.supports_vision && !mat.runtime_vision {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .CapabilityUnsupported,
+            "Runtime does not support vision modality for this model",
+            .None,
+            false,
+        )
+    }
+    ()
+}
+
+pub fn validate_hardware_fit(
+    instance_id: str,
+    hw: kloks_blood.poseidon_contract.HardwareProfile,
+    util: kloks_blood.poseidon_contract.ResourceUtilization,
+    ram_req_mb: u64,
+    vram_req_mb: u64,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if ram_req_mb > util.available_ram_mb(hw) {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InsufficientMemory,
+            "Insufficient free system RAM to load local model",
+            .Some(instance_id.clone()),
+            true,
+        )
+    }
+    if vram_req_mb > util.available_vram_mb(hw) {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InsufficientVram,
+            "Insufficient free GPU VRAM to load local model",
+            .Some(instance_id.clone()),
+            true,
+        )
+    }
+    ()
+}
+
+pub fn estimate_local_latency_ms(
+    completion_tokens: u64,
+    avg_tps: f64,
+    queue_depth: u64,
+) -> u64 {
+    let safe_tps = if avg_tps > 1.0f64 { avg_tps } else { 1.0f64 }
+    let gen_ms = (completion_tokens.to_f64() / safe_tps) * 1000.0f64
+    let queue_ms = queue_depth * 35u64
+    let base_ms = 25u64
+    let gen_u64 = gen_ms.to_u64()
+    base_ms + gen_u64 + queue_ms
+}

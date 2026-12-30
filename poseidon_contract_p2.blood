@@ -1,0 +1,140 @@
+namespace kloks_blood.poseidon_contract
+
+// Poseidon Model Metadata, Lifecycle, Auth, Storage (Hydra), & Karma Boundaries
+
+@derive(Copy, Eq, Show)
+pub enum LocalModelState {
+    Catalogued
+    Pulling
+    Available
+    Loading
+    Loaded
+    Unloading
+    Failed
+}
+
+@derive(Copy, Show)
+pub struct PoseidonModelCapabilities {
+    pub supports_chat: bool
+    pub supports_completion: bool
+    pub supports_embeddings: bool
+    pub supports_streaming: bool
+    pub supports_tool_calling: bool
+    pub supports_structured_output: bool
+    pub supports_vision: bool
+    pub supports_audio: bool
+    pub supports_reasoning: bool
+    pub max_context_tokens: u64
+    pub max_output_tokens: u64
+}
+
+pub fn PoseidonModelCapabilities.basic_text(
+    max_context_tokens: u64,
+    max_output_tokens: u64,
+) -> PoseidonModelCapabilities {
+    PoseidonModelCapabilities {
+        supports_chat: true
+        supports_completion: true
+        supports_embeddings: false
+        supports_streaming: true
+        supports_tool_calling: false
+        supports_structured_output: false
+        supports_vision: false
+        supports_audio: false
+        supports_reasoning: false
+        max_context_tokens: max_context_tokens
+        max_output_tokens: max_output_tokens
+    }
+}
+
+/// Durable storage reference: local cache path plus optional Hydra artifact URI.
+/// Poseidon does NOT hard-depend on Hydra to serve local models.
+@derive(Show)
+pub struct PoseidonStorageRef {
+    pub local_cache_path: str
+    pub hydra_artifact_uri: Option<str>
+    pub checksum_sha256: Option<str>
+    pub artifact_size_mb: u64
+    pub quantization: str
+}
+
+@derive(Show)
+pub struct LocalModelRecord {
+    pub model_id: str
+    pub display_name: str
+    pub model_family: str
+    pub runtime: PoseidonRuntimeKind
+    pub state: LocalModelState
+    pub ram_required_mb: u64
+    pub vram_required_mb: u64
+    pub capabilities: PoseidonModelCapabilities
+    pub storage: PoseidonStorageRef
+    pub avg_tokens_per_sec: f64
+    pub loaded_at_ms: Option<u64>
+}
+
+pub fn LocalModelRecord.is_servable(rec: LocalModelRecord) -> bool {
+    rec.state == .Loaded
+}
+
+/// Access-control policy for a Poseidon instance.
+/// Supports local unauthenticated loopback or explicit bearer/caller policy.
+@derive(Show)
+pub struct PoseidonAuthPolicy {
+    pub require_token: bool
+    pub expected_token_digest: str
+    pub allowed_callers: Vec<str>
+    pub allow_unauthenticated_local: bool
+}
+
+pub fn PoseidonAuthPolicy.local_open() -> PoseidonAuthPolicy {
+    let callers: Vec<str> = Vec.new()
+    PoseidonAuthPolicy {
+        require_token: false
+        expected_token_digest: ""
+        allowed_callers: move callers
+        allow_unauthenticated_local: true
+    }
+}
+
+pub fn PoseidonAuthPolicy.token_protected(
+    token_digest: str,
+    allowed_callers: Vec<str>,
+) -> PoseidonAuthPolicy {
+    PoseidonAuthPolicy {
+        require_token: true
+        expected_token_digest: token_digest.clone()
+        allowed_callers: allowed_callers.clone()
+        allow_unauthenticated_local: false
+    }
+}
+
+/// Karma delegation specification for heavy offline model work
+/// (e.g. GGUF conversion, quantization, shard verification).
+/// Ordinary inference is executed directly by Poseidon, never queued as Karma.
+@derive(Show)
+pub struct PoseidonKarmaJobSpec {
+    pub karma_job_id: str
+    pub job_operation: str
+    pub source_model_id: str
+    pub target_quantization: str
+    pub hydra_output_uri: Option<str>
+    pub karma_contract_version: str
+}
+
+pub fn PoseidonKarmaJobSpec.new(
+    karma_job_id: str,
+    job_operation: str,
+    source_model_id: str,
+    target_quantization: str,
+    hydra_output_uri: Option<str>,
+) -> PoseidonKarmaJobSpec {
+    PoseidonKarmaJobSpec {
+        karma_job_id: karma_job_id.clone()
+        job_operation: job_operation.clone()
+        source_model_id: source_model_id.clone()
+        target_quantization: target_quantization.clone()
+        hydra_output_uri: hydra_output_uri.clone()
+        karma_contract_version: kloks_blood.karma_contract.KARMA_ENGINE_CONTRACT_VERSION
+    }
+}

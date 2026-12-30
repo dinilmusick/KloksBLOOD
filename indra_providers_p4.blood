@@ -1,0 +1,106 @@
+namespace kloks_blood.indra_providers
+
+// Indra Transport-Backed Cloud Inference (Part 4):
+// Provider-specific JSON request payloads & HTTP request builder with
+// concrete structured-output JSON schema envelopes.
+
+priv fn json_escape(s: str) -> str {
+    s.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+}
+
+priv fn build_auth_header(
+    provider: RegisteredProvider,
+    grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+) -> kloks_blood.provider_http.HttpHeader {
+    match provider.kind {
+        .CloudGoogleGemini => kloks_blood.provider_http.HttpHeader {
+            name: "x-goog-api-key"
+            value: grant.secret_value.clone()
+        }
+        .CloudAnthropic => kloks_blood.provider_http.HttpHeader {
+            name: "x-api-key"
+            value: grant.secret_value.clone()
+        }
+        _ => kloks_blood.provider_http.HttpHeader {
+            name: "Authorization"
+            value: "Bearer ${grant.secret_value}"
+        }
+    }
+}
+
+priv fn build_provider_request_url(
+    provider: RegisteredProvider,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+) -> str {
+    match provider.kind {
+        .CloudGoogleGemini => "${provider.endpoint_url}/v1beta/models/${model.model_id}:generateContent"
+        .CloudAnthropic => "${provider.endpoint_url}/v1/messages"
+        _ => "${provider.endpoint_url}/v1/chat/completions"
+    }
+}
+
+pub fn build_cloud_inference_payload(
+    provider: RegisteredProvider,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    schema_opt: Option<kloks_blood.indra_contract.StructuredOutputSchema>,
+) -> str {
+    let prompt_esc = json_escape(req.prompt)
+    let sys_text = match req.system_prompt {
+        .Some(sp) => json_escape(sp)
+        .None => ""
+    }
+    match provider.kind {
+        .CloudGoogleGemini => {
+            let schema_part = match schema_opt {
+                .Some(sc) => ",\"responseMimeType\":\"application/json\",\"responseSchema\":${sc.to_json_schema_string()}"
+                .None => ""
+            }
+            "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${prompt_esc}\"}]}],\"generationConfig\":{\"maxOutputTokens\":${req.max_tokens}${schema_part}}}"
+        }
+        .CloudAnthropic => {
+            let schema_note = match schema_opt {
+                .Some(sc) => " Respond ONLY with JSON matching schema: ${json_escape(sc.to_json_schema_string())}"
+                .None => ""
+            }
+            "{\"model\":\"${model.model_id}\",\"max_tokens\":${req.max_tokens},\"system\":\"${sys_text}${schema_note}\",\"messages\":[{\"role\":\"user\",\"content\":\"${prompt_esc}\"}]}"
+        }
+        _ => {
+            let fmt_part = match schema_opt {
+                .Some(sc) => ",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"${json_escape(sc.schema_name)}\",\"strict\":${sc.strict},\"schema\":${sc.to_json_schema_string()}}}"
+                .None => ""
+            }
+            "{\"model\":\"${model.model_id}\",\"max_tokens\":${req.max_tokens},\"messages\":[{\"role\":\"system\",\"content\":\"${sys_text}\"},{\"role\":\"user\",\"content\":\"${prompt_esc}\"}]${fmt_part}}"
+        }
+    }
+}
+
+pub fn build_cloud_inference_http_request(
+    provider: RegisteredProvider,
+    grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    schema_opt: Option<kloks_blood.indra_contract.StructuredOutputSchema>,
+    timeout_ms: u64,
+) -> kloks_blood.provider_http.HttpRequest {
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "application/json" })
+    headers.push(build_auth_header(provider, grant))
+    if provider.kind == .CloudAnthropic {
+        headers.push(kloks_blood.provider_http.HttpHeader { name: "anthropic-version", value: "2023-06-01" })
+    }
+    let body = build_cloud_inference_payload(provider, model, req, schema_opt)
+    kloks_blood.provider_http.HttpRequest {
+        method: .Post
+        url: build_provider_request_url(provider, model)
+        headers: move headers
+        body: .Some(body)
+        timeout_ms: timeout_ms
+        trace_id: req.request_id.clone()
+        idempotency_key: .Some(req.request_id.clone())
+    }
+}

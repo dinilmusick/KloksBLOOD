@@ -1,0 +1,93 @@
+namespace kloks_blood.indra_contract
+
+// Indra Normalized Inference Request/Response, Observability, & Secret Redaction
+
+@derive(Show)
+pub struct IndraInferenceRequest {
+    pub request_id: str
+    pub operation_class: IndraOperationClass
+    pub profile: RankingProfile
+    pub prompt: str
+    pub system_prompt: Option<str>
+    pub requirement: IntelligenceRequirement
+    pub preferred_provider_id: Option<str>
+    pub allow_cloud: bool
+    pub allow_local: bool
+    pub allow_fallback: bool
+    pub stream: bool
+    pub max_tokens: u64
+    pub account_alias: Option<str>
+    pub caller_id: str
+    pub poseidon_auth_token: Option<str>
+    pub now_ms: u64
+}
+
+@derive(Show)
+pub struct ScoreBreakdown {
+    pub candidate_key: str
+    pub model_id: str
+    pub provider_id: str
+    pub instance_id: Option<str>
+    pub suitability_score: f64
+    pub deficit_penalty: f64
+    pub latency_efficiency: f64
+    pub cost_efficiency: f64
+    pub evidence_level: ScoreEvidenceLevel
+    pub freshness_status: str
+    pub rationale: str
+}
+
+@derive(Show)
+pub struct GravityRoutingSummary {
+    pub selected_candidate_key: str
+    pub gravity_score: f64
+    pub eligible_candidates: u64
+    pub routing_mode_label: str
+    pub fallback_used: bool
+}
+
+/// Privacy-safe observability record: NEVER stores raw prompt contents or secrets.
+@derive(Show)
+pub struct IndraObservabilityRecord {
+    pub trace_request_id: str
+    pub selected_model_id: str
+    pub selected_provider_id: str
+    pub selected_instance_id: Option<str>
+    pub rank_position: u64
+    pub selection_rationale: str
+    pub gravity_decision: GravityRoutingSummary
+    pub execution_status: str
+    pub observed_latency_ms: u64
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    pub estimated_cost_usd: f64
+    pub sanitized_error: Option<str>
+}
+
+@derive(Show)
+pub struct IndraInferenceResponse {
+    pub request_id: str
+    pub model_id: str
+    pub provider_id: str
+    pub instance_id: Option<str>
+    pub output_text: str
+    pub stream_chunks: Vec<str>
+    pub streamed: bool
+    pub ranking: Vec<ScoreBreakdown>
+    pub observability: IndraObservabilityRecord
+}
+
+/// Redacts cloud API keys, bearer tokens, and Poseidon tokens from diagnostics.
+pub fn redact_indra_secrets(text: str, known_secret: Option<str>) -> str {
+    let base = kloks_blood.poseidon_contract.sanitize_poseidon_text(
+        text,
+        known_secret,
+    )
+    base
+        .replace("AIza", "[REDACTED_GOOGLE_KEY]")
+        .replace("sk-ant-", "[REDACTED_ANTHROPIC_KEY]")
+        .replace("sk-", "[REDACTED_API_KEY]")
+        .replace("ghp_", "[REDACTED_GH_TOKEN]")
+        .replace("x-goog-api-key:", "x-goog-api-key: [REDACTED]")
+        .replace("x-api-key:", "x-api-key: [REDACTED]")
+}

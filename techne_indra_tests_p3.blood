@@ -1,0 +1,100 @@
+namespace kloks_blood.techne_indra_tests
+
+// Integration Tests for First-Class Techne Indra Node (Part 3):
+// Secret hygiene, malformed structured output rejection, timeout retry,
+// Pandora unauthorized error translation, and cancellation.
+
+test "indra node rejects raw secrets in config" {
+    let bad_cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    bad_cfg.push(make_kv("prompt", "hello"))
+    bad_cfg.push(make_kv("api_key", "sk-live-do-not-put-in-config"))
+    let bad_node = make_node("n-sec", "indra", .Indra, "infer", move Vec.new(), move Vec.new(), move bad_cfg)
+    let bad_ctx = kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "r1", workflow_id: "w1", owner_id: "o1", node: bad_node, inputs: Vec.new(),
+        confirmed: true, cancelled: false, now_ms: 12000u64, credential_ref: .None, artifact_refs: Vec.new(),
+    }
+    let sec_res = try kloks_blood.techne_indra.resolve_indra_node_input(bad_ctx)
+    assert sec_res is .Err(kloks_blood.techne_contract.TechneError { code: .SecretViolation, .. })
+}
+
+test "indra node rejects malformed structured output and retries transient timeout" {
+    let transport = MockIndraHttpTransport.with_single_ok("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"not valid json at all\"}]}}]}")
+    let exec = kloks_blood.techne_indra.IndraAwareTechneExecutor.new(
+        make_test_indra_service(),
+        make_test_pandora_resolver("AIzaSyHiddenKey999"),
+        move transport,
+        kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new(),
+    )
+    let strict_cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    strict_cfg.push(make_kv("prompt", "classify"))
+    strict_cfg.push(make_kv("require_structured_output", "true"))
+    strict_cfg.push(make_kv("structured_schema_fields", "decision:string:required"))
+    strict_cfg.push(make_kv("account_alias", "prod-gemini"))
+    let strict_node = make_node("n-bad-json", "indra", .Indra, "classify", move Vec.new(), move Vec.new(), move strict_cfg)
+    let strict_ctx = kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "r2", workflow_id: "w1", owner_id: "o1", node: strict_node, inputs: Vec.new(),
+        confirmed: true, cancelled: false, now_ms: 12000u64, credential_ref: .None, artifact_refs: Vec.new(),
+    }
+    let bad_out = try exec.execute_node(strict_ctx)
+    assert bad_out is .Err(kloks_blood.techne_contract.TechneError { code: .InvalidStructuredOutput, .. })
+
+    let t_retry = MockIndraHttpTransport.with_single_ok("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"decision\\\":\\\"ok\\\"}\"}]}}]}")
+    t_retry.fail_timeout_once = true
+    let exec2 = kloks_blood.techne_indra.IndraAwareTechneExecutor.new(
+        make_test_indra_service(),
+        make_test_pandora_resolver("AIzaSyHiddenKey999"),
+        move t_retry,
+        kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new(),
+    )
+    let r_cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    r_cfg.push(make_kv("prompt", "classify"))
+    r_cfg.push(make_kv("require_structured_output", "true"))
+    r_cfg.push(make_kv("structured_schema_fields", "decision:string:required"))
+    r_cfg.push(make_kv("account_alias", "prod-gemini"))
+    let r_node = make_node("n-retry", "indra", .Indra, "classify", move Vec.new(), move Vec.new(), move r_cfg)
+    let r_ctx = kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "r3", workflow_id: "w1", owner_id: "o1", node: r_node, inputs: Vec.new(),
+        confirmed: true, cancelled: false, now_ms: 12000u64, credential_ref: .None, artifact_refs: Vec.new(),
+    }
+    let first_err = try exec2.execute_node(r_ctx.clone())
+    assert first_err is .Err(kloks_blood.techne_contract.TechneError { code: .ExecutionFailed, retryable: true, .. })
+    let second_ok = exec2.execute_node(r_ctx)?
+    assert kloks_blood.techne_contract.find_kv_value(second_ok.outputs, "decision") == .Some("ok")
+}
+
+test "indra node enforces cancellation and pandora credential authorization" {
+    let t_cancel = MockIndraHttpTransport.with_single_ok("{\"text\":\"ok\"}")
+    let exec_cancel = kloks_blood.techne_indra.IndraAwareTechneExecutor.new(
+        make_test_indra_service(),
+        make_test_pandora_resolver("AIzaSyHiddenKey999"),
+        move t_cancel,
+        kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new(),
+    )
+    let c_cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    c_cfg.push(make_kv("prompt", "summarize"))
+    let c_node = make_node("n-cancel", "indra", .Indra, "generate", move Vec.new(), move Vec.new(), move c_cfg)
+    let c_ctx = kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "r4", workflow_id: "w1", owner_id: "o1", node: c_node, inputs: Vec.new(),
+        confirmed: true, cancelled: true, now_ms: 12000u64, credential_ref: .None, artifact_refs: Vec.new(),
+    }
+    let cancel_res = try exec_cancel.execute_node(c_ctx)
+    assert cancel_res is .Err(kloks_blood.techne_contract.TechneError { code: .RunCancelled, .. })
+
+    let empty_pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    let exec_unauth = kloks_blood.techne_indra.IndraAwareTechneExecutor.new(
+        make_test_indra_service(),
+        move empty_pandora,
+        MockIndraHttpTransport.with_single_ok("{\"text\":\"ok\"}"),
+        kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new(),
+    )
+    let u_cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    u_cfg.push(make_kv("prompt", "summarize"))
+    u_cfg.push(make_kv("account_alias", "missing-alias"))
+    let u_node = make_node("n-unauth", "indra", .Indra, "generate", move Vec.new(), move Vec.new(), move u_cfg)
+    let u_ctx = kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "r5", workflow_id: "w1", owner_id: "o1", node: u_node, inputs: Vec.new(),
+        confirmed: true, cancelled: false, now_ms: 12000u64, credential_ref: .None, artifact_refs: Vec.new(),
+    }
+    let unauth_res = try exec_unauth.execute_node(u_ctx)
+    assert unauth_res is .Err(kloks_blood.techne_contract.TechneError { code: .Unauthorized, retryable: false, .. })
+}

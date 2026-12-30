@@ -1,0 +1,171 @@
+namespace kloks_blood.techne_indra_tests
+
+// Integration Tests for First-Class Techne Indra Node (Part 2):
+// End-to-end Input -> Indra -> Structured Output -> Branch -> Ferna workflow.
+
+pub fn make_kv(k: str, v: str) -> kloks_blood.techne_contract.KeyValueEntry {
+    kloks_blood.techne_contract.KeyValueEntry { key: k.clone(), value: v.clone() }
+}
+
+pub fn make_port(name: str, vt: kloks_blood.techne_contract.PortValueType, req: bool) -> kloks_blood.techne_contract.TypedPortSpec {
+    kloks_blood.techne_contract.TypedPortSpec {
+        name: name.clone()
+        value_type: vt
+        required: req
+        default_value: .None
+    }
+}
+
+pub fn make_node(
+    id: str,
+    kind: str,
+    cat: kloks_blood.techne_contract.ModuleCategory,
+    op: str,
+    move in_ports: Vec<kloks_blood.techne_contract.TypedPortSpec>,
+    move out_ports: Vec<kloks_blood.techne_contract.TypedPortSpec>,
+    move cfg: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> kloks_blood.techne_contract.WorkflowNode {
+    kloks_blood.techne_contract.WorkflowNode {
+        node_id: id.clone()
+        category: cat
+        kind: kind.clone()
+        operation: op.clone()
+        config: move cfg
+        input_ports: move in_ports
+        output_ports: move out_ports
+        target_workflow_id: .None
+        pinned_revision: .None
+        input_mappings: Vec.new()
+        output_mappings: Vec.new()
+        timeout_ms: 30000u64
+        retry_policy: kloks_blood.techne_contract.NodeRetryPolicy {
+            max_attempts: 2u64
+            idempotent_safe: true
+            backoff_ms: 10u64
+        }
+        requires_confirmation: false
+        placement_mode: .Automatic
+    }
+}
+
+priv fn make_edge(id: str, src: str, sp: str, dst: str, dp: str, field: str) -> kloks_blood.techne_contract.WorkflowEdge {
+    kloks_blood.techne_contract.WorkflowEdge {
+        edge_id: id.clone()
+        source_node: src.clone()
+        source_port: sp.clone()
+        target_node: dst.clone()
+        target_port: dp.clone()
+        target_field: field.clone()
+        merge_strategy: .MergeLastWins
+    }
+}
+
+test "end-to-end techne workflow: input -> indra structured output -> branch -> ferna" {
+    let store = kloks_blood.techne_store.InMemoryWorkflowStore.new()
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    kloks_blood.techne_adapter_registry.register_default_kloks_adapters(mut reg)?
+
+    let n1_out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n1_out.push(make_port("result", .String, true))
+    let n1 = make_node("input_prep", "capability_endpoint", .Techne, "echo", move Vec.new(), move n1_out, move Vec.new())
+
+    let n2_in: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n2_in.push(make_port("context", .String, true))
+    let n2_out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n2_out.push(make_port("decision", .String, true))
+    n2_out.push(make_port("target_command", .String, true))
+    n2_out.push(make_port("structured_output", .Object, true))
+    let n2_cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    n2_cfg.push(make_kv("prompt", "Analyze repo context and choose verification command"))
+    n2_cfg.push(make_kv("profile", "coding"))
+    n2_cfg.push(make_kv("operation_class", "decision"))
+    n2_cfg.push(make_kv("require_structured_output", "true"))
+    n2_cfg.push(make_kv("structured_schema_name", "ci_plan"))
+    n2_cfg.push(make_kv("structured_schema_fields", "decision:string:required;target_command:string:required;approved:boolean:required"))
+    n2_cfg.push(make_kv("account_alias", "prod-gemini"))
+    let n2 = make_node("indra_analyze", "indra", .Indra, "decide", move n2_in, move n2_out, move n2_cfg)
+
+    let n3_in: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n3_in.push(make_port("decision", .String, true))
+    let n3_out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n3_out.push(make_port("decision", .String, true))
+    let n3 = make_node("branch_gate", "branch", .Techne, "branch", move n3_in, move n3_out, move Vec.new())
+
+    let n4_in: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n4_in.push(make_port("target_command", .String, true))
+    n4_in.push(make_port("decision", .String, true))
+    let n4_out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    n4_out.push(make_port("result", .String, true))
+    let n4 = make_node("ferna_exec", "ferna_furnace", .Ferna, "test", move n4_in, move n4_out, move Vec.new())
+
+    let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
+    nodes.push(n1)
+    nodes.push(n2)
+    nodes.push(n3)
+    nodes.push(n4)
+    let edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
+    edges.push(make_edge("e1", "input_prep", "result", "indra_analyze", "context", "context"))
+    edges.push(make_edge("e2", "indra_analyze", "decision", "branch_gate", "decision", "decision"))
+    edges.push(make_edge("e3", "indra_analyze", "target_command", "ferna_exec", "target_command", "target_command"))
+    edges.push(make_edge("e4", "branch_gate", "decision", "ferna_exec", "decision", "decision"))
+
+    let def = kloks_blood.techne_contract.WorkflowDefinition {
+        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION
+        workflow_id: "wf-indra-e2e"
+        owner_id: "owner-1"
+        name: "Indra Triage to Ferna"
+        description: "End-to-end Indra structured output workflow"
+        kind: .Saved
+        scope: .Reusable
+        status: .Active
+        revision: 1u64
+        tags: Vec.new()
+        inputs: Vec.new()
+        outputs: Vec.new()
+        nodes: move nodes
+        edges: move edges
+        policy: kloks_blood.techne_contract.WorkflowPolicy.default()
+        created_at_ms: 1000u64
+        updated_at_ms: 1000u64
+        expires_at_ms: .None
+    }
+    let _saved = kloks_blood.techne_store.WorkflowStore.save_definition(mut store, def, .None)?
+
+    let gemini_json = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"decision\\\":\\\"run_tests\\\",\\\"target_command\\\":\\\"blood test\\\",\\\"approved\\\":true}\"}]}}]}"
+    let transport = MockIndraHttpTransport.with_single_ok(gemini_json)
+    let indra = make_test_indra_service()
+    let pandora = make_test_pandora_resolver("AIzaSySuperSecretLiveKey123")
+    let exec = kloks_blood.techne_indra.IndraAwareTechneExecutor.new(
+        move indra,
+        move pandora,
+        move transport,
+        kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new(),
+    )
+
+    let run_req = kloks_blood.techne_execution.WorkflowExecuteRequest {
+        run_id: "run-indra-1"
+        workflow_id: "wf-indra-e2e"
+        owner_id: "owner-1"
+        inputs: Vec.new()
+        confirmed: true
+        now_ms: 12000u64
+        credential_ref: .None
+        parent_run_id: .None
+        nesting_depth: 0u64
+    }
+    let rec = kloks_blood.techne_execution.execute_workflow_pinned(mut store, reg, mut exec, run_req, .Some(1u64))?
+    assert rec.status == .Completed
+    assert rec.node_summaries.len() == 4u64
+    assert exec.transport.call_count == 1u64
+    assert exec.transport.last_body.contains("responseSchema")
+    assert exec.transport.last_body.contains("input_prep:echo")
+    assert !exec.transport.last_body.contains("AIzaSySuperSecretLiveKey123")
+    assert exec.indra.observability_log.len() == 1u64
+    let indra_sum = rec.node_summaries[1]
+    assert kloks_blood.techne_contract.find_kv_value(indra_sum.outputs, "model_id") == .Some("gemini-2.5-pro")
+    assert kloks_blood.techne_contract.find_kv_value(indra_sum.outputs, "decision") == .Some("run_tests")
+    assert kloks_blood.techne_contract.find_kv_value(indra_sum.outputs, "target_command") == .Some("blood test")
+    let ferna_sum = rec.node_summaries[3]
+    assert kloks_blood.techne_contract.find_kv_value(ferna_sum.outputs, "target_command") == .Some("blood test")
+    assert kloks_blood.techne_contract.find_kv_value(ferna_sum.outputs, "decision") == .Some("run_tests")
+}

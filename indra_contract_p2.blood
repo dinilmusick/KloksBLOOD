@@ -1,0 +1,104 @@
+namespace kloks_blood.indra_contract
+
+// Indra Model Catalogue Metadata, Intelligence Profile, & Requirements
+
+/// Intelligence dimensions scored on 0.0..100.0 with explicit evidence provenance.
+@derive(Copy, Show)
+pub struct IntelligenceProfile {
+    pub reasoning: f64
+    pub coding: f64
+    pub mathematics: f64
+    pub general_knowledge: f64
+    pub instruction_following: f64
+    pub context_handling: f64
+    pub multimodal: f64
+    pub tool_usage: f64
+    pub reliability: f64
+    pub evidence_level: ScoreEvidenceLevel
+    pub evaluated_at_ms: u64
+}
+
+pub fn IntelligenceProfile.unverified_baseline(now_ms: u64) -> IntelligenceProfile {
+    IntelligenceProfile {
+        reasoning: 50.0f64
+        coding: 50.0f64
+        mathematics: 50.0f64
+        general_knowledge: 50.0f64
+        instruction_following: 50.0f64
+        context_handling: 50.0f64
+        multimodal: 0.0f64
+        tool_usage: 0.0f64
+        reliability: 70.0f64
+        evidence_level: .Unverified
+        evaluated_at_ms: now_ms
+    }
+}
+
+/// Normalized catalogue entry unifying cloud-hosted and Poseidon local models.
+@derive(Show)
+pub struct IndraModelRecord {
+    pub model_id: str
+    pub provider_id: str
+    pub provider_kind: IndraProviderKind
+    pub instance_id: Option<str>
+    pub model_family: str
+    pub category: ModelCategory
+    pub role: IndraProviderRole
+    pub input_modalities: Vec<str>
+    pub output_modalities: Vec<str>
+    pub context_tokens: u64
+    pub max_output_tokens: u64
+    pub supports_tools: bool
+    pub supports_structured_output: bool
+    pub supports_reasoning: bool
+    pub supports_streaming: bool
+    pub cost_per_1k_usd: f64
+    pub avg_latency_ms: u64
+    pub available: bool
+    pub healthy: bool
+    pub model_version: str
+    pub intelligence: IntelligenceProfile
+}
+
+pub fn IndraModelRecord.candidate_key(rec: IndraModelRecord) -> str {
+    if rec.instance_id is .Some(inst) {
+        return "${rec.provider_id}:${inst}:${rec.model_id}"
+    }
+    "${rec.provider_id}:${rec.model_id}"
+}
+
+/// Consumer-expressed intelligence and operational requirements (provider-agnostic).
+@derive(Copy, Show)
+pub struct IntelligenceRequirement {
+    pub min_reasoning: f64
+    pub min_coding: f64
+    pub min_mathematics: f64
+    pub min_tool_usage: f64
+    pub min_context_tokens: u64
+    pub deficit_tolerance: f64
+    pub require_tools: bool
+    pub require_structured_output: bool
+    pub require_streaming: bool
+    pub require_verified_evidence: bool
+    pub preferred_category: Option<ModelCategory>
+    pub max_cost_per_1k_usd: Option<f64>
+    pub max_latency_ms: Option<u64>
+}
+
+pub fn IntelligenceRequirement.general_default() -> IntelligenceRequirement {
+    IntelligenceRequirement {
+        min_reasoning: 40.0f64
+        min_coding: 0.0f64
+        min_mathematics: 0.0f64
+        min_tool_usage: 0.0f64
+        min_context_tokens: 4096u64
+        deficit_tolerance: 10.0f64
+        require_tools: false
+        require_structured_output: false
+        require_streaming: false
+        require_verified_evidence: false
+        preferred_category: .None
+        max_cost_per_1k_usd: .None
+        max_latency_ms: .None
+    }
+}

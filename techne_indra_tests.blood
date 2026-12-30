@@ -1,0 +1,171 @@
+namespace kloks_blood.techne_indra_tests
+
+// Unit & Contract Tests for First-Class Techne Indra Node (Part 1):
+// Adapter registration, discovery, request construction, provider schema
+// payloads, and strict structured-output validation vs rejection.
+
+pub struct MockIndraHttpTransport {
+    pub responses: Vec<kloks_blood.provider_http.HttpResponse>
+    pub call_count: u64
+    pub last_url: str
+    pub last_body: str
+    pub fail_timeout_once: bool
+    pub failed_timeout: bool
+}
+
+pub fn MockIndraHttpTransport.with_single_ok(body: str) -> MockIndraHttpTransport {
+    let rs: Vec<kloks_blood.provider_http.HttpResponse> = Vec.new()
+    rs.push(kloks_blood.provider_http.HttpResponse {
+        status_code: 200u64
+        headers: Vec.new()
+        body: body.clone()
+        latency_ms: 42u64
+    })
+    MockIndraHttpTransport {
+        responses: move rs
+        call_count: 0u64
+        last_url: ""
+        last_body: ""
+        fail_timeout_once: false
+        failed_timeout: false
+    }
+}
+
+impl kloks_blood.provider_http.HttpTransport for MockIndraHttpTransport {
+    fn send(
+        mut transport: Self,
+        req: kloks_blood.provider_http.HttpRequest,
+    ) -> kloks_blood.provider_http.HttpResponse fails { kloks_blood.provider_http.TransportError } {
+        transport.call_count += 1u64
+        transport.last_url = req.url.clone()
+        if req.body is .Some(b) {
+            transport.last_body = b.clone()
+        }
+        if transport.fail_timeout_once && !transport.failed_timeout {
+            transport.failed_timeout = true
+            fail kloks_blood.provider_http.TransportError.Timeout
+        }
+        if transport.responses.len() == 0u64 {
+            return kloks_blood.provider_http.HttpResponse {
+                status_code: 503u64
+                headers: Vec.new()
+                body: "service unavailable"
+                latency_ms: 15u64
+            }
+        }
+        let idx = if transport.call_count - 1u64 < transport.responses.len() {
+            transport.call_count - 1u64
+        } else {
+            transport.responses.len() - 1u64
+        }
+        transport.responses[idx].clone()
+    }
+}
+
+pub fn make_test_indra_service() -> kloks_blood.indra_service.IndraService {
+    let svc = kloks_blood.indra_service.IndraService.new(.HighestScore)
+    let ins: Vec<str> = Vec.new()
+    ins.push("text")
+    let outs: Vec<str> = Vec.new()
+    outs.push("text")
+    let intel = kloks_blood.indra_contract.IntelligenceProfile {
+        reasoning: 92.0f64
+        coding: 94.0f64
+        mathematics: 88.0f64
+        general_knowledge: 90.0f64
+        instruction_following: 93.0f64
+        context_handling: 90.0f64
+        multimodal: 85.0f64
+        tool_usage: 90.0f64
+        reliability: 95.0f64
+        evidence_level: .VerifiedBenchmark
+        evaluated_at_ms: 10000u64
+    }
+    let gem_model = kloks_blood.indra_contract.IndraModelRecord {
+        model_id: "gemini-2.5-pro"
+        provider_id: "google_gemini"
+        provider_kind: .CloudGoogleGemini
+        instance_id: .None
+        model_family: "gemini-2.5"
+        category: .Coding
+        role: .Dual
+        input_modalities: move ins
+        output_modalities: move outs
+        context_tokens: 1000000u64
+        max_output_tokens: 8192u64
+        supports_tools: true
+        supports_structured_output: true
+        supports_reasoning: true
+        supports_streaming: true
+        cost_per_1k_usd: 0.004f64
+        avg_latency_ms: 420u64
+        available: true
+        healthy: true
+        model_version: "2026-01"
+        intelligence: intel
+    }
+    svc.register_cloud_model(gem_model)
+    svc
+}
+
+pub fn make_test_pandora_resolver(secret: str) -> kloks_blood.provider_contract.MockPandoraResolver {
+    let resolver = kloks_blood.provider_contract.MockPandoraResolver.new()
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("ai:generate")
+    resolver.register_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "grant-gem-prod"
+        provider_id: "google_gemini"
+        account_alias: "prod-gemini"
+        account_id: "acct-gem-1"
+        scheme: .BearerToken
+        header_name: "x-goog-api-key"
+        secret_value: secret.clone()
+        secondary_secret: .None
+        granted_scopes: move scopes
+        issued_at_ms: 1000u64
+        expires_at_ms: .Some(999999u64)
+        revoked: false
+    })
+    resolver
+}
+
+test "techne registers and discovers first-class indra adapter" {
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    kloks_blood.techne_adapter_registry.register_default_kloks_adapters(mut reg)?
+    let found = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.discover_by_category(reg, .Indra)
+    assert found.len() == 1u64
+    assert found[0].adapter_id == "indra.inference.v1"
+    assert found[0].category == .Indra
+    assert found[0].supports_cancellation
+    let resolved = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.resolve(reg, .Indra, "indra", "classify")?
+    assert resolved.adapter_id == "indra.inference.v1"
+    let bad = try kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.resolve(reg, .Indra, "indra", "nonexistent_op")
+    assert bad is .Err(kloks_blood.techne_contract.TechneError { code: .UnsupportedOperation, .. })
+}
+
+test "indra structured output validator enforces schema and rejects invalid payloads" {
+    let fields: Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec> = Vec.new()
+    fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec { name: "decision", field_type: .String, required: true, description: "route" })
+    fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec { name: "score", field_type: .Integer, required: true, description: "rank" })
+    fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec { name: "approved", field_type: .Boolean, required: true, description: "ok" })
+    let schema = kloks_blood.indra_contract.StructuredOutputSchema {
+        schema_name: "triage_decision"
+        fields: move fields
+        raw_json_schema: .None
+        strict: true
+    }
+    let good = "```json\n{\"decision\":\"deploy\",\"score\":95,\"approved\":true}\n```"
+    let parsed = kloks_blood.indra_contract.validate_structured_json_against_schema(good, schema)?
+    assert parsed.find_field("decision") == .Some("deploy")
+    assert parsed.find_field("score") == .Some("95")
+    assert parsed.find_field("approved") == .Some("true")
+
+    let missing = try kloks_blood.indra_contract.validate_structured_json_against_schema("{\"decision\":\"deploy\"}", schema)
+    assert missing is .Err(kloks_blood.indra_contract.IndraError { code: .InvalidStructuredOutput, .. })
+
+    let bad_type = try kloks_blood.indra_contract.validate_structured_json_against_schema("{\"decision\":\"deploy\",\"score\":\"not-int\",\"approved\":true}", schema)
+    assert bad_type is .Err(kloks_blood.indra_contract.IndraError { code: .InvalidStructuredOutput, .. })
+
+    let extra_strict = try kloks_blood.indra_contract.validate_structured_json_against_schema("{\"decision\":\"deploy\",\"score\":10,\"approved\":true,\"extra\":\"nope\"}", schema)
+    assert extra_strict is .Err(kloks_blood.indra_contract.IndraError { code: .InvalidStructuredOutput, .. })
+}

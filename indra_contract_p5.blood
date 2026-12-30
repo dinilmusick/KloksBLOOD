@@ -1,0 +1,169 @@
+namespace kloks_blood.indra_contract
+
+// Indra Structured Output JSON Object Parser & Schema Validator (Part 2).
+
+priv fn scan_primitive_json(s: str, start: u64) -> (str, u64) fails { IndraError } {
+    let i = start
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 44u8 || b == 125u8 || b == 93u8 || b == 32u8 || b == 10u8 || b == 13u8 || b == 9u8 {
+            break
+        }
+        i += 1u64
+    }
+    if i == start {
+        fail IndraError.new(.InvalidStructuredOutput, "Missing JSON value in structured output", .None, false)
+    }
+    (s[start..i].clone(), i)
+}
+
+priv fn parse_json_value(s: str, start: u64) -> (str, bool, u64) fails { IndraError } {
+    let i = skip_ws(s, start)
+    if i >= s.len() {
+        fail IndraError.new(.InvalidStructuredOutput, "Unexpected end of JSON structured output", .None, false)
+    }
+    let b = s.byte(i)
+    if b == 34u8 {
+        let (txt, next_i) = parse_json_string(s, i)?
+        return (txt, true, next_i)
+    }
+    if b == 123u8 {
+        let (raw, next_i) = scan_balanced_json(s, i, 123u8, 125u8)?
+        return (raw, false, next_i)
+    }
+    if b == 91u8 {
+        let (raw, next_i) = scan_balanced_json(s, i, 91u8, 93u8)?
+        return (raw, false, next_i)
+    }
+    let (raw, next_i) = scan_primitive_json(s, i)?
+    (raw, false, next_i)
+}
+
+priv fn parse_top_level_json_object(raw: str) -> Vec<(str, str, bool)> fails { IndraError } {
+    let s = strip_json_code_fence(raw)
+    let i = skip_ws(s, 0u64)
+    if i >= s.len() || s.byte(i) != 123u8 {
+        fail IndraError.new(.InvalidStructuredOutput, "Structured output must be a JSON object", .None, false)
+    }
+    i = skip_ws(s, i + 1u64)
+    let out: Vec<(str, str, bool)> = Vec.new()
+    if i < s.len() && s.byte(i) == 125u8 {
+        return move out
+    }
+    while i < s.len() {
+        let (key, after_k) = parse_json_string(s, i)?
+        let colon_i = skip_ws(s, after_k)
+        if colon_i >= s.len() || s.byte(colon_i) != 58u8 {
+            fail IndraError.new(.InvalidStructuredOutput, "Expected ':' after JSON key '${key}'", .None, false)
+        }
+        let (val, is_str, after_v) = parse_json_value(s, colon_i + 1u64)?
+        out.push((key, val, is_str))
+        let sep_i = skip_ws(s, after_v)
+        if sep_i >= s.len() {
+            fail IndraError.new(.InvalidStructuredOutput, "Unterminated JSON object in structured output", .None, false)
+        }
+        if s.byte(sep_i) == 125u8 {
+            return move out
+        }
+        if s.byte(sep_i) != 44u8 {
+            fail IndraError.new(.InvalidStructuredOutput, "Expected ',' or '}' in JSON structured output", .None, false)
+        }
+        i = skip_ws(s, sep_i + 1u64)
+    }
+    fail IndraError.new(.InvalidStructuredOutput, "Unterminated JSON object in structured output", .None, false)
+}
+
+priv fn is_json_integer(raw: str) -> bool {
+    if raw.len() == 0u64 { return false }
+    let start: u64 = if raw.starts_with("-") { 1u64 } else { 0u64 }
+    if start >= raw.len() { return false }
+    for i in start..raw.len() {
+        let b = raw.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+priv fn is_json_number(raw: str) -> bool {
+    if raw.len() == 0u64 { return false }
+    let start: u64 = if raw.starts_with("-") { 1u64 } else { 0u64 }
+    if start >= raw.len() { return false }
+    let dots: u64 = 0u64
+    for i in start..raw.len() {
+        let b = raw.byte(i)
+        if b == 46u8 {
+            dots += 1u64
+            if dots > 1u64 { return false }
+        } else if b < 48u8 || b > 57u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn value_matches_field_type(val: str, is_str: bool, expected: StructuredFieldType) -> bool {
+    match expected {
+        .Any => true
+        .String => is_str
+        .Boolean => !is_str && (val == "true" || val == "false")
+        .Integer => !is_str && is_json_integer(val)
+        .Number => !is_str && is_json_number(val)
+        .Object => !is_str && val.starts_with("{") && val.ends_with("}")
+        .Array => !is_str && val.starts_with("[") && val.ends_with("]")
+    }
+}
+
+priv fn has_schema_field(schema: StructuredOutputSchema, key: str) -> bool {
+    for i in 0..schema.fields.len() {
+        if schema.fields[i].name == key { return true }
+    }
+    false
+}
+
+/// Validates a model's raw output text against a concrete StructuredOutputSchema.
+/// Fails with IndraErrorCode.InvalidStructuredOutput on invalid JSON, missing
+/// required fields, type mismatches, or undeclared strict-mode fields.
+pub fn validate_structured_json_against_schema(
+    raw_output: str,
+    schema: StructuredOutputSchema,
+) -> ValidatedStructuredOutput fails { IndraError } {
+    let cleaned = strip_json_code_fence(raw_output)
+    let pairs = parse_top_level_json_object(cleaned)?
+    if schema.strict && schema.fields.len() > 0u64 {
+        for i in 0..pairs.len() {
+            let (k, _, _) = pairs[i]
+            if !has_schema_field(schema, k) {
+                fail IndraError.new(.InvalidStructuredOutput, "Undeclared field '${k}' rejected by strict schema '${schema.schema_name}'", .None, false)
+            }
+        }
+    }
+    for i in 0..schema.fields.len() {
+        let spec = schema.fields[i]
+        let found = false
+        for j in 0..pairs.len() {
+            let (k, v, is_str) = pairs[j]
+            if k == spec.name {
+                found = true
+                if !is_str && v == "null" && spec.required {
+                    fail IndraError.new(.InvalidStructuredOutput, "Required field '${spec.name}' is null in schema '${schema.schema_name}'", .None, false)
+                }
+                if !(!is_str && v == "null") && !value_matches_field_type(v, is_str, spec.field_type) {
+                    fail IndraError.new(.InvalidStructuredOutput, "Field '${spec.name}' does not match expected type in schema '${schema.schema_name}'", .None, false)
+                }
+            }
+        }
+        if spec.required && !found {
+            fail IndraError.new(.InvalidStructuredOutput, "Missing required field '${spec.name}' in schema '${schema.schema_name}'", .None, false)
+        }
+    }
+    let out_fields: Vec<StructuredFieldValue> = Vec.new()
+    for i in 0..pairs.len() {
+        let (k, v, _) = pairs[i]
+        out_fields.push(StructuredFieldValue { name: k.clone(), value: v.clone() })
+    }
+    ValidatedStructuredOutput {
+        schema_name: schema.schema_name.clone()
+        raw_json: cleaned
+        fields: move out_fields
+    }
+}

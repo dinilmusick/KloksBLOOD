@@ -1,0 +1,152 @@
+namespace kloks_blood.indra_contract
+
+// Indra — Unified AI Intelligence, Discovery, Scoring, Gravity Routing & Orchestration Contract
+// Preserves ATAX indra.v1 operation classes, provider roles, and error semantics.
+
+pub const INDRA_CONTRACT_VERSION: str = "indra.v1"
+pub const INDRA_FRESHNESS_TTL_MS: u64 = 21600000u64
+
+@derive(Copy, Eq, Show)
+pub enum IndraOperationClass {
+    Decision
+    Generation
+}
+
+@derive(Copy, Eq, Show)
+pub enum IndraProviderRole {
+    DecisionOnly
+    GenerationOnly
+    Dual
+}
+
+@derive(Copy, Eq, Show)
+pub enum IndraErrorCode {
+    UnsupportedOperation
+    OperationClassMismatch
+    CrossClassRoutingForbidden
+    InvalidRequest
+    NoCompatibleModel
+    NoCompatibleProvider
+    InvalidCredentials
+    GrantExpired
+    MissingScope
+    ProviderOutage
+    RateLimited
+    RoutingFailed
+    InvalidStructuredOutput
+    InferenceTimeout
+    Cancelled
+    InternalError
+}
+
+@derive(Show)
+pub struct IndraError {
+    pub code: IndraErrorCode
+    pub detail: str
+    pub provider_hint: Option<str>
+    pub retryable: bool
+}
+
+pub fn IndraError.new(
+    code: IndraErrorCode,
+    detail: str,
+    provider_hint: Option<str>,
+    retryable: bool,
+) -> IndraError {
+    IndraError {
+        code: code
+        detail: detail.clone()
+        provider_hint: provider_hint.clone()
+        retryable: retryable
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum IndraProviderKind {
+    CloudGoogleGemini
+    CloudOpenAi
+    CloudAnthropic
+    CloudGroq
+    CloudOpenRouter
+    LocalPoseidon
+}
+
+pub fn IndraProviderKind.is_local(kind: IndraProviderKind) -> bool {
+    kind == .LocalPoseidon
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModelCategory {
+    GeneralLanguage
+    Reasoning
+    Coding
+    Embedding
+    ImageGeneration
+    Vision
+    Audio
+    Speech
+    Multimodal
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScoreEvidenceLevel {
+    VerifiedBenchmark
+    ProviderReported
+    Observed
+    Estimated
+    Unverified
+}
+
+pub fn ScoreEvidenceLevel.confidence_weight(level: ScoreEvidenceLevel) -> f64 {
+    match level {
+        .VerifiedBenchmark => 1.0f64
+        .Observed => 0.95f64
+        .ProviderReported => 0.88f64
+        .Estimated => 0.78f64
+        .Unverified => 0.60f64
+    }
+}
+
+pub fn ScoreEvidenceLevel.label(level: ScoreEvidenceLevel) -> str {
+    match level {
+        .VerifiedBenchmark => "verified_benchmark"
+        .ProviderReported => "provider_reported"
+        .Observed => "observed"
+        .Estimated => "estimated"
+        .Unverified => "unverified"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RankingProfile {
+    Coding
+    ComplexReasoning
+    FastChat
+    Mathematical
+    LowCost
+    Multimodal
+    Balanced
+}
+
+pub fn assert_provider_role_compatible(
+    op_class: IndraOperationClass,
+    role: IndraProviderRole,
+) -> () fails { IndraError } {
+    if op_class == .Decision && role == .GenerationOnly {
+        fail IndraError.new(
+            .CrossClassRoutingForbidden,
+            "Decision operation cannot route to a generation-only provider",
+            .None,
+            false,
+        )
+    }
+    if op_class == .Generation && role == .DecisionOnly {
+        fail IndraError.new(
+            .CrossClassRoutingForbidden,
+            "Generation operation cannot route to a decision-only provider",
+            .None,
+            false,
+        )
+    }
+    ()
+}
