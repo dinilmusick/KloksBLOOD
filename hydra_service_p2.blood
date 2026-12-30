@@ -40,7 +40,7 @@ pub fn HydraService.new<
         backups: Vec.new()
         recoveries: Vec.new()
         compute_jobs: Vec.new()
-        service_id: service_id
+        service_id: service_id.clone()
         default_grant_ttl_ms: 300000u64
     }
 }
@@ -61,9 +61,9 @@ pub fn map_pandora_service_err(
     err: kloks_blood.pandora_contract.PandoraError,
 ) -> HydraServiceError {
     let safe_msg = kloks_blood.karma_contract.redact_sensitive_text(err.message.clone())
-    let code = match err.code {
-        .GrantExpired | .GrantRevoked | .GrantNotFound | .GrantScopeMismatch => HydraServiceErrorCode.PandoraGrantInvalid
-        .CrossOwnerAccessDenied => HydraServiceErrorCode.OwnerIsolationViolation
+    let code = match err.kind {
+        .GrantExpired | .GrantRevoked | .GrantNotFound | .InsufficientScope => HydraServiceErrorCode.PandoraGrantInvalid
+        .OwnerAccessDenied => HydraServiceErrorCode.OwnerIsolationViolation
         _ => HydraServiceErrorCode.PandoraDenied
     }
     HydraServiceError.new(code, safe_msg, provider_family, false)
