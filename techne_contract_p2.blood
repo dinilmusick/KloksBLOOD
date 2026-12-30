@@ -1,0 +1,177 @@
+namespace kloks_blood.techne_contract
+
+// Techne Contract Part 2: Port Types, Merge Semantics, Placement/Dispatch Enums,
+// Auth/Policy Structs, and Node/Edge/Workflow Definition Structs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PortValueType {
+    Any
+    String
+    Number
+    Integer
+    Boolean
+    Object
+    Array
+    Null
+    HydraAsset
+    FurnaceOutput
+    FurnaceArtifact
+    RepoRef
+    CapabilityOutput
+    ScriptOutput
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FanInMergeStrategy {
+    Reject
+    CollectList
+    MergeLastWins
+    MergeFirstWins
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PlacementMode {
+    LocalOnly
+    RemotePreferred
+    RemoteRequired
+    Automatic
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DispatchStatus {
+    Pending
+    Accepted
+    Running
+    Succeeded
+    Failed
+    TimedOut
+    Cancelled
+    Rejected
+    Expired
+}
+
+pub fn DispatchStatus.is_terminal(s: DispatchStatus) -> bool {
+    match s {
+        .Succeeded | .Failed | .TimedOut | .Cancelled | .Rejected | .Expired => true
+        _ => false
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum OutboxEventKind {
+    WorkflowAdmitted
+    DispatchReady
+    DispatchCompleted
+    DispatchFailed
+    DispatchExpired
+    WorkflowCompleted
+    WorkflowFailed
+    WorkflowCancelled
+}
+
+@derive(Show, std.Json)
+pub struct TechneCallerAuth {
+    pub service_id: str
+    pub owner_id: str
+    pub auth_token: str
+}
+
+@derive(Show, std.Json)
+pub struct TechneCallerPolicy {
+    pub service_id: str
+    pub allowed_owners: Vec<str>
+    pub allow_distributed: bool
+    pub allow_side_effects: bool
+}
+
+@derive(Show, std.Json)
+pub struct KeyValueEntry {
+    pub key: str
+    pub value: str
+}
+
+@derive(Show, std.Json)
+pub struct TypedPortSpec {
+    pub name: str
+    pub value_type: PortValueType
+    pub required: bool
+    pub default_value: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct PortMapping {
+    pub source_field: str
+    pub target_field: str
+    pub expected_type: PortValueType
+    pub default_value: Option<str>
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct NodeRetryPolicy {
+    pub max_attempts: u64
+    pub idempotent_safe: bool
+    pub backoff_ms: u64
+}
+
+pub fn NodeRetryPolicy.default() -> NodeRetryPolicy {
+    NodeRetryPolicy {
+        max_attempts: 1u64
+        idempotent_safe: false
+        backoff_ms: 0u64
+    }
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowNode {
+    pub node_id: str
+    pub category: ModuleCategory
+    pub kind: str
+    pub operation: str
+    pub config: Vec<KeyValueEntry>
+    pub input_ports: Vec<TypedPortSpec>
+    pub output_ports: Vec<TypedPortSpec>
+    pub target_workflow_id: Option<str>
+    pub pinned_revision: Option<u64>
+    pub input_mappings: Vec<PortMapping>
+    pub output_mappings: Vec<PortMapping>
+    pub timeout_ms: u64
+    pub retry_policy: NodeRetryPolicy
+    pub requires_confirmation: bool
+    pub placement_mode: PlacementMode
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowEdge {
+    pub edge_id: str
+    pub source_node: str
+    pub source_port: str
+    pub target_node: str
+    pub target_port: str
+    pub target_field: str
+    pub merge_strategy: FanInMergeStrategy
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct WorkflowPolicy {
+    pub max_nodes: u64
+    pub max_edges: u64
+    pub max_fan_out: u64
+    pub max_nesting_depth: u64
+    pub max_total_expanded_nodes: u64
+    pub run_timeout_ms: u64
+    pub default_placement: PlacementMode
+    pub allow_remote_fallback: bool
+}
+
+pub fn WorkflowPolicy.default() -> WorkflowPolicy {
+    WorkflowPolicy {
+        max_nodes: TECHNE_MAX_NODES
+        max_edges: TECHNE_MAX_EDGES
+        max_fan_out: TECHNE_MAX_FAN_OUT
+        max_nesting_depth: TECHNE_DEFAULT_MAX_NESTING_DEPTH
+        max_total_expanded_nodes: TECHNE_MAX_TOTAL_EXECUTION_NODES
+        run_timeout_ms: TECHNE_DEFAULT_RUN_TIMEOUT_MS
+        default_placement: .LocalOnly
+        allow_remote_fallback: true
+    }
+}
