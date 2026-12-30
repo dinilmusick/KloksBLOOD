@@ -90,13 +90,13 @@ priv fn execute_selected_candidate<R: kloks_blood.provider_contract.PandoraCrede
     req: kloks_blood.indra_contract.IndraInferenceRequest,
 ) -> kloks_blood.indra_providers.CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
     if model.provider_kind.is_local() {
-        return invoke_poseidon_candidate(mut svc, model, req)
+        return invoke_poseidon_candidate(mut svc, model, req)?
     }
     let prov = match svc.registry.find_provider(model.provider_id.clone()) {
         .Some(p) => p
         .None => fail kloks_blood.indra_contract.IndraError.new(.NoCompatibleProvider, "Selected cloud provider is not registered", .Some(model.provider_id.clone()), false)
     }
-    kloks_blood.indra_providers.execute_cloud_inference(resolver, prov, model, req)
+    kloks_blood.indra_providers.execute_cloud_inference(resolver, prov, model, req)?
 }
 
 priv fn finalize_inference_response(
