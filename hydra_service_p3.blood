@@ -16,7 +16,7 @@ pub fn HydraService.upsert_discovered_resource_and_shard<
     storage_class: str,
 ) -> () fails { HydraServiceError } {
     let found = false
-    for mut existing in svc.discovered_resources {
+    for existing in mut svc.discovered_resources {
         if existing.resource_id == res.resource_id && existing.owner_id == res.owner_id {
             existing.visibility = res.visibility.clone()
             existing.detail = res.detail.clone()
