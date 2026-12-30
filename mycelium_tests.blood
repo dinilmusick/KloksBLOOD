@@ -2,7 +2,7 @@ namespace kloks_blood.mycelium_tests
 
 test "mycelium fiber routes to least loaded ready instance and releases reservation" {
     let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
-    alpha.register_pod(kloks_blood.mycelium_contract.PodDescriptor {
+    alpha.register_pod(move kloks_blood.mycelium_contract.PodDescriptor {
         pod_id: "clock-pod"
         service_type: "clock"
         state: .Ready
@@ -10,7 +10,7 @@ test "mycelium fiber routes to least loaded ready instance and releases reservat
         max_instances: 4u64
         desired_instances: 2u64
     })?
-    alpha.register_instance(kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+    alpha.register_instance(move kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
         instance_id: "clock-1"
         pod_id: "clock-pod"
         service_type: "clock"
@@ -18,7 +18,7 @@ test "mycelium fiber routes to least loaded ready instance and releases reservat
         in_flight: 1u64
         capacity: 4u64
     })?
-    alpha.register_instance(kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+    alpha.register_instance(move kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
         instance_id: "clock-2"
         pod_id: "clock-pod"
         service_type: "clock"
@@ -35,7 +35,7 @@ test "mycelium fiber routes to least loaded ready instance and releases reservat
 
 test "mycelium rejects cross service pod instance and unavailable routes" {
     let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
-    alpha.register_pod(kloks_blood.mycelium_contract.PodDescriptor {
+    alpha.register_pod(move kloks_blood.mycelium_contract.PodDescriptor {
         pod_id: "clock-pod"
         service_type: "clock"
         state: .Ready
@@ -45,7 +45,7 @@ test "mycelium rejects cross service pod instance and unavailable routes" {
     })?
 
     let mismatch = try {
-        alpha.register_instance(kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+        alpha.register_instance(move kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
             instance_id: "db-1"
             pod_id: "clock-pod"
             service_type: "database"
@@ -60,7 +60,7 @@ test "mycelium rejects cross service pod instance and unavailable routes" {
     }
     assert mismatch
 
-    alpha.register_instance(kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+    alpha.register_instance(move kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
         instance_id: "clock-1"
         pod_id: "clock-pod"
         service_type: "clock"
@@ -81,7 +81,7 @@ test "mycelium rejects cross service pod instance and unavailable routes" {
 test "mycelium enforces pod instance bounds and unique registration" {
     let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
     let invalid = try {
-        alpha.register_pod(kloks_blood.mycelium_contract.PodDescriptor {
+        alpha.register_pod(move kloks_blood.mycelium_contract.PodDescriptor {
             pod_id: "bad-pod"
             service_type: "clock"
             state: .Ready
