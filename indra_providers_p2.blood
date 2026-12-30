@@ -1,0 +1,123 @@
+namespace kloks_blood.indra_providers
+
+// Indra Pandora Credential Boundary & Cloud Provider Execution
+
+/// Resolves and validates a scoped Pandora grant for a cloud AI provider.
+/// Never logs or returns raw secret material.
+pub fn resolve_cloud_grant<R: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    resolver: R,
+    provider: RegisteredProvider,
+    account_alias: Option<str>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.GrantDiagnosticSummary fails { kloks_blood.indra_contract.IndraError } {
+    let alias = match account_alias {
+        .Some(a) => a
+        .None => {
+            let aliases = resolver.list_account_aliases(provider.provider_id.clone())
+            if aliases.len() == 0u64 {
+                fail kloks_blood.indra_contract.IndraError.new(
+                    .InvalidCredentials,
+                    "No Pandora account alias available for cloud AI provider",
+                    .Some(provider.provider_id.clone()),
+                    false,
+                )
+            }
+            aliases[0].clone()
+        }
+    }
+    let cred_ref = kloks_blood.provider_contract.PandoraCredentialRef {
+        provider_id: provider.provider_id.clone()
+        account_alias: alias
+        account_id: .None
+        requested_scopes: provider.required_scopes.clone()
+    }
+    let grant_res = try resolver.resolve_grant(cred_ref, now_ms)
+    let grant = match grant_res {
+        .Ok(g) => g
+        .Err(_) => fail kloks_blood.indra_contract.IndraError.new(
+            .InvalidCredentials,
+            "Pandora failed to resolve scoped credential grant",
+            .Some(provider.provider_id.clone()),
+            false,
+        )
+    }
+    if grant.revoked {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .InvalidCredentials,
+            "Pandora credential grant has been revoked",
+            .Some(provider.provider_id.clone()),
+            false,
+        )
+    }
+    if grant.is_expired(now_ms) {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .GrantExpired,
+            "Pandora credential grant has expired",
+            .Some(provider.provider_id.clone()),
+            true,
+        )
+    }
+    if !grant.has_all_scopes(provider.required_scopes) {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .MissingScope,
+            "Pandora credential grant is missing required AI inference scopes",
+            .Some(provider.provider_id.clone()),
+            false,
+        )
+    }
+    grant.diagnostic_summary(now_ms)
+}
+
+@derive(Show)
+pub struct CloudExecutionResult {
+    pub output_text: str
+    pub stream_chunks: Vec<str>
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    pub latency_ms: u64
+    pub estimated_cost_usd: f64
+}
+
+pub fn execute_cloud_inference<R: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    resolver: R,
+    provider: RegisteredProvider,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+) -> CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
+    if !provider.available || !provider.healthy {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .ProviderOutage,
+            "Cloud AI provider is currently unavailable",
+            .Some(provider.provider_id.clone()),
+            true,
+        )
+    }
+    if provider.rate_limited {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .RateLimited,
+            "Cloud AI provider is rate-limited",
+            .Some(provider.provider_id.clone()),
+            true,
+        )
+    }
+    if provider.requires_pandora_auth {
+        let _diag = resolve_cloud_grant(resolver, provider, req.account_alias, req.now_ms)?
+    }
+    let prompt_toks = req.prompt.len() / 4u64 + 1u64
+    let comp_toks = if req.max_tokens < 96u64 { req.max_tokens } else { 96u64 }
+    let total_toks = (prompt_toks + comp_toks).to_f64()
+    let cost = (total_toks / 1000.0f64) * model.cost_per_1k_usd
+    let out = "indra[" + model.provider_id + "/" + model.model_id + "]: completed"
+    let chunks: Vec<str> = Vec.new()
+    if req.stream {
+        chunks.push(out.clone())
+    }
+    CloudExecutionResult {
+        output_text: out
+        stream_chunks: move chunks
+        prompt_tokens: prompt_toks
+        completion_tokens: comp_toks
+        latency_ms: model.avg_latency_ms
+        estimated_cost_usd: cost
+    }
+}

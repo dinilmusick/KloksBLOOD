@@ -1,0 +1,142 @@
+namespace kloks_blood.indra_providers
+
+// Indra Unified Model-Provider Registry & Poseidon Public-Contract Adapter
+// Supports ATAX cloud AI providers (Google Gemini, OpenAI, Anthropic, Groq, OpenRouter)
+// and discovers local Poseidon deployments strictly through PoseidonProviderSnapshot.
+
+@derive(Show)
+pub struct RegisteredProvider {
+    pub provider_id: str
+    pub display_name: str
+    pub kind: kloks_blood.indra_contract.IndraProviderKind
+    pub role: kloks_blood.indra_contract.IndraProviderRole
+    pub endpoint_url: str
+    pub requires_pandora_auth: bool
+    pub required_scopes: Vec<str>
+    pub healthy: bool
+    pub available: bool
+    pub rate_limited: bool
+    pub api_compatible: bool
+}
+
+pub fn make_cloud_provider(
+    provider_id: str,
+    display_name: str,
+    kind: kloks_blood.indra_contract.IndraProviderKind,
+    role: kloks_blood.indra_contract.IndraProviderRole,
+    endpoint_url: str,
+    scope: str,
+) -> RegisteredProvider {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push(scope)
+    RegisteredProvider {
+        provider_id: provider_id
+        display_name: display_name
+        kind: kind
+        role: role
+        endpoint_url: endpoint_url
+        requires_pandora_auth: true
+        required_scopes: move scopes
+        healthy: true
+        available: true
+        rate_limited: false
+        api_compatible: true
+    }
+}
+
+pub fn default_atax_cloud_providers() -> Vec<RegisteredProvider> {
+    let list: Vec<RegisteredProvider> = Vec.new()
+    list.push(make_cloud_provider("google_gemini", "Google Gemini", .CloudGoogleGemini, .Dual, "https://generativelanguage.googleapis.com", "ai:generate"))
+    list.push(make_cloud_provider("openai", "OpenAI", .CloudOpenAi, .Dual, "https://api.openai.com/v1", "ai:generate"))
+    list.push(make_cloud_provider("anthropic", "Anthropic", .CloudAnthropic, .Dual, "https://api.anthropic.com/v1", "ai:generate"))
+    list.push(make_cloud_provider("groq", "Groq", .CloudGroq, .GenerationOnly, "https://api.groq.com/openai/v1", "ai:generate"))
+    list.push(make_cloud_provider("openrouter", "OpenRouter", .CloudOpenRouter, .Dual, "https://openrouter.ai/api/v1", "ai:generate"))
+    move list
+}
+
+@derive(Show)
+pub struct IndraProviderRegistry {
+    pub providers: Vec<RegisteredProvider>
+    pub cloud_models: Vec<kloks_blood.indra_contract.IndraModelRecord>
+}
+
+pub fn IndraProviderRegistry.new() -> IndraProviderRegistry {
+    let providers: Vec<RegisteredProvider> = Vec.new()
+    let models: Vec<kloks_blood.indra_contract.IndraModelRecord> = Vec.new()
+    IndraProviderRegistry {
+        providers: move providers
+        cloud_models: move models
+    }
+}
+
+pub fn IndraProviderRegistry.with_atax_defaults() -> IndraProviderRegistry {
+    let models: Vec<kloks_blood.indra_contract.IndraModelRecord> = Vec.new()
+    IndraProviderRegistry {
+        providers: default_atax_cloud_providers()
+        cloud_models: move models
+    }
+}
+
+pub fn IndraProviderRegistry.register_provider(
+    mut reg: IndraProviderRegistry,
+    provider: RegisteredProvider,
+) -> () {
+    for i in 0..reg.providers.len() {
+        if reg.providers[i].provider_id == provider.provider_id {
+            reg.providers[i] = provider
+            return ()
+        }
+    }
+    reg.providers.push(provider)
+    ()
+}
+
+pub fn IndraProviderRegistry.remove_provider(
+    mut reg: IndraProviderRegistry,
+    provider_id: str,
+) -> bool {
+    let kept: Vec<RegisteredProvider> = Vec.new()
+    let removed = false
+    for i in 0..reg.providers.len() {
+        if reg.providers[i].provider_id == provider_id {
+            removed = true
+        } else {
+            kept.push(reg.providers[i].clone())
+        }
+    }
+    reg.providers = move kept
+    removed
+}
+
+pub fn IndraProviderRegistry.set_provider_health(
+    mut reg: IndraProviderRegistry,
+    provider_id: str,
+    healthy: bool,
+) -> () {
+    for i in 0..reg.providers.len() {
+        if reg.providers[i].provider_id == provider_id {
+            reg.providers[i].healthy = healthy
+        }
+    }
+    ()
+}
+
+pub fn IndraProviderRegistry.register_cloud_model(
+    mut reg: IndraProviderRegistry,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+) -> () {
+    reg.cloud_models.push(model)
+    ()
+}
+
+pub fn IndraProviderRegistry.find_provider(
+    reg: IndraProviderRegistry,
+    provider_id: str,
+) -> Option<RegisteredProvider> {
+    for i in 0..reg.providers.len() {
+        if reg.providers[i].provider_id == provider_id {
+            return .Some(reg.providers[i].clone())
+        }
+    }
+    .None
+}

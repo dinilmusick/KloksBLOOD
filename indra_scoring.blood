@@ -1,0 +1,158 @@
+namespace kloks_blood.indra_scoring
+
+// Indra Intelligence Scoring, Capability Filtering, & Configurable Ranking Profiles
+// Consolidates ATAX Intelligence Spec & intelligenceFit with explicit evidence weighting.
+
+priv fn clamp_unit(v: f64) -> f64 {
+    if v < 0.0f64 {
+        return 0.0f64
+    }
+    if v > 1.0f64 {
+        return 1.0f64
+    }
+    v
+}
+
+pub fn evaluate_freshness(evaluated_at_ms: u64, now_ms: u64, ttl_ms: u64) -> str {
+    if evaluated_at_ms == 0u64 {
+        return "untested"
+    }
+    if now_ms >= evaluated_at_ms && (now_ms - evaluated_at_ms) > ttl_ms {
+        return "stale"
+    }
+    "ready"
+}
+
+priv fn check_capability_gates(
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IntelligenceRequirement,
+) -> Option<str> {
+    if req.require_tools && !model.supports_tools {
+        return .Some("missing tool-calling capability")
+    }
+    if req.require_structured_output && !model.supports_structured_output {
+        return .Some("missing structured-output capability")
+    }
+    if req.require_streaming && !model.supports_streaming {
+        return .Some("missing streaming capability")
+    }
+    if model.context_tokens < req.min_context_tokens {
+        return .Some("context window below requirement")
+    }
+    if req.require_verified_evidence && model.intelligence.evidence_level != .VerifiedBenchmark {
+        return .Some("verified benchmark evidence required")
+    }
+    if req.max_cost_per_1k_usd is .Some(cap) {
+        if model.cost_per_1k_usd > cap {
+            return .Some("cost exceeds maximum budget")
+        }
+    }
+    if req.max_latency_ms is .Some(max_lat) {
+        if model.avg_latency_ms > max_lat {
+            return .Some("latency exceeds maximum threshold")
+        }
+    }
+    .None
+}
+
+pub fn check_model_eligibility(
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+) -> Option<str> {
+    if !model.available || !model.healthy {
+        return .Some("model unavailable or unhealthy")
+    }
+    let role_check = try kloks_blood.indra_contract.assert_provider_role_compatible(
+        req.operation_class,
+        model.role,
+    )
+    if role_check is .Err(_) {
+        return .Some("provider role incompatible with operation class")
+    }
+    let is_local = model.provider_kind.is_local()
+    if is_local && !req.allow_local {
+        return .Some("local models disabled by request")
+    }
+    if !is_local && !req.allow_cloud {
+        return .Some("cloud models disabled by request")
+    }
+    if req.preferred_provider_id is .Some(pref) {
+        if model.provider_id != pref {
+            return .Some("does not match preferred provider constraint")
+        }
+    }
+    check_capability_gates(model, req.requirement)
+}
+
+pub fn compute_deficit_penalty(
+    intel: kloks_blood.indra_contract.IntelligenceProfile,
+    req: kloks_blood.indra_contract.IntelligenceRequirement,
+) -> f64 {
+    let total_def = 0.0f64
+    if intel.reasoning < req.min_reasoning {
+        total_def = total_def + (req.min_reasoning - intel.reasoning)
+    }
+    if intel.coding < req.min_coding {
+        total_def = total_def + (req.min_coding - intel.coding)
+    }
+    if intel.mathematics < req.min_mathematics {
+        total_def = total_def + (req.min_mathematics - intel.mathematics)
+    }
+    if intel.tool_usage < req.min_tool_usage {
+        total_def = total_def + (req.min_tool_usage - intel.tool_usage)
+    }
+    if total_def <= req.deficit_tolerance {
+        return (total_def / 200.0f64)
+    }
+    clamp_unit(total_def / 100.0f64)
+}
+
+pub fn profile_weighted_quality(
+    intel: kloks_blood.indra_contract.IntelligenceProfile,
+    profile: kloks_blood.indra_contract.RankingProfile,
+) -> f64 {
+    let raw = match profile {
+        .Coding => intel.coding * 0.45f64 + intel.reasoning * 0.25f64 + intel.tool_usage * 0.15f64 + intel.instruction_following * 0.15f64
+        .ComplexReasoning => intel.reasoning * 0.45f64 + intel.mathematics * 0.20f64 + intel.context_handling * 0.20f64 + intel.reliability * 0.15f64
+        .FastChat => intel.instruction_following * 0.35f64 + intel.general_knowledge * 0.35f64 + intel.reliability * 0.30f64
+        .Mathematical => intel.mathematics * 0.50f64 + intel.reasoning * 0.35f64 + intel.reliability * 0.15f64
+        .LowCost => intel.general_knowledge * 0.35f64 + intel.instruction_following * 0.35f64 + intel.reliability * 0.30f64
+        .Multimodal => intel.multimodal * 0.45f64 + intel.reasoning * 0.25f64 + intel.instruction_following * 0.15f64 + intel.reliability * 0.15f64
+        .Balanced => intel.reasoning * 0.25f64 + intel.coding * 0.20f64 + intel.general_knowledge * 0.20f64 + intel.instruction_following * 0.20f64 + intel.reliability * 0.15f64
+    }
+    clamp_unit(raw / 100.0f64)
+}
+
+pub fn score_model_suitability(
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IntelligenceRequirement,
+    profile: kloks_blood.indra_contract.RankingProfile,
+    now_ms: u64,
+) -> kloks_blood.indra_contract.ScoreBreakdown {
+    let quality = profile_weighted_quality(model.intelligence, profile)
+    let ev_weight = model.intelligence.evidence_level.confidence_weight()
+    let deficit = compute_deficit_penalty(model.intelligence, req)
+    let freshness = evaluate_freshness(
+        model.intelligence.evaluated_at_ms,
+        now_ms,
+        kloks_blood.indra_contract.INDRA_FRESHNESS_TTL_MS,
+    )
+    let fresh_mult = if freshness == "ready" { 1.0f64 } else if freshness == "stale" { 0.92f64 } else { 0.85f64 }
+    let lat_eff = clamp_unit(1.0f64 - (model.avg_latency_ms.to_f64() / 10000.0f64))
+    let cost_eff = clamp_unit(1.0f64 - (model.cost_per_1k_usd / 0.05f64))
+    let suit = clamp_unit(quality * ev_weight * fresh_mult - deficit)
+    let rationale = "evidence=" + model.intelligence.evidence_level.label() + ";freshness=" + freshness
+    kloks_blood.indra_contract.ScoreBreakdown {
+        candidate_key: model.candidate_key()
+        model_id: model.model_id
+        provider_id: model.provider_id
+        instance_id: model.instance_id
+        suitability_score: suit
+        deficit_penalty: deficit
+        latency_efficiency: lat_eff
+        cost_efficiency: cost_eff
+        evidence_level: model.intelligence.evidence_level
+        freshness_status: freshness
+        rationale: rationale
+    }
+}

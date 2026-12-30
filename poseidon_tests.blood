@@ -1,0 +1,199 @@
+namespace kloks_blood.poseidon_tests
+
+// Unit Tests for Poseidon Local-Model Hosting & Serving Service
+
+priv fn sample_mac_hw() -> kloks_blood.poseidon_contract.HardwareProfile {
+    kloks_blood.poseidon_contract.HardwareProfile {
+        host_os: "macos"
+        cpu_arch: "arm64"
+        accelerator: .AppleSiliconMetal
+        cpu_cores: 12u64
+        total_ram_mb: 32768u64
+        total_vram_mb: 24576u64
+        disk_free_mb: 200000u64
+    }
+}
+
+priv fn sample_linux_gpu_hw() -> kloks_blood.poseidon_contract.HardwareProfile {
+    kloks_blood.poseidon_contract.HardwareProfile {
+        host_os: "linux"
+        cpu_arch: "x86_64"
+        accelerator: .CudaGpu
+        cpu_cores: 16u64
+        total_ram_mb: 65536u64
+        total_vram_mb: 16384u64
+        disk_free_mb: 500000u64
+    }
+}
+
+priv fn sample_llama_model(
+    id: str,
+    runtime: kloks_blood.poseidon_contract.PoseidonRuntimeKind,
+    ram_mb: u64,
+    vram_mb: u64,
+) -> kloks_blood.poseidon_contract.LocalModelRecord {
+    let caps = kloks_blood.poseidon_contract.PoseidonModelCapabilities {
+        supports_chat: true
+        supports_completion: true
+        supports_embeddings: false
+        supports_streaming: true
+        supports_tool_calling: true
+        supports_structured_output: true
+        supports_vision: false
+        supports_audio: false
+        supports_reasoning: true
+        max_context_tokens: 32768u64
+        max_output_tokens: 4096u64
+    }
+    let storage = kloks_blood.poseidon_contract.PoseidonStorageRef {
+        local_cache_path: "/var/lib/poseidon/models/qwen2.5-coder.gguf"
+        hydra_artifact_uri: .Some("hydra://models/qwen2.5-coder-q4")
+        checksum_sha256: .Some("abc123")
+        artifact_size_mb: 4800u64
+        quantization: "Q4_K_M"
+    }
+    kloks_blood.poseidon_contract.LocalModelRecord {
+        model_id: id
+        display_name: "Qwen 2.5 Coder 7B"
+        model_family: "qwen2.5"
+        runtime: runtime
+        state: .Available
+        ram_required_mb: ram_mb
+        vram_required_mb: vram_mb
+        capabilities: caps
+        storage: storage
+        avg_tokens_per_sec: 48.0f64
+        loaded_at_ms: .None
+    }
+}
+
+test "poseidon rejects mlx runtime on non-apple hardware" {
+    let res = try kloks_blood.poseidon_service.PoseidonInstance.new(
+        "gpu-node-1",
+        "Linux GPU",
+        "http://10.0.0.10:11434",
+        "dc-west",
+        .Mlx,
+        sample_linux_gpu_hw(),
+        4u64,
+        kloks_blood.poseidon_contract.PoseidonAuthPolicy.local_open(),
+    )
+    assert res is .Err(_)
+}
+
+test "poseidon model lifecycle enforces capacity and unload before remove" {
+    let inst = kloks_blood.poseidon_service.PoseidonInstance.new(
+        "gpu-node-1",
+        "Linux Ollama",
+        "http://10.0.0.10:11434",
+        "dc-west",
+        .Ollama,
+        sample_linux_gpu_hw(),
+        4u64,
+        kloks_blood.poseidon_contract.PoseidonAuthPolicy.local_open(),
+    )?
+    inst.register_model(sample_llama_model("qwen-7b", .Ollama, 4096u64, 6144u64))?
+    inst.register_model(sample_llama_model("huge-70b", .Ollama, 4096u64, 20000u64))?
+
+    inst.load_model("qwen-7b", 1000u64)?
+    assert inst.utilization.used_vram_mb == 6144u64
+
+    let oom = try inst.load_model("huge-70b", 1001u64)
+    assert oom is .Err(_)
+
+    let busy_rm = try inst.remove_model("qwen-7b")
+    assert busy_rm is .Err(_)
+
+    inst.unload_model("qwen-7b")?
+    assert inst.utilization.used_vram_mb == 0u64
+    inst.remove_model("qwen-7b")?
+}
+
+test "poseidon enforces auth policy and streams inference cleanly" {
+    let callers: Vec<str> = Vec.new()
+    callers.push("indra-core")
+    let policy = kloks_blood.poseidon_contract.PoseidonAuthPolicy.token_protected(
+        "poseidon_tok_secret99",
+        move callers,
+    )
+    let inst = kloks_blood.poseidon_service.PoseidonInstance.new(
+        "mac-node-1",
+        "Mac Studio",
+        "http://127.0.0.1:11434",
+        "office-mac",
+        .Ollama,
+        sample_mac_hw(),
+        2u64,
+        policy,
+    )?
+    inst.register_model(sample_llama_model("qwen-7b", .Ollama, 4096u64, 6144u64))?
+    inst.load_model("qwen-7b", 2000u64)?
+
+    let bad_req = kloks_blood.poseidon_contract.PoseidonInferenceRequest {
+        request_id: "req-1"
+        instance_id: "mac-node-1"
+        model_id: "qwen-7b"
+        prompt: "Write a Blood function"
+        system_prompt: .None
+        max_tokens: 128u64
+        temperature: 0.2f64
+        stream: true
+        require_tool_calling: true
+        require_structured_output: true
+        auth_token: .Some("wrong-token")
+        caller_id: "indra-core"
+    }
+    let unauth = try inst.infer(bad_req)
+    assert unauth is .Err(_)
+
+    let ok_req = kloks_blood.poseidon_contract.PoseidonInferenceRequest {
+        request_id: "req-2"
+        instance_id: "mac-node-1"
+        model_id: "qwen-7b"
+        prompt: "Write a Blood function"
+        system_prompt: .None
+        max_tokens: 128u64
+        temperature: 0.2f64
+        stream: true
+        require_tool_calling: true
+        require_structured_output: true
+        auth_token: .Some("poseidon_tok_secret99")
+        caller_id: "indra-core"
+    }
+    let resp = inst.infer(ok_req)?
+    assert resp.streamed
+    assert resp.chunks.len() == 1u64
+    assert resp.completion_tokens == 64u64
+}
+
+test "poseidon delegates only offline jobs to karma" {
+    let inst = kloks_blood.poseidon_service.PoseidonInstance.new(
+        "mac-node-2",
+        "Mac Mini",
+        "http://127.0.0.1:11435",
+        "office-mac",
+        .LlamaCpp,
+        sample_mac_hw(),
+        2u64,
+        kloks_blood.poseidon_contract.PoseidonAuthPolicy.local_open(),
+    )?
+    let bad_job = kloks_blood.poseidon_contract.PoseidonKarmaJobSpec.new(
+        "job-1",
+        "chat_inference",
+        "qwen-7b",
+        "Q4_K_M",
+        .None,
+    )
+    let rej = try inst.delegate_offline_job(bad_job)
+    assert rej is .Err(_)
+
+    let ok_job = kloks_blood.poseidon_contract.PoseidonKarmaJobSpec.new(
+        "job-2",
+        "quantize_model",
+        "qwen-7b",
+        "Q4_K_M",
+        .Some("hydra://models/qwen-7b-q4"),
+    )
+    inst.delegate_offline_job(ok_job)?
+    assert inst.karma_jobs.len() == 1u64
+}
