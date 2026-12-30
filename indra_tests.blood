@@ -1,0 +1,132 @@
+namespace kloks_blood.indra_tests
+
+// Unit Tests for Indra Provider Registry, Scoring, Profiles, Gravity, & Pandora Boundary
+
+priv fn make_cloud_model(
+    id: str,
+    provider_id: str,
+    kind: kloks_blood.indra_contract.IndraProviderKind,
+    role: kloks_blood.indra_contract.IndraProviderRole,
+    coding: f64,
+    reasoning: f64,
+    cost: f64,
+    lat_ms: u64,
+    evidence: kloks_blood.indra_contract.ScoreEvidenceLevel,
+) -> kloks_blood.indra_contract.IndraModelRecord {
+    let ins: Vec<str> = Vec.new()
+    ins.push("text")
+    let outs: Vec<str> = Vec.new()
+    outs.push("text")
+    let intel = kloks_blood.indra_contract.IntelligenceProfile {
+        reasoning: reasoning
+        coding: coding
+        mathematics: reasoning - 5.0f64
+        general_knowledge: 84.0f64
+        instruction_following: 86.0f64
+        context_handling: 88.0f64
+        multimodal: 70.0f64
+        tool_usage: 85.0f64
+        reliability: 92.0f64
+        evidence_level: evidence
+        evaluated_at_ms: 10000u64
+    }
+    kloks_blood.indra_contract.IndraModelRecord {
+        model_id: id
+        provider_id: provider_id
+        provider_kind: kind
+        instance_id: .None
+        model_family: "frontier"
+        category: .Coding
+        role: role
+        input_modalities: move ins
+        output_modalities: move outs
+        context_tokens: 128000u64
+        max_output_tokens: 8192u64
+        supports_tools: true
+        supports_structured_output: true
+        supports_reasoning: true
+        supports_streaming: true
+        cost_per_1k_usd: cost
+        avg_latency_ms: lat_ms
+        available: true
+        healthy: true
+        model_version: "2026-01"
+        intelligence: intel
+    }
+}
+
+priv fn make_test_grant(
+    provider_id: str,
+    alias: str,
+    scope: str,
+    expires_at_ms: Option<u64>,
+    revoked: bool,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push(scope)
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "grant-" + alias
+        provider_id: provider_id
+        account_alias: alias
+        account_id: "acct-1"
+        scheme: .BearerToken
+        header_name: "Authorization"
+        secret_value: "sk-live-secret-do-not-leak"
+        secondary_secret: .None
+        granted_scopes: move scopes
+        issued_at_ms: 1000u64
+        expires_at_ms: expires_at_ms
+        revoked: revoked
+    }
+}
+
+test "indra enforces operation class compatibility and forbids cross-class routing" {
+    let ok = try kloks_blood.indra_contract.assert_provider_role_compatible(.Decision, .Dual)
+    assert ok is .Ok(_)
+    let bad_gen = try kloks_blood.indra_contract.assert_provider_role_compatible(.Decision, .GenerationOnly)
+    assert bad_gen is .Err(_)
+    let bad_dec = try kloks_blood.indra_contract.assert_provider_role_compatible(.Generation, .DecisionOnly)
+    assert bad_dec is .Err(_)
+}
+
+test "indra scoring distinguishes evidence levels and ranking profiles" {
+    let gemini = make_cloud_model("gemini-2.5-pro", "google_gemini", .CloudGoogleGemini, .Dual, 94.0f64, 95.0f64, 0.015f64, 900u64, .VerifiedBenchmark)
+    let cheap = make_cloud_model("fast-mini", "groq", .CloudGroq, .GenerationOnly, 72.0f64, 70.0f64, 0.0005f64, 150u64, .ProviderReported)
+    let req = kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+
+    let b_gemini = kloks_blood.indra_scoring.score_model_suitability(gemini, req, .Coding, 12000u64)
+    let b_cheap = kloks_blood.indra_scoring.score_model_suitability(cheap, req, .Coding, 12000u64)
+    assert b_gemini.suitability_score > b_cheap.suitability_score
+    assert b_gemini.evidence_level == .VerifiedBenchmark
+    assert b_cheap.cost_efficiency > b_gemini.cost_efficiency
+}
+
+test "indra enforces pandora grant expiry revocation and scope checks" {
+    let resolver = kloks_blood.provider_contract.MockPandoraResolver.new()
+    resolver.add_grant(make_test_grant("google_gemini", "expired-acct", "ai:generate", .Some(5000u64), false))
+    resolver.add_grant(make_test_grant("google_gemini", "revoked-acct", "ai:generate", .Some(99999u64), true))
+    resolver.add_grant(make_test_grant("google_gemini", "wrong-scope", "storage:read", .Some(99999u64), false))
+    resolver.add_grant(make_test_grant("google_gemini", "valid-acct", "ai:generate", .Some(99999u64), false))
+
+    let prov = kloks_blood.indra_providers.make_cloud_provider(
+        "google_gemini", "Google Gemini", .CloudGoogleGemini, .Dual, "https://generativelanguage.googleapis.com", "ai:generate",
+    )
+
+    let r_exp = try kloks_blood.indra_providers.resolve_cloud_grant(resolver, prov, .Some("expired-acct"), 6000u64)
+    assert r_exp is .Err(_)
+    let r_rev = try kloks_blood.indra_providers.resolve_cloud_grant(resolver, prov, .Some("revoked-acct"), 6000u64)
+    assert r_rev is .Err(_)
+    let r_scope = try kloks_blood.indra_providers.resolve_cloud_grant(resolver, prov, .Some("wrong-scope"), 6000u64)
+    assert r_scope is .Err(_)
+    let diag = kloks_blood.indra_providers.resolve_cloud_grant(resolver, prov, .Some("valid-acct"), 6000u64)?
+    assert diag.account_alias == "valid-acct"
+    assert !diag.expired
+}
+
+test "indra redacts cloud and poseidon secrets from diagnostics" {
+    let raw = "Error with AIzaSyDummyKey and sk-ant-secret123 and poseidon_tok_abc"
+    let cleaned = kloks_blood.indra_contract.redact_indra_secrets(raw, .Some("sk-ant-secret123"))
+    assert !cleaned.contains("AIza")
+    assert !cleaned.contains("sk-ant-secret123")
+    assert !cleaned.contains("poseidon_tok_")
+}
