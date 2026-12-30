@@ -144,7 +144,7 @@ pub fn HydraService.sync_backblaze_bucket_assets<
             updated_ms: obj.updated_ms
         }
         try {
-            svc.store.write_asset_to_main_head(folder_id.clone(), auth.owner_id.clone(), asset.clone(), now_ms)?
+            svc.store.write_asset_to_main_head(folder_id, auth.owner_id, asset, now_ms)?
         } catch {
             e => fail map_hydra_domain_error(e)
         }
