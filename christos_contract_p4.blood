@@ -1,0 +1,137 @@
+namespace kloks_blood.christos_contract
+
+// Christos Contract Part 4: Deep-Clone Helpers for Distortion, Graph, and BrainDefinition.
+
+pub fn clone_warp_pairs(items: Vec<WarpPair>) -> Vec<WarpPair> {
+    let out: Vec<WarpPair> = Vec.new()
+    for i in 0..items.len() {
+        out.push(WarpPair {
+            tag_a: items[i].tag_a.clone()
+            tag_b: items[i].tag_b.clone()
+            strength: items[i].strength
+            source: items[i].source
+        })
+    }
+    move out
+}
+
+pub fn clone_tag_deltas(items: Vec<TagDelta64>) -> Vec<TagDelta64> {
+    let out: Vec<TagDelta64> = Vec.new()
+    for i in 0..items.len() {
+        out.push(TagDelta64 {
+            slug: items[i].slug.clone()
+            delta: clone_f64_vec(items[i].delta)
+        })
+    }
+    move out
+}
+
+pub fn clone_distortion(d: SparseDistortionDelta) -> SparseDistortionDelta {
+    SparseDistortionDelta {
+        dims: d.dims
+        pinned_tags: kloks_blood.techne_contract.clone_str_vec(d.pinned_tags)
+        tag_deltas: clone_tag_deltas(d.tag_deltas)
+        warp_pairs: clone_warp_pairs(d.warp_pairs)
+        version_hash: d.version_hash.clone()
+    }
+}
+
+pub fn clone_goal_binding(b: Option<GoalWorkflowBinding>) -> Option<GoalWorkflowBinding> {
+    match b {
+        .Some(v) => .Some(GoalWorkflowBinding {
+            workflow_id: v.workflow_id.clone()
+            workflow_revision: v.workflow_revision
+            attached_at_ms: v.attached_at_ms
+            last_run_id: kloks_blood.techne_contract.clone_opt_str(v.last_run_id)
+            last_run_status: v.last_run_status
+        })
+        .None => .None
+    }
+}
+
+pub fn clone_ports(items: Vec<kloks_blood.techne_contract.TypedPortSpec>) -> Vec<kloks_blood.techne_contract.TypedPortSpec> {
+    let out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    for i in 0..items.len() {
+        out.push(kloks_blood.techne_contract.TypedPortSpec {
+            name: items[i].name.clone()
+            value_type: items[i].value_type
+            required: items[i].required
+            default_value: kloks_blood.techne_contract.clone_opt_str(items[i].default_value)
+        })
+    }
+    move out
+}
+
+pub fn clone_graph_node(n: BrainGraphNode) -> BrainGraphNode {
+    BrainGraphNode {
+        node_id: n.node_id.clone()
+        kind: n.kind
+        title: n.title.clone()
+        description: n.description.clone()
+        parent_vision_id: kloks_blood.techne_contract.clone_opt_str(n.parent_vision_id)
+        domain_tags: kloks_blood.techne_contract.clone_str_vec(n.domain_tags)
+        x: n.x
+        y: n.y
+        metadata: kloks_blood.techne_contract.clone_kv_vec(n.metadata)
+        input_ports: clone_ports(n.input_ports)
+        output_ports: clone_ports(n.output_ports)
+        workflow_binding: clone_goal_binding(n.workflow_binding)
+        created_at_ms: n.created_at_ms
+        updated_at_ms: n.updated_at_ms
+    }
+}
+
+pub fn clone_graph_nodes(items: Vec<BrainGraphNode>) -> Vec<BrainGraphNode> {
+    let out: Vec<BrainGraphNode> = Vec.new()
+    for i in 0..items.len() {
+        out.push(clone_graph_node(items[i]))
+    }
+    move out
+}
+
+pub fn clone_graph_edges(items: Vec<BrainGraphEdge>) -> Vec<BrainGraphEdge> {
+    let out: Vec<BrainGraphEdge> = Vec.new()
+    for i in 0..items.len() {
+        out.push(BrainGraphEdge {
+            edge_id: items[i].edge_id.clone()
+            source_node_id: items[i].source_node_id.clone()
+            target_node_id: items[i].target_node_id.clone()
+            relation: items[i].relation.clone()
+            weight: items[i].weight
+        })
+    }
+    move out
+}
+
+pub fn clone_graph_slice(g: BrainGraphSlice) -> BrainGraphSlice {
+    BrainGraphSlice {
+        nodes: clone_graph_nodes(g.nodes)
+        edges: clone_graph_edges(g.edges)
+        attached_capabilities: kloks_blood.techne_contract.clone_str_vec(g.attached_capabilities)
+    }
+}
+
+pub fn clone_brain(b: BrainDefinition) -> BrainDefinition {
+    BrainDefinition {
+        schema_version: b.schema_version
+        brain_id: b.brain_id.clone()
+        owner_id: b.owner_id.clone()
+        name: b.name.clone()
+        description: b.description.clone()
+        kind: b.kind
+        status: b.status
+        scope_key: b.scope_key.clone()
+        color: b.color.clone()
+        tags: kloks_blood.techne_contract.clone_str_vec(b.tags)
+        mounts: clone_mounts(b.mounts)
+        masks: clone_masks(b.masks)
+        graph: clone_graph_slice(b.graph)
+        distortion: clone_distortion(b.distortion)
+        provenance: kloks_blood.techne_contract.clone_str_vec(b.provenance)
+        revision: b.revision
+        created_at_ms: b.created_at_ms
+        updated_at_ms: b.updated_at_ms
+        archived_at_ms: b.archived_at_ms
+        expires_at_ms: b.expires_at_ms
+    }
+}
