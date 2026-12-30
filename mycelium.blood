@@ -38,7 +38,7 @@ fn find_instance_index(alpha: MyceliumAlpha, instance_id: str) -> Option<u64> {
 
 pub fn MyceliumAlpha.register_pod(
     mut alpha: MyceliumAlpha,
-    pod: kloks_blood.mycelium_contract.PodDescriptor,
+    move pod: kloks_blood.mycelium_contract.PodDescriptor,
 ) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
     if pod.pod_id.trim().len() == 0u64 || pod.service_type.trim().len() == 0u64 {
         fail .EmptyIdentifier
@@ -58,7 +58,7 @@ pub fn MyceliumAlpha.register_pod(
 
 pub fn MyceliumAlpha.register_instance(
     mut alpha: MyceliumAlpha,
-    instance: kloks_blood.mycelium_contract.ServiceInstanceDescriptor,
+    move instance: kloks_blood.mycelium_contract.ServiceInstanceDescriptor,
 ) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
     if instance.instance_id.trim().len() == 0u64 || instance.pod_id.trim().len() == 0u64 {
         fail .EmptyIdentifier
