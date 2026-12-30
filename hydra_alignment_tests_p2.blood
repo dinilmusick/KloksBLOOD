@@ -60,7 +60,7 @@ test "hydra backblaze adapter full operations upload download versions delete mu
     let grant = svc.request_storage_grant(
         hydra_auth(), "backblaze", sel, "full_b2",
         ["listBuckets", "writeBuckets", "writeFiles", "readFiles", "listFiles", "deleteFiles"], 60000u64, .None, 1000u64,
-    )?.grant.unwrap()
+    )?.grant.get()?
     let resolver = svc.resolve_grant_for_provider(hydra_auth(), grant.grant_id, 1000u64)?
     let t = kloks_blood.provider_http.MockHttpTransport.new()
     t.enqueue_json(200u64, "{\"accountId\":\"acct_b2_1\",\"authorizationToken\":\"b2_tok\",\"apiInfo\":{\"storageApi\":{\"apiUrl\":\"https://api005.backblazeb2.com\",\"downloadUrl\":\"https://f005.backblazeb2.com\",\"recommendedPartSize\":100000000,\"absoluteMinimumPartSize\":5000000}}}")
