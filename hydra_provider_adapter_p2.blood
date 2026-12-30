@@ -1,0 +1,133 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// Backblaze B2 Provider Adapter (Part 1: Buckets, Upload, Download)
+// Delegates 100% of external provider communication to kloks_blood.backblaze.BackblazeService
+// using Pandora-issued scoped credential resolvers.
+
+pub fn backblaze_discover_buckets<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    owner_id: str,
+    account_id: str,
+    account_alias: str,
+    bucket_name_filter: Option<str>,
+    now_ms: u64,
+) -> Vec<HydraDiscoveredResource> fails { HydraProviderError } {
+    let resp = try {
+        svc.list_buckets(account_alias, bucket_name_filter, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let out: Vec<HydraDiscoveredResource> = Vec.new()
+    for b in resp.data {
+        out.push(HydraDiscoveredResource {
+            resource_id: "b2:${account_alias}:${b.bucketId}"
+            owner_id: owner_id.clone()
+            provider_family: "backblaze"
+            account_id: account_id.clone()
+            account_alias: account_alias.clone()
+            kind: .ObjectBucket
+            name: b.bucketName.clone()
+            namespace_ref: "${b.bucketId}:${b.bucketName}"
+            visibility: b.bucketType.clone()
+            detail: "b2_bucket_id=${b.bucketId}"
+        })
+    }
+    out
+}
+
+pub fn backblaze_create_bucket<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    owner_id: str,
+    account_id: str,
+    account_alias: str,
+    bucket_name: str,
+    bucket_type: str,
+    now_ms: u64,
+) -> HydraDiscoveredResource fails { HydraProviderError } {
+    if bucket_name.trim().is_empty() {
+        fail HydraProviderError.new(.InvalidInput, "backblaze", "bucket_name must not be empty", false)
+    }
+    let resp = try {
+        svc.create_bucket(account_alias, bucket_name, bucket_type, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let b = resp.data
+    HydraDiscoveredResource {
+        resource_id: "b2:${account_alias}:${b.bucketId}"
+        owner_id: owner_id.clone()
+        provider_family: "backblaze"
+        account_id: account_id.clone()
+        account_alias: account_alias.clone()
+        kind: .ObjectBucket
+        name: b.bucketName.clone()
+        namespace_ref: "${b.bucketId}:${b.bucketName}"
+        visibility: b.bucketType.clone()
+        detail: "b2_bucket_id=${b.bucketId}"
+    }
+}
+
+pub fn backblaze_upload_object<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    bucket_id: str,
+    file_name: str,
+    content_type: str,
+    content_sha1: str,
+    content: str,
+    now_ms: u64,
+) -> HydraObjectEntry fails { HydraProviderError } {
+    let url_resp = try {
+        svc.get_upload_url(account_alias, bucket_id, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let uploaded = try {
+        svc.upload_file(account_alias, url_resp.data, file_name, content_type, content_sha1, content, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let f = uploaded.data
+    HydraObjectEntry {
+        object_id: f.fileId.clone()
+        key: f.fileName.clone()
+        size_bytes: f.contentLength
+        content_type: f.contentType.clone()
+        checksum: f.contentSha1.clone()
+        version_id: .Some(f.fileId.clone())
+        updated_ms: f.uploadTimestamp
+    }
+}
+
+pub fn backblaze_download_object<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    bucket_name: str,
+    file_name: str,
+    now_ms: u64,
+) -> HydraDownloadedObject fails { HydraProviderError } {
+    let resp = try {
+        svc.download_file_by_name(account_alias, bucket_name, file_name, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let d = resp.data
+    HydraDownloadedObject {
+        key: d.file_name
+        content_type: d.content_type
+        checksum: d.content_sha1
+        body: d.body
+    }
+}
