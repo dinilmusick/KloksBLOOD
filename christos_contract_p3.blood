@@ -1,0 +1,154 @@
+namespace kloks_blood.christos_contract
+
+// Christos Contract Part 3: Clamping, Normalization, Episodic Retention,
+// and Deep-Clone Helpers.
+
+pub fn clamp_f64(val: f64, lo: f64, hi: f64) -> f64 {
+    if val < lo { return lo }
+    if val > hi { return hi }
+    val
+}
+
+pub fn round_n_f64(val: f64, scale: f64) -> f64 {
+    let scaled = val * scale
+    let rounded = if scaled >= 0.0f64 {
+        (scaled + 0.5f64).to_i64().to_f64()
+    } else {
+        (scaled - 0.5f64).to_i64().to_f64()
+    }
+    rounded / scale
+}
+
+pub fn clamp_mount_weight(raw: f64) -> f64 {
+    let clamped = clamp_f64(raw, MIN_MOUNT_WEIGHT, MAX_MOUNT_WEIGHT)
+    round_n_f64(clamped, 100.0f64)
+}
+
+pub fn clamp_mask_intensity(raw: f64) -> f64 {
+    let clamped = clamp_f64(raw, MIN_MASK_INTENSITY, MAX_MASK_INTENSITY)
+    round_n_f64(clamped, 100.0f64)
+}
+
+pub fn clamp_mask_radius(raw: f64) -> f64 {
+    let clamped = clamp_f64(raw, MIN_MASK_RADIUS, MAX_MASK_RADIUS)
+    round_n_f64(clamped, 100.0f64)
+}
+
+pub fn normalize_brain_mount(raw: BrainMount) -> BrainMount fails { ChristosError } {
+    let bid = raw.brain_id.trim()
+    if bid.len() == 0 {
+        fail ChristosError.new(.InvalidInput, "mount brain_id must not be empty", false)
+    }
+    let name = if raw.name.trim().len() > 0 { raw.name.trim() } else { bid }
+    let color = if raw.color.trim().len() > 0 { raw.color.trim() } else { "#E04819" }
+    let res: Option<f64> = match raw.resonance_score {
+        .Some(v) => .Some(round_n_f64(clamp_f64(v, 0.0f64, 1.0f64), 1000.0f64))
+        .None => .None
+    }
+    BrainMount {
+        brain_id: bid.clone()
+        name: name.clone()
+        color: color.clone()
+        op: raw.op
+        weight: clamp_mount_weight(raw.weight)
+        source: raw.source
+        resonance_score: res
+        mounted_at_ms: raw.mounted_at_ms
+    }
+}
+
+pub fn normalize_zone_mask(raw: SemanticZoneMask) -> SemanticZoneMask fails { ChristosError } {
+    let id = raw.id.trim()
+    if id.len() == 0 {
+        fail ChristosError.new(.InvalidInput, "mask id must not be empty", false)
+    }
+    let tags: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < raw.anchor_tags.len() && tags.len() < 16u64 {
+        let t = raw.anchor_tags[i].trim().lower()
+        if t.len() > 0 && !contains_str(tags, t) {
+            tags.push(t)
+        }
+        i = i + 1u64
+    }
+    let name = if raw.name.trim().len() > 0 { raw.name.trim() } else { "Zone Mask" }
+    let target: Option<str> = match raw.target_brain_id {
+        .Some(tb) => if tb.trim().len() > 0 { .Some(tb.trim().clone()) } else { .None }
+        .None => .None
+    }
+    SemanticZoneMask {
+        id: id.clone()
+        name: name.clone()
+        anchor_tags: tags
+        intensity: clamp_mask_intensity(raw.intensity)
+        radius: clamp_mask_radius(raw.radius)
+        invert: raw.invert
+        target_brain_id: target
+        enabled: raw.enabled
+        created_at_ms: raw.created_at_ms
+        updated_at_ms: raw.updated_at_ms
+    }
+}
+
+pub fn contains_str(items: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i] == needle { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn clone_f64_vec(items: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for i in 0..items.len() {
+        out.push(items[i])
+    }
+    move out
+}
+
+pub fn clone_mounts(items: Vec<BrainMount>) -> Vec<BrainMount> {
+    let out: Vec<BrainMount> = Vec.new()
+    for i in 0..items.len() {
+        out.push(BrainMount {
+            brain_id: items[i].brain_id.clone()
+            name: items[i].name.clone()
+            color: items[i].color.clone()
+            op: items[i].op
+            weight: items[i].weight
+            source: items[i].source
+            resonance_score: items[i].resonance_score
+            mounted_at_ms: items[i].mounted_at_ms
+        })
+    }
+    move out
+}
+
+pub fn clone_masks(items: Vec<SemanticZoneMask>) -> Vec<SemanticZoneMask> {
+    let out: Vec<SemanticZoneMask> = Vec.new()
+    for i in 0..items.len() {
+        out.push(SemanticZoneMask {
+            id: items[i].id.clone()
+            name: items[i].name.clone()
+            anchor_tags: kloks_blood.techne_contract.clone_str_vec(items[i].anchor_tags)
+            intensity: items[i].intensity
+            radius: items[i].radius
+            invert: items[i].invert
+            target_brain_id: kloks_blood.techne_contract.clone_opt_str(items[i].target_brain_id)
+            enabled: items[i].enabled
+            created_at_ms: items[i].created_at_ms
+            updated_at_ms: items[i].updated_at_ms
+        })
+    }
+    move out
+}
+
+pub fn is_within_episodic_retention(archived_at_ms: u64, now_ms: u64, retention_days: u64) -> bool {
+    let days = if retention_days == 0u64 { 1u64 } else { retention_days }
+    let window_ms = days * 86400000u64
+    if now_ms <= window_ms {
+        return true
+    }
+    let cutoff = now_ms - window_ms
+    archived_at_ms >= cutoff
+}
