@@ -1,0 +1,186 @@
+namespace kloks_blood.hydra_service
+
+// Storage Resource Discovery, Normalization & Unified Listing
+// Fixes the root cause of GitHub shards and Backblaze bucket assets not appearing in Hydra:
+// Discovered provider resources are fetched via Pandora-authorized provider services,
+// normalized into HydraDiscoveredResource + HydraShard records in HydraStore, and
+// Backblaze bucket objects are synced onto folder Main Heads for unified listing.
+
+pub fn HydraService.upsert_discovered_resource_and_shard<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    res: kloks_blood.hydra_provider_adapter.HydraDiscoveredResource,
+    storage_class: str,
+) -> () fails { HydraServiceError } {
+    let mut found = false
+    for mut existing in svc.discovered_resources {
+        if existing.resource_id == res.resource_id && existing.owner_id == res.owner_id {
+            existing.visibility = res.visibility.clone()
+            existing.detail = res.detail.clone()
+            found = true
+        }
+    }
+    if !found {
+        svc.discovered_resources.push(res.clone())
+    }
+    let existing_shard = svc.store.find_shard_idx(res.resource_id.clone())
+    if existing_shard is .None {
+        let shard = kloks_blood.hydra.HydraShard {
+            shard_id: res.resource_id.clone()
+            provider_family: res.provider_family.clone()
+            account_ref: "${res.account_id}:${res.account_alias}"
+            namespace_ref: res.namespace_ref.clone()
+            label: res.name.clone()
+            storage_class: storage_class
+            verified_total_bytes: .None
+            verified_used_bytes: .None
+        }
+        try {
+            svc.store.register_shard(shard)?
+        } catch {
+            e => fail map_hydra_domain_error(e)
+        }
+    }
+}
+
+fn acquire_provider_resolver<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    provider_id: str,
+    account_alias: str,
+    purpose: str,
+    scopes: Vec<str>,
+    now_ms: u64,
+) -> (str, kloks_blood.pandora_service.PandoraSingleGrantResolver) fails { HydraServiceError } {
+    let sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(account_alias.clone())
+    let access = svc.request_storage_grant(auth.clone(), provider_id, sel, purpose, scopes, 0u64, .None, now_ms)?
+    let grant = match access.grant {
+        .Some(g) => g
+        .None => fail HydraServiceError.new(.PandoraDenied, "Pandora returned no grant", .None, false)
+    }
+    let acct_id = match access.account {
+        .Some(a) => a.account_id
+        .None => grant.account_id.clone()
+    }
+    let resolver = svc.resolve_grant_for_provider(auth, grant.grant_id, now_ms)?
+    (acct_id, resolver)
+}
+
+pub fn HydraService.discover_and_register_backblaze_shards<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    account_alias: str,
+    bucket_name_filter: Option<str>,
+    move transport: T,
+    now_ms: u64,
+) -> Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource> fails { HydraServiceError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("listBuckets")
+    let (acct_id, resolver) = acquire_provider_resolver(
+        mut svc, auth.clone(), "backblaze", account_alias.clone(), "hydra_discover_b2_buckets", scopes, now_ms,
+    )?
+    let mut b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let found = try {
+        kloks_blood.hydra_provider_adapter.backblaze_discover_buckets(
+            mut b2, auth.owner_id, acct_id, account_alias, bucket_name_filter, now_ms,
+        )?
+    } catch {
+        e => fail map_provider_adapter_error(e)
+    }
+    for item in found {
+        svc.upsert_discovered_resource_and_shard(item.clone(), "object_b2")?
+    }
+    found
+}
+
+pub fn HydraService.sync_backblaze_bucket_assets<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    account_alias: str,
+    bucket_id: str,
+    folder_id: str,
+    prefix: Option<str>,
+    move transport: T,
+    now_ms: u64,
+) -> Vec<kloks_blood.hydra.HydraAsset> fails { HydraServiceError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("listBuckets")
+    scopes.push("listFiles")
+    let (_, resolver) = acquire_provider_resolver(
+        mut svc, auth.clone(), "backblaze", account_alias.clone(), "hydra_sync_b2_assets", scopes, now_ms,
+    )?
+    let mut b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let listing = try {
+        kloks_blood.hydra_provider_adapter.backblaze_list_objects(
+            mut b2, account_alias, bucket_id, .None, now_ms,
+        )?
+    } catch {
+        e => fail map_provider_adapter_error(e)
+    }
+    let synced: Vec<kloks_blood.hydra.HydraAsset> = Vec.new()
+    for obj in listing.objects {
+        let asset = kloks_blood.hydra.HydraAsset {
+            asset_id: obj.object_id.clone()
+            logical_path: obj.key.clone()
+            size_bytes: obj.size_bytes
+            content_checksum: obj.checksum.clone()
+            updated_ms: obj.updated_ms
+        }
+        try {
+            svc.store.write_asset_to_main_head(folder_id.clone(), auth.owner_id.clone(), asset.clone(), now_ms)?
+        } catch {
+            e => fail map_hydra_domain_error(e)
+        }
+        synced.push(asset)
+    }
+    synced
+}
+
+pub fn HydraService.discover_and_register_github_shards<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    move transport: T,
+    now_ms: u64,
+) -> Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource> fails { HydraServiceError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("repo")
+    let (acct_id, resolver) = acquire_provider_resolver(
+        mut svc, auth.clone(), "github", account_alias.clone(), "hydra_discover_github_shards", scopes, now_ms,
+    )?
+    let mut gh = kloks_blood.github.GitHubService.new(move transport, move resolver)
+    let found = try {
+        kloks_blood.hydra_provider_adapter.github_discover_repositories(
+            mut gh, auth.owner_id, acct_id, account_alias, page, now_ms,
+        )?
+    } catch {
+        e => fail map_provider_adapter_error(e)
+    }
+    for item in found {
+        svc.upsert_discovered_resource_and_shard(item.clone(), "git_repository")?
+    }
+    found
+}
