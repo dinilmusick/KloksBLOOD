@@ -155,7 +155,7 @@ test "hydra pandora scoped grant lifecycle expiry and revocation" {
         let _ = svc.request_storage_grant(hydra_auth(), "backblaze", bad_sel, "cross_owner", ["listBuckets"], 5000u64, .None, 1000u64)?
         false
     } catch {
-        _ => true
+        e => e.code == kloks_blood.hydra_service.HydraServiceErrorCode.AuthorizationDenied || e.code == kloks_blood.hydra_service.HydraServiceErrorCode.AccountNotFound
     }
     assert denied
 }
