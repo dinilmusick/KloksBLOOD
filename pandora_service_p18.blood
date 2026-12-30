@@ -1,0 +1,53 @@
+namespace kloks_blood.pandora_service
+
+priv fn verify_scm_or_storage_provider<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    mut verifier: KloksProviderVerifier<T>,
+    provider_id: str,
+    alias: str,
+    move transport: T,
+    move resolver: PandoraSingleGrantResolver,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+    if provider_id == "github" {
+        let svc = kloks_blood.github.GitHubService.new(move transport, move resolver)
+        let res = try svc.verify_account(alias, now_ms)
+        verifier.transport = .Some(move svc.client.transport)
+        return match res { .Ok(id) => id, .Err(e) => fail e }
+    }
+    if provider_id == "gitlab" {
+        let svc = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+        let res = try svc.verify_account(alias, now_ms)
+        verifier.transport = .Some(move svc.client.transport)
+        return match res { .Ok(id) => id, .Err(e) => fail e }
+    }
+    let svc = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let res = try svc.verify_account(alias, now_ms)
+    verifier.transport = .Some(move svc.client.transport)
+    match res { .Ok(id) => id, .Err(e) => fail e }
+}
+
+priv fn verify_cloud_platform_provider<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    mut verifier: KloksProviderVerifier<T>,
+    provider_id: str,
+    alias: str,
+    move transport: T,
+    move resolver: PandoraSingleGrantResolver,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+    if provider_id == "cloudflare" {
+        let svc = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+        let res = try svc.verify_account(alias, now_ms)
+        verifier.transport = .Some(move svc.client.transport)
+        return match res { .Ok(id) => id, .Err(e) => fail e }
+    }
+    if provider_id == "neon" {
+        let svc = kloks_blood.neon.NeonService.new(move transport, move resolver)
+        let res = try svc.verify_account(alias, now_ms)
+        verifier.transport = .Some(move svc.client.transport)
+        return match res { .Ok(id) => id, .Err(e) => fail e }
+    }
+    let svc = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+    let res = try svc.verify_account(alias, now_ms)
+    verifier.transport = .Some(move svc.client.transport)
+    match res { .Ok(id) => id, .Err(e) => fail e }
+}

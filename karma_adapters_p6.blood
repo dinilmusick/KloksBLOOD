@@ -1,0 +1,37 @@
+namespace kloks_blood.karma_adapters
+
+priv fn collect_github_artifacts<T: kloks_blood.provider_http.HttpTransport>(
+    mut gh: kloks_blood.github.GitHubService<T, kloks_blood.pandora_service.PandoraSingleGrantResolver>,
+    req: KarmaPollRequest,
+    repo_owner: str,
+    repo_name: str,
+    mut artifacts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord>,
+) {
+    let arts_vec: Vec<kloks_blood.github.GitHubArtifact> = try {
+        let ar = gh.list_artifacts(req.account_alias, repo_owner, repo_name, .None, req.now_ms)?
+        move ar.data
+    } catch {
+        kloks_blood.provider_contract.ProviderError { .. } => Vec.new()
+    }
+    for i in 0..arts_vec.len() {
+        let ga = arts_vec[i]
+        if !ga.expired {
+            artifacts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "gh-art-${ga.id}"
+                execution_id: req.execution_id.clone()
+                owner_id: req.owner_id.clone()
+                name: ga.name.clone()
+                storage_ref: if ga.archive_download_url.len() > 0u64 {
+                    ga.archive_download_url.clone()
+                } else {
+                    "github://artifacts/${ga.id}"
+                }
+                sha256_hex: make_synthetic_sha256("github:${ga.id}:${ga.name}:${ga.size_in_bytes}")
+                size_bytes: ga.size_in_bytes
+                media_type: "application/zip"
+                verified: true
+                created_at_ms: req.now_ms
+            })
+        }
+    }
+}

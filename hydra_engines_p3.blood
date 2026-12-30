@@ -1,5 +1,114 @@
 namespace kloks_blood.hydra_engines
 
+priv fn find_head_by_id(
+    heads: Vec<kloks_blood.hydra.HydraHead>,
+    head_id: str,
+) -> Option<kloks_blood.hydra.HydraHead> {
+    for h in heads {
+        if h.head_id == head_id {
+            return .Some(h.clone())
+        }
+    }
+    .None
+}
+
+priv fn record_adapter_sync_failure(
+    mut store: kloks_blood.hydra.HydraStore,
+    target_id: str,
+    target_head: kloks_blood.hydra.HydraHead,
+    resumed: bool,
+) -> HeadSyncOutcome fails { kloks_blood.hydra.HydraError } {
+    store.update_head_sync_record(
+        target_id, .Failed, target_head.version, target_head.checksum,
+        .None, .None, .Some("storage adapter sync failed"), target_head.checkpoint,
+    )?
+    HeadSyncOutcome {
+        head_id: target_id.clone()
+        sync_state: .Failed
+        synced_version: target_head.version
+        checksum: .None
+        transferred_assets: 0u64
+        resumed_from_checkpoint: resumed
+        error_message: .Some("storage adapter sync failed")
+    }
+}
+
+priv fn record_interrupted_sync_outcome(
+    mut store: kloks_blood.hydra.HydraStore,
+    folder_id: str,
+    main_head_id: str,
+    target_id: str,
+    target_head: kloks_blood.hydra.HydraHead,
+    target_ver: u64,
+    res: kloks_blood.hydra_adapter.TransferBatchResult,
+    resumed: bool,
+    now_ms: u64,
+) -> HeadSyncOutcome fails { kloks_blood.hydra.HydraError } {
+    let cp = kloks_blood.hydra.SyncCheckpoint {
+        folder_id: folder_id.clone()
+        source_head_id: main_head_id.clone()
+        target_head_id: target_id.clone()
+        target_version: target_ver
+        transferred_asset_count: res.transferred_count
+        total_asset_count: res.total_count
+        last_asset_id: res.last_asset_id.clone()
+        interrupted_at_ms: now_ms
+    }
+    store.update_head_sync_record(
+        target_id, .Interrupted, target_head.version, target_head.checksum,
+        .None, .None, res.error_message, .Some(move cp),
+    )?
+    HeadSyncOutcome {
+        head_id: target_id.clone()
+        sync_state: .Interrupted
+        synced_version: target_head.version
+        checksum: .None
+        transferred_assets: res.transferred_count
+        resumed_from_checkpoint: resumed
+        error_message: res.error_message.clone()
+    }
+}
+
+priv fn record_completed_sync_outcome(
+    mut store: kloks_blood.hydra.HydraStore,
+    target_id: str,
+    target_head: kloks_blood.hydra.HydraHead,
+    target_ver: u64,
+    expected_cs: str,
+    res: kloks_blood.hydra_adapter.TransferBatchResult,
+    resumed: bool,
+    now_ms: u64,
+) -> HeadSyncOutcome fails { kloks_blood.hydra.HydraError } {
+    if !option_str_eq(res.written_checksum, .Some(expected_cs.clone())) {
+        store.update_head_sync_record(
+            target_id, .Failed, target_head.version, res.written_checksum,
+            .None, .Some(now_ms), .Some("post-sync checksum verification failed"), .None,
+        )?
+        return HeadSyncOutcome {
+            head_id: target_id.clone()
+            sync_state: .Failed
+            synced_version: target_head.version
+            checksum: res.written_checksum.clone()
+            transferred_assets: res.transferred_count
+            resumed_from_checkpoint: resumed
+            error_message: .Some("post-sync checksum verification failed")
+        }
+    }
+    store.update_head_sync_record(
+        target_id, .Synced, target_ver, .Some(expected_cs.clone()),
+        .Some(now_ms), .Some(now_ms), .None, .None,
+    )?
+    HeadSyncOutcome {
+        head_id: target_id.clone()
+        sync_state: .Synced
+        synced_version: target_ver
+        checksum: .Some(expected_cs.clone())
+        transferred_assets: res.transferred_count
+        resumed_from_checkpoint: resumed
+        error_message: .None
+    }
+}
+
 priv fn sync_single_secondary<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
     mut store: kloks_blood.hydra.HydraStore,
     mut adapter: A,
@@ -16,13 +125,7 @@ priv fn sync_single_secondary<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
     let resumed = resume_from_index > 0u64
 
     let transfer_res: Option<kloks_blood.hydra_adapter.TransferBatchResult> = try {
-        let r = adapter.sync_head_from_snapshot(
-            target_id,
-            target_head.shard_ids,
-            snapshot,
-            resume_from_index,
-        )?
-        .Some(r)
+        .Some(adapter.sync_head_from_snapshot(target_id, target_head.shard_ids, snapshot, resume_from_index)?)
     } catch {
         kloks_blood.hydra_adapter.AdapterFault.TransientFailure => .None
         kloks_blood.hydra_adapter.AdapterFault.InterruptedTransfer => .None
@@ -32,102 +135,11 @@ priv fn sync_single_secondary<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
     }
 
     match transfer_res {
-        .None => {
-            store.update_head_sync_record(
-                target_id,
-                .Failed,
-                target_head.version,
-                target_head.checksum,
-                .None,
-                .None,
-                .Some("storage adapter sync failed"),
-                target_head.checkpoint,
-            )?
-            HeadSyncOutcome {
-                head_id: target_id
-                sync_state: .Failed
-                synced_version: target_head.version
-                checksum: .None
-                transferred_assets: 0u64
-                resumed_from_checkpoint: resumed
-                error_message: .Some("storage adapter sync failed")
-            }
-        }
-        .Some(res) => {
-            if !res.completed {
-                let cp = kloks_blood.hydra.SyncCheckpoint {
-                    folder_id: folder_id.clone()
-                    source_head_id: main_head_id.clone()
-                    target_head_id: target_id.clone()
-                    target_version: target_ver
-                    transferred_asset_count: res.transferred_count
-                    total_asset_count: res.total_count
-                    last_asset_id: res.last_asset_id
-                    interrupted_at_ms: now_ms
-                }
-                store.update_head_sync_record(
-                    target_id,
-                    .Interrupted,
-                    target_head.version,
-                    target_head.checksum,
-                    .None,
-                    .None,
-                    res.error_message,
-                    .Some(move cp),
-                )?
-                HeadSyncOutcome {
-                    head_id: target_id
-                    sync_state: .Interrupted
-                    synced_version: target_head.version
-                    checksum: .None
-                    transferred_assets: res.transferred_count
-                    resumed_from_checkpoint: resumed
-                    error_message: res.error_message
-                }
-            } else {
-                let written_ok = option_str_eq(res.written_checksum, .Some(expected_cs.clone()))
-                if !written_ok {
-                    store.update_head_sync_record(
-                        target_id,
-                        .Failed,
-                        target_head.version,
-                        res.written_checksum,
-                        .None,
-                        .Some(now_ms),
-                        .Some("post-sync checksum verification failed"),
-                        .None,
-                    )?
-                    HeadSyncOutcome {
-                        head_id: target_id
-                        sync_state: .Failed
-                        synced_version: target_head.version
-                        checksum: res.written_checksum
-                        transferred_assets: res.transferred_count
-                        resumed_from_checkpoint: resumed
-                        error_message: .Some("post-sync checksum verification failed")
-                    }
-                } else {
-                    store.update_head_sync_record(
-                        target_id,
-                        .Synced,
-                        target_ver,
-                        .Some(expected_cs.clone()),
-                        .Some(now_ms),
-                        .Some(now_ms),
-                        .None,
-                        .None,
-                    )?
-                    HeadSyncOutcome {
-                        head_id: target_id
-                        sync_state: .Synced
-                        synced_version: target_ver
-                        checksum: .Some(expected_cs)
-                        transferred_assets: res.transferred_count
-                        resumed_from_checkpoint: resumed
-                        error_message: .None
-                    }
-                }
-            }
+        .None => record_adapter_sync_failure(mut store, target_id, target_head, resumed)?
+        .Some(res) => if !res.completed {
+            record_interrupted_sync_outcome(mut store, folder_id, main_head_id, target_id, target_head, target_ver, res, resumed, now_ms)?
+        } else {
+            record_completed_sync_outcome(mut store, target_id, target_head, target_ver, expected_cs, res, resumed, now_ms)?
         }
     }
 }

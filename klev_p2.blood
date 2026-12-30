@@ -48,53 +48,12 @@ pub fn cleave_symmetric_span(
     let frag_idx = 0u64
 
     while frag_idx + 1u64 < cfg.fragment_count && cursor < total_length {
-        let ideal_f = target_step * (frag_idx + 1u64).to_f64()
-        let ideal = ideal_f.to_u64()
-        let chosen_pos = ideal
-        let chosen_rule: Option<str> = .None
-        let best_dist = search_window + 1.0f64
-
-        for i in 0..candidates.len() {
-            let p = candidates[i].position
-            if p <= cursor || p >= total_length {
-                continue
-            }
-            let diff = if p.to_f64() >= ideal_f {
-                p.to_f64() - ideal_f
-            } else {
-                ideal_f - p.to_f64()
-            }
-            if diff <= search_window {
-                let matched = match_best_rule(candidates[i], rules)
-                if matched is .Some(rid) {
-                    if diff < best_dist {
-                        best_dist = diff
-                        chosen_pos = p
-                        chosen_rule = .Some(rid)
-                    }
-                }
-            }
-        }
-
-        if chosen_pos <= cursor {
-            chosen_pos = cursor + 1u64
-        }
-        if chosen_pos > total_length {
-            chosen_pos = total_length
-        }
-
-        let reason = match chosen_rule {
-            .Some(_) => "symmetric_rule_match"
-            .None => if cfg.allow_rule_fallback { "symmetric_fallback" } else { "symmetric_exact" }
-        }
-        out.push(KlevFragmentSpan {
-            index: frag_idx
-            start: cursor
-            end: chosen_pos
-            reason: reason
-            matched_rule_id: chosen_rule
-        })
-        cursor = chosen_pos
+        let span = build_symmetric_span(
+            frag_idx, cursor, total_length, target_step, search_window, cfg.allow_rule_fallback, candidates, rules,
+        )
+        let next_cursor = span.end
+        out.push(move span)
+        cursor = next_cursor
         frag_idx += 1u64
     }
 
