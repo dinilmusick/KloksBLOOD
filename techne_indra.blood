@@ -1,0 +1,196 @@
+namespace kloks_blood.techne_indra
+
+// First-Class Techne Indra Workflow Node (Part 1):
+// Typed input/output contracts, structured-output schema encoding, and
+// Indra profile/operation parsing. All model selection, ranking, Gravity
+// routing, and inference remain strictly owned by kloks_blood.indra_service.
+
+pub const TECHNE_INDRA_ADAPTER_ID: str = "indra.inference.v1"
+pub const TECHNE_INDRA_NODE_KIND: str = "indra"
+pub const TECHNE_INDRA_CONTRACT: str = "indra.v1"
+
+@derive(Show)
+pub struct IndraNodeInputSpec {
+    pub prompt: str
+    pub system_prompt: Option<str>
+    pub context: Option<str>
+    pub input_data: Option<str>
+    pub max_tokens: u64
+    pub operation_class: kloks_blood.indra_contract.IndraOperationClass
+    pub profile: kloks_blood.indra_contract.RankingProfile
+    pub requirement: kloks_blood.indra_contract.IntelligenceRequirement
+    pub allow_cloud: bool
+    pub allow_local: bool
+    pub preferred_provider_id: Option<str>
+    pub allow_fallback: bool
+    pub stream: bool
+    pub account_alias: Option<str>
+    pub timeout_ms: Option<u64>
+    pub structured_output_schema: Option<kloks_blood.indra_contract.StructuredOutputSchema>
+}
+
+@derive(Show)
+pub struct IndraNodeOutput {
+    pub output_text: str
+    pub structured_output: Option<kloks_blood.indra_contract.ValidatedStructuredOutput>
+    pub model_id: str
+    pub provider_id: str
+    pub instance_id: Option<str>
+    pub ranking: Vec<kloks_blood.indra_contract.ScoreBreakdown>
+    pub observability: kloks_blood.indra_contract.IndraObservabilityRecord
+    pub request_id: str
+    pub execution_status: str
+}
+
+pub fn parse_ranking_profile(raw: str) -> kloks_blood.indra_contract.RankingProfile {
+    let norm = raw.trim().lower()
+    if norm == "coding" { return .Coding }
+    if norm == "complex_reasoning" || norm == "complexreasoning" || norm == "reasoning" { return .ComplexReasoning }
+    if norm == "fast_chat" || norm == "fastchat" || norm == "fast" { return .FastChat }
+    if norm == "mathematical" || norm == "math" { return .Mathematical }
+    if norm == "low_cost" || norm == "lowcost" || norm == "cheap" { return .LowCost }
+    if norm == "multimodal" { return .Multimodal }
+    .Balanced
+}
+
+pub fn ranking_profile_name(p: kloks_blood.indra_contract.RankingProfile) -> str {
+    match p {
+        .Coding => "coding"
+        .ComplexReasoning => "complex_reasoning"
+        .FastChat => "fast_chat"
+        .Mathematical => "mathematical"
+        .LowCost => "low_cost"
+        .Multimodal => "multimodal"
+        .Balanced => "balanced"
+    }
+}
+
+pub fn parse_operation_class(raw: str, op_name: str) -> kloks_blood.indra_contract.IndraOperationClass {
+    let norm = raw.trim().lower()
+    if norm == "decision" { return .Decision }
+    if norm == "generation" { return .Generation }
+    let op = op_name.trim().lower()
+    if op == "decide" || op == "classify" { return .Decision }
+    .Generation
+}
+
+pub fn parse_bool_opt(raw: Option<str>, default_val: bool) -> bool {
+    match raw {
+        .Some(v) => {
+            let n = v.trim().lower()
+            if n == "true" || n == "1" || n == "yes" { return true }
+            if n == "false" || n == "0" || n == "no" { return false }
+            default_val
+        }
+        .None => default_val
+    }
+}
+
+pub fn parse_u64_opt(raw: Option<str>, default_val: u64) -> u64 {
+    match raw {
+        .Some(v) => {
+            let parsed: Option<u64> = try std.num.parse_u64(v.trim())
+            match parsed { .Some(n) => n, .None => default_val }
+        }
+        .None => default_val
+    }
+}
+
+pub fn parse_f64_opt(raw: Option<str>, default_val: f64) -> f64 {
+    match raw {
+        .Some(v) => {
+            let parsed: Option<u64> = try std.num.parse_u64(v.trim())
+            match parsed { .Some(n) => n.to_f64(), .None => default_val }
+        }
+        .None => default_val
+    }
+}
+
+/// Encodes structured output field specs into compact deterministic format:
+/// "name:type:required;name2:type2:optional"
+pub fn encode_structured_fields(
+    fields: Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec>,
+) -> str {
+    let out = ""
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let tname = f.field_type.json_type_name()
+        let req_str = if f.required { "required" } else { "optional" }
+        if i > 0u64 { out.push(";") }
+        out.push("${f.name}:${tname}:${req_str}")
+    }
+    out
+}
+
+pub fn decode_structured_fields(
+    encoded: str,
+) -> Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec> {
+    let out: Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec> = Vec.new()
+    let trimmed = encoded.trim()
+    if trimmed.len() == 0u64 { return move out }
+    let parts = trimmed.split(";")
+    for i in 0..parts.len() {
+        let item = parts[i].trim()
+        if item.len() == 0u64 { continue }
+        let segs = item.split(":")
+        if segs.len() >= 1u64 {
+            let fname = segs[0].trim().clone()
+            let ftype = if segs.len() >= 2u64 {
+                kloks_blood.indra_contract.StructuredFieldType.from_name(segs[1])
+            } else {
+                kloks_blood.indra_contract.StructuredFieldType.String
+            }
+            let is_req = if segs.len() >= 3u64 {
+                segs[2].trim().lower() != "optional"
+            } else {
+                true
+            }
+            if fname.len() > 0u64 {
+                out.push(kloks_blood.indra_contract.StructuredOutputFieldSpec {
+                    name: fname
+                    field_type: ftype
+                    required: is_req
+                    description: ""
+                })
+            }
+        }
+    }
+    move out
+}
+
+pub fn IndraNodeInputSpec.to_node_config(
+    spec: IndraNodeInputSpec,
+) -> Vec<kloks_blood.techne_contract.KeyValueEntry> {
+    let cfg: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "prompt", value: spec.prompt.clone() })
+    if spec.system_prompt is .Some(sp) {
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "system_prompt", value: sp.clone() })
+    }
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "max_tokens", value: "${spec.max_tokens}" })
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "profile", value: ranking_profile_name(spec.profile) })
+    let op_str = match spec.operation_class { .Decision => "decision", .Generation => "generation" }
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "operation_class", value: op_str })
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "allow_cloud", value: "${spec.allow_cloud}" })
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "allow_local", value: "${spec.allow_local}" })
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "allow_fallback", value: "${spec.allow_fallback}" })
+    cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "stream", value: "${spec.stream}" })
+    if spec.preferred_provider_id is .Some(pp) {
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "preferred_provider_id", value: pp.clone() })
+    }
+    if spec.account_alias is .Some(aa) {
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "account_alias", value: aa.clone() })
+    }
+    if spec.timeout_ms is .Some(tm) {
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "timeout_ms", value: "${tm}" })
+    }
+    if spec.structured_output_schema is .Some(sc) {
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "require_structured_output", value: "true" })
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "structured_schema_name", value: sc.schema_name.clone() })
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "structured_schema_fields", value: encode_structured_fields(sc.fields) })
+        cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "structured_schema_strict", value: "${sc.strict}" })
+        if sc.raw_json_schema is .Some(raw) {
+            cfg.push(kloks_blood.techne_contract.KeyValueEntry { key: "structured_schema_raw", value: raw.clone() })
+        }
+    }
+    move cfg
+}
