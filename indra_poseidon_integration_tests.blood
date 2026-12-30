@@ -128,60 +128,45 @@ priv fn build_pandora_resolver() -> kloks_blood.provider_contract.MockPandoraRes
     resolver
 }
 
+priv fn make_req(
+    req_id: str,
+    profile: kloks_blood.indra_contract.RankingProfile,
+    prompt: str,
+    stream: bool,
+    max_tokens: u64,
+) -> kloks_blood.indra_contract.IndraInferenceRequest {
+    kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: req_id
+        operation_class: .Generation
+        profile: profile
+        prompt: prompt
+        system_prompt: .None
+        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+        preferred_provider_id: .None
+        allow_cloud: true
+        allow_local: true
+        allow_fallback: true
+        stream: stream
+        max_tokens: max_tokens
+        account_alias: .Some("prod-gemini")
+        caller_id: "app-1"
+        poseidon_auth_token: .None
+        now_ms: 10000u64
+    }
+}
+
 test "indra discovers multiple poseidon instances and routes local vs cloud via gravity" {
     let svc = kloks_blood.indra_service.IndraService.new(.HighestScore)
     svc.register_cloud_model(build_gemini_model())
     svc.register_poseidon_instance(build_poseidon_node("mac-1", "llama3-8b", 60.0f64)?)?
     svc.register_poseidon_instance(build_poseidon_node("gpu-2", "qwen2.5-coder-7b", 95.0f64)?)?
-
     let cat = svc.discover_catalogue(10000u64)
     assert cat.len() == 3u64
-
     let resolver = build_pandora_resolver()
-
-    // 1) LowCost profile should pick zero-cost local Poseidon model via Gravity
-    let low_cost_req = kloks_blood.indra_contract.IndraInferenceRequest {
-        request_id: "req-lowcost"
-        operation_class: .Generation
-        profile: .LowCost
-        prompt: "Summarize this log"
-        system_prompt: .None
-        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
-        preferred_provider_id: .None
-        allow_cloud: true
-        allow_local: true
-        allow_fallback: true
-        stream: false
-        max_tokens: 128u64
-        account_alias: .Some("prod-gemini")
-        caller_id: "app-1"
-        poseidon_auth_token: .None
-        now_ms: 10000u64
-    }
-    let local_resp = svc.infer(resolver, low_cost_req)?
+    let local_resp = svc.infer(resolver, make_req("req-lowcost", .LowCost, "Summarize this log", false, 128u64))?
     assert local_resp.provider_id == "poseidon"
     assert local_resp.observability.estimated_cost_usd == 0.0f64
-
-    // 2) Coding profile should pick verified high-coding cloud Gemini via Gravity + Pandora
-    let coding_req = kloks_blood.indra_contract.IndraInferenceRequest {
-        request_id: "req-coding"
-        operation_class: .Generation
-        profile: .Coding
-        prompt: "Design a distributed consensus engine"
-        system_prompt: .None
-        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
-        preferred_provider_id: .None
-        allow_cloud: true
-        allow_local: true
-        allow_fallback: true
-        stream: true
-        max_tokens: 256u64
-        account_alias: .Some("prod-gemini")
-        caller_id: "app-1"
-        poseidon_auth_token: .None
-        now_ms: 10000u64
-    }
-    let cloud_resp = svc.infer(resolver, coding_req)?
+    let cloud_resp = svc.infer(resolver, make_req("req-coding", .Coding, "Design a distributed consensus engine", true, 256u64))?
     assert cloud_resp.provider_id == "google_gemini"
     assert cloud_resp.streamed
     assert svc.observability_log.len() == 2u64
@@ -192,26 +177,7 @@ test "indra falls back to healthy poseidon or cloud when primary poseidon fails"
     svc.register_cloud_model(build_gemini_model())
     svc.register_poseidon_instance(build_poseidon_node("gpu-fail", "qwen2.5-coder-7b", 95.0f64)?)?
     svc.poseidon_cluster.set_instance_health("gpu-fail", .Offline)?
-
     let resolver = build_pandora_resolver()
-    let req = kloks_blood.indra_contract.IndraInferenceRequest {
-        request_id: "req-failover"
-        operation_class: .Generation
-        profile: .LowCost
-        prompt: "Run fallback test"
-        system_prompt: .None
-        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
-        preferred_provider_id: .None
-        allow_cloud: true
-        allow_local: true
-        allow_fallback: true
-        stream: false
-        max_tokens: 64u64
-        account_alias: .Some("prod-gemini")
-        caller_id: "app-1"
-        poseidon_auth_token: .None
-        now_ms: 10000u64
-    }
-    let resp = svc.infer(resolver, req)?
+    let resp = svc.infer(resolver, make_req("req-failover", .LowCost, "Run fallback test", false, 64u64))?
     assert resp.provider_id == "google_gemini"
 }
