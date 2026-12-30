@@ -1,0 +1,108 @@
+namespace kloks_blood.techne_dispatch
+
+// Gravity Placement Integration & Karma Workload Submission Integration.
+// Techne delegates placement selection to Gravity and workload validation/envelope
+// construction to Karma without reimplementing either scheduler or runtime.
+
+pub fn select_worker_via_gravity(
+    candidates: Vec<WorkerComputeCandidate>,
+    now_ms: u64,
+) -> Option<str> fails { kloks_blood.techne_contract.TechneError } {
+    if candidates.len() == 0u64 {
+        return .None
+    }
+    let engine = try {
+        kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed,
+            "Gravity compute router init failed: ${err}",
+            true,
+        )
+    }
+    let magni_items: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    let i: u64 = 0u64
+    while i < candidates.len() {
+        let c = candidates[i]
+        let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "reliability", value: .NumberVal(c.reliability) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .NumberVal(c.cost) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(c.latency) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(c.healthy) })
+        magni_items.push(kloks_blood.gravity.MagniCandidate {
+            id: c.worker_id.clone()
+            attrs: attrs
+        })
+        i = i + 1u64
+    }
+    let route_res = try {
+        kloks_blood.gravity.GravityEngine.route(mut engine, magni_items, now_ms.to_f64())?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed,
+            "Gravity routing failed: ${err}",
+            true,
+        )
+    }
+    match route_res.routing.selected {
+        .Some(sel) => .Some(sel.id.clone())
+        .None => .None
+    }
+}
+
+pub fn build_karma_chunk_submission(
+    chunk: WorkflowChunk,
+    dispatch: WorkflowDispatchRecord,
+    credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>,
+) -> kloks_blood.karma_contract.WorkloadSubmission fails { kloks_blood.techne_contract.TechneError } {
+    let scopes: Vec<str> = match credential_ref {
+        .Some(cref) => kloks_blood.techne_contract.clone_str_vec(cref.scopes)
+        .None => kloks_blood.techne_contract.clone_str_vec(chunk.required_scopes)
+    }
+    let env_payload = "protocol=${kloks_blood.techne_contract.TECHNE_DISTRIBUTED_PROTOCOL};run=${chunk.run_id};chunk=${chunk.chunk_id};dispatch=${dispatch.dispatch_id};fencing=${dispatch.fencing_token}"
+    let routing = kloks_blood.karma_contract.KarmaRoutingConstraints {
+        preferred_provider: kloks_blood.techne_contract.clone_opt_str(dispatch.gravity_target_id)
+        preferred_family: .None
+        preferred_account_alias: .None
+        excluded_providers: Vec.new()
+        repo_owner: .None
+        repo_name: .None
+        git_ref: .None
+        workflow_id: .Some(chunk.workflow_id.clone())
+        project_ref: .None
+        fmrl_explicit_approved: false
+        fmrl_account_alias: .None
+    }
+    let sub = kloks_blood.karma_contract.WorkloadSubmission {
+        auth: kloks_blood.karma_contract.KarmaCallerAuth {
+            service_id: "techne.v1"
+            owner_id: chunk.owner_id.clone()
+            auth_token: "techne-internal-token"
+        }
+        idempotency_key: .Some(dispatch.attempt_idempotency_key.clone())
+        workload_kind: .Script
+        runtime: "blood-techne-worker"
+        entrypoint: "techne_chunk_runner"
+        source_code: .Some(env_payload)
+        input_refs: Vec.new()
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements.standard()
+        env_vars: Vec.new()
+        secret_refs: Vec.new()
+        required_provider_scopes: scopes
+        expected_artifacts: Vec.new()
+        timeout_ms: chunk.timeout_ms
+        async_preferred: true
+        max_retries: chunk.max_attempts
+        routing: routing
+    }
+    try {
+        kloks_blood.karma_contract.validate_workload_submission(sub)?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed,
+            "Karma rejected constructed chunk workload submission: ${err}",
+            false,
+        )
+    }
+    sub
+}
