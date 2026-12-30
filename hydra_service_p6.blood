@@ -134,7 +134,7 @@ pub fn HydraService.consume_karma_result<
     } catch {
         e => fail HydraServiceError.new(.KarmaExecutionError, "${e.message}", .None, e.retryable)
     }
-    for mut job in svc.compute_jobs {
+    for job in mut svc.compute_jobs {
         if job.execution_id == execution_id && job.owner_id == owner_id {
             job.status = "${exec.state}"
             job.artifact_count = artifacts.len()
