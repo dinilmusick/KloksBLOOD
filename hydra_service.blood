@@ -1,0 +1,194 @@
+namespace kloks_blood.hydra_service
+
+// Hydra Service Alignment Layer (kloks_blood.hydra_service)
+// Connects Hydra's existing Folder->Head->Shard domain (kloks_blood.hydra),
+// engines (kloks_blood.hydra_engines), and Hydrive compat layer (kloks_blood.hydrive)
+// to KloksBLOOD's independent services:
+// - Pandora (account discovery & scoped credential grants — zero credentials stored in Hydra)
+// - Gravity (storage resource & mirror selection — zero duplicated routing algorithms)
+// - Independent Provider Services (via kloks_blood.hydra_provider_adapter)
+// - Karma (generalized computational workloads ONLY — routine storage ops rejected)
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HydraServiceErrorCode {
+    DomainError
+    ProviderError
+    PandoraDenied
+    PandoraGrantInvalid
+    GravityRoutingError
+    NoCompatibleStorageResource
+    ProviderDiversityViolation
+    KarmaExecutionError
+    RoutineStorageRejectedFromKarma
+    OwnerIsolationViolation
+    InvalidInput
+}
+
+@derive(Show, std.Json)
+pub struct HydraServiceError {
+    pub code: HydraServiceErrorCode
+    pub message: str
+    pub provider_family: Option<str>
+    pub retryable: bool
+}
+
+pub fn HydraServiceError.new(
+    code: HydraServiceErrorCode,
+    message: str,
+    provider_family: Option<str>,
+    retryable: bool,
+) -> HydraServiceError {
+    HydraServiceError {
+        code: code
+        message: message
+        provider_family: provider_family
+        retryable: retryable
+    }
+}
+
+@derive(Show, std.Json)
+pub struct HydraStorageCandidate {
+    pub candidate_id: str
+    pub owner_id: str
+    pub provider_family: str
+    pub account_id: str
+    pub account_alias: str
+    pub resource_id: str
+    pub namespace_ref: str
+    pub storage_class: str
+    pub healthy: bool
+    pub available_bytes: u64
+    pub total_bytes: u64
+    pub durability_score: f64
+    pub latency_score: f64
+    pub cost_score: f64
+    pub supports_versioning: bool
+    pub supports_multipart: bool
+}
+
+@derive(Show, std.Json)
+pub struct HydraStorageSelectionRequest {
+    pub owner_id: str
+    pub folder_id: Option<str>
+    pub required_bytes: u64
+    pub exclude_provider_families: Vec<str>
+    pub preferred_provider_family: Option<str>
+    pub preferred_account_alias: Option<str>
+    pub require_versioning: bool
+    pub require_multipart: bool
+    pub required_storage_class: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct HydraStorageSelectionResult {
+    pub selected_candidate_id: str
+    pub provider_family: str
+    pub account_id: str
+    pub account_alias: str
+    pub resource_id: str
+    pub namespace_ref: str
+    pub gravity_score: f64
+    pub eligible_count: u64
+    pub reason: str
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HydraComputeTaskKind {
+    BulkDataTransformation
+    BulkDataProcessing
+    DataAnalysis
+    ComputationalIntegrityVerification
+    ArchiveProcessing
+}
+
+@derive(Show, std.Json)
+pub struct HydraComputeRequest {
+    pub folder_id: str
+    pub operation_label: str
+    pub task_kind: HydraComputeTaskKind
+    pub runtime: str
+    pub entrypoint: str
+    pub source_code: Option<str>
+    pub input_asset_paths: Vec<str>
+    pub timeout_ms: u64
+    pub idempotency_key: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct HydraComputeJobRecord {
+    pub job_id: str
+    pub execution_id: str
+    pub owner_id: str
+    pub folder_id: str
+    pub task_kind: HydraComputeTaskKind
+    pub status: str
+    pub artifact_count: u64
+    pub submitted_ms: u64
+    pub updated_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct HydraBackupRecord {
+    pub backup_id: str
+    pub owner_id: str
+    pub folder_id: str
+    pub source_head_id: str
+    pub target_head_id: str
+    pub version: u64
+    pub manifest_checksum: str
+    pub created_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct HydraRecoveryRecord {
+    pub recovery_id: str
+    pub owner_id: str
+    pub folder_id: str
+    pub backup_id: str
+    pub restored_head_id: str
+    pub restored_version: u64
+    pub verified_checksum: str
+    pub completed_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct HydraUnifiedListing {
+    pub owner_id: str
+    pub resources: Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource>
+    pub shard_ids: Vec<str>
+    pub asset_count: u64
+}
+
+/// Builds a storage-domain GravityEngine using kloks_blood.gravity.
+pub fn build_default_storage_gravity(
+    mode: kloks_blood.gravity.YangZRoutingMode,
+) -> kloks_blood.gravity.GravityEngine fails { kloks_blood.gravity.GravityError } {
+    let fields: Vec<kloks_blood.gravity.MagniFieldDef> = Vec.new()
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "durability", min_val: 0.0f64, max_val: 1.0f64, weight: 0.35f64,
+        clamp: true, default_score: .Some(0.5f64),
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "capacity", min_val: 0.0f64, max_val: 1.0f64, weight: 0.25f64,
+        clamp: true, default_score: .Some(0.5f64),
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "latency", min_val: 0.0f64, max_val: 1.0f64, weight: 0.20f64,
+        clamp: true, default_score: .Some(0.5f64),
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "cost", min_val: 0.0f64, max_val: 1.0f64, weight: 0.10f64,
+        clamp: true, default_score: .Some(0.5f64),
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.BooleanField {
+        name: "healthy", true_score: 1.0f64, false_score: 0.0f64, weight: 0.10f64,
+        default_score: .None,
+    })
+    let scorer = kloks_blood.gravity.MagniScorer.new(move fields)?
+    let router = kloks_blood.gravity.YangZRouter.new(
+        mode, kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+        kloks_blood.gravity.YangZFallbackConfig.none(),
+    )?
+    let cutoff = kloks_blood.gravity.MagniCutoff.new(0.20f64, .Above, true)?
+    kloks_blood.gravity.GravityEngine.new(move scorer, move router, .Some(cutoff))
+}
