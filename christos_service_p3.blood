@@ -1,0 +1,183 @@
+namespace kloks_blood.christos_service
+
+// Christos Brain Service Part 3: Semantic Zone Masks, Distortion Updates,
+// Composed Fabric Evaluation, Archiving, and 30-Day Episodic History / Restore.
+
+pub fn ChristosService.upsert_zone_mask<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    mask: kloks_blood.christos_contract.SemanticZoneMask,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    let norm = kloks_blood.christos_contract.normalize_zone_mask(mask)?
+    let existing_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < brain.masks.len() {
+        if brain.masks[i].id == norm.id { existing_idx = .Some(i); break }
+        i = i + 1u64
+    }
+    match existing_idx {
+        .Some(idx) => { brain.masks[idx] = norm }
+        .None => { brain.masks.push(norm) }
+    }
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    svc.store.save_brain(brain, .Some(expected_rev))?
+}
+
+pub fn ChristosService.remove_zone_mask<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    mask_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    let next: Vec<kloks_blood.christos_contract.SemanticZoneMask> = Vec.new()
+    let i: u64 = 0u64
+    while i < brain.masks.len() {
+        let m = brain.masks[i]
+        if m.id != mask_id {
+            next.push(kloks_blood.christos_contract.SemanticZoneMask {
+                id: m.id.clone(), name: m.name.clone(),
+                anchor_tags: kloks_blood.techne_contract.clone_str_vec(m.anchor_tags),
+                intensity: m.intensity, radius: m.radius, invert: m.invert,
+                target_brain_id: kloks_blood.techne_contract.clone_opt_str(m.target_brain_id),
+                enabled: m.enabled, created_at_ms: m.created_at_ms, updated_at_ms: m.updated_at_ms,
+            })
+        }
+        i = i + 1u64
+    }
+    brain.masks = next
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    svc.store.save_brain(brain, .Some(expected_rev))?
+}
+
+pub fn ChristosService.set_brain_distortion<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    distortion: kloks_blood.christos_contract.SparseDistortionDelta,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    brain.distortion = kloks_blood.christos_contract.clone_distortion(distortion)
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    svc.store.save_brain(brain, .Some(expected_rev))?
+}
+
+pub fn ChristosService.compose_brain_fabric<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_semantic.ComposedSemanticFabric fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let inputs: Vec<kloks_blood.christos_semantic.MountedDistortionInput> = Vec.new()
+    let i: u64 = 0u64
+    while i < brain.mounts.len() {
+        let m = brain.mounts[i]
+        match svc.store.get_brain(m.brain_id)? {
+            .Some(mb) => {
+                if mb.owner_id == caller.owner_id && mb.status == .Active {
+                    inputs.push(kloks_blood.christos_semantic.MountedDistortionInput {
+                        brain_id: mb.brain_id.clone()
+                        op: m.op
+                        weight: m.weight
+                        distortion: kloks_blood.christos_contract.clone_distortion(mb.distortion)
+                    })
+                }
+            }
+            .None => ()
+        }
+        i = i + 1u64
+    }
+    kloks_blood.christos_semantic.compose_brain_distortions(brain.distortion, inputs, brain.masks)
+}
+
+pub fn ChristosService.archive_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    snapshot_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.EpisodicSnapshot fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    brain.status = .Archived
+    brain.archived_at_ms = .Some(now_ms)
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    let saved = svc.store.save_brain(brain, .Some(expected_rev))?
+    let snap = kloks_blood.christos_contract.EpisodicSnapshot {
+        snapshot_id: snapshot_id.clone()
+        owner_id: caller.owner_id.clone()
+        source_brain_id: saved.brain_id.clone()
+        label: "archived:${saved.name}"
+        brain: saved
+        archived_at_ms: now_ms
+    }
+    svc.store.save_episodic_snapshot(snap)?
+}
+
+pub fn ChristosService.restore_from_snapshot<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    snapshot_id: str,
+    new_brain_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let snap = match svc.store.get_episodic_snapshot(snapshot_id)? {
+        .Some(s) => s
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, snapshot_id, "episodic snapshot not found", false)
+    }
+    if snap.owner_id != caller.owner_id {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.OwnerMismatch, snapshot_id, "snapshot belongs to another owner", false)
+    }
+    if !kloks_blood.christos_contract.is_within_episodic_retention(snap.archived_at_ms, now_ms, kloks_blood.christos_contract.EPISODIC_RETENTION_DAYS) {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.BrainExpired, snapshot_id, "episodic snapshot exceeded 30-day retention", false)
+    }
+    if svc.store.get_brain(new_brain_id)? is .Some {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.AlreadyExists, new_brain_id, "restored brain_id already exists", false)
+    }
+    let restored = kloks_blood.christos_contract.clone_brain(snap.brain)
+    restored.brain_id = new_brain_id.clone()
+    restored.status = .Active
+    restored.archived_at_ms = .None
+    restored.expires_at_ms = .None
+    restored.revision = 1u64
+    restored.updated_at_ms = now_ms
+    restored.provenance.push("restored_from:${snapshot_id}")
+    svc.store.save_brain(restored, .Some(0u64))?
+}
