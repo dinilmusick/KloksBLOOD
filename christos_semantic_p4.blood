@@ -1,0 +1,193 @@
+namespace kloks_blood.christos_semantic
+
+// Christos Semantic Kernel Part 4: Sparse 64D Distortion Composition,
+// Brain Algebra (add/subtract, weight, target & global zone masks),
+// and 64D Brain Resonance Scoring.
+
+@derive(Show, std.Json)
+pub struct MountedDistortionInput {
+    pub brain_id: str
+    pub op: kloks_blood.christos_contract.MountOp
+    pub weight: f64
+    pub distortion: kloks_blood.christos_contract.SparseDistortionDelta
+}
+
+@derive(Show, std.Json)
+pub struct ComposedSemanticFabric {
+    pub dims: u64
+    pub effective_vectors: Vec<kloks_blood.christos_contract.TagDelta64>
+    pub composed_delta: kloks_blood.christos_contract.SparseDistortionDelta
+    pub mount_count: u64
+    pub active_mask_count: u64
+}
+
+@derive(Show, std.Json)
+pub struct BrainResonanceResult {
+    pub brain_id: str
+    pub score: f64
+    pub threshold: f64
+    pub meets_threshold: bool
+    pub recommended_weight: f64
+    pub matched_tags: Vec<str>
+}
+
+priv fn find_tag_delta(deltas: Vec<kloks_blood.christos_contract.TagDelta64>, slug: str) -> Option<Vec<f64>> {
+    let i: u64 = 0u64
+    while i < deltas.len() {
+        if deltas[i].slug == slug && deltas[i].delta.len() == 64u64 {
+            return .Some(kloks_blood.christos_contract.clone_f64_vec(deltas[i].delta))
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn filter_masks_for_target(
+    masks: Vec<kloks_blood.christos_contract.SemanticZoneMask>,
+    target_id: Option<str>,
+) -> Vec<kloks_blood.christos_contract.SemanticZoneMask> {
+    let out: Vec<kloks_blood.christos_contract.SemanticZoneMask> = Vec.new()
+    let i: u64 = 0u64
+    while i < masks.len() {
+        let m = masks[i]
+        if m.enabled && m.anchor_tags.len() > 0u64 {
+            let matches = match (target_id, m.target_brain_id) {
+                (.None, .None) => true
+                (.Some(tid), .Some(mtid)) => tid == mtid
+                _ => false
+            }
+            if matches {
+                out.push(kloks_blood.christos_contract.SemanticZoneMask {
+                    id: m.id.clone()
+                    name: m.name.clone()
+                    anchor_tags: kloks_blood.techne_contract.clone_str_vec(m.anchor_tags)
+                    intensity: m.intensity
+                    radius: m.radius
+                    invert: m.invert
+                    target_brain_id: kloks_blood.techne_contract.clone_opt_str(m.target_brain_id)
+                    enabled: m.enabled
+                    created_at_ms: m.created_at_ms
+                    updated_at_ms: m.updated_at_ms
+                })
+            }
+        }
+        i = i + 1u64
+    }
+    move out
+}
+
+priv fn collect_touched_tags(
+    local_delta: kloks_blood.christos_contract.SparseDistortionDelta,
+    mounts: Vec<MountedDistortionInput>,
+) -> Vec<str> {
+    let tags: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < local_delta.tag_deltas.len() {
+        let s = normalize_semantic_slug(local_delta.tag_deltas[i].slug)
+        if s.len() > 0u64 && !kloks_blood.christos_contract.contains_str(tags, s) { tags.push(s) }
+        i = i + 1u64
+    }
+    let m: u64 = 0u64
+    while m < mounts.len() {
+        let j: u64 = 0u64
+        while j < mounts[m].distortion.tag_deltas.len() {
+            let s = normalize_semantic_slug(mounts[m].distortion.tag_deltas[j].slug)
+            if s.len() > 0u64 && !kloks_blood.christos_contract.contains_str(tags, s) { tags.push(s) }
+            j = j + 1u64
+        }
+        m = m + 1u64
+    }
+    sort_strs(move tags)
+}
+
+priv fn accumulate_slug_delta(
+    slug: str,
+    base_vec: Vec<f64>,
+    local_delta: kloks_blood.christos_contract.SparseDistortionDelta,
+    mounts: Vec<MountedDistortionInput>,
+    masks: Vec<kloks_blood.christos_contract.SemanticZoneMask>,
+) -> Vec<f64> {
+    let acc = zero_vec64()
+    match find_tag_delta(local_delta.tag_deltas, slug) {
+        .Some(ld) => {
+            let d: u64 = 0u64
+            while d < 64u64 { acc[d] = acc[d] + ld[d]; d = d + 1u64 }
+        }
+        .None => ()
+    }
+    let mi: u64 = 0u64
+    while mi < mounts.len() {
+        match find_tag_delta(mounts[mi].distortion.tag_deltas, slug) {
+            .Some(md) => {
+                let sign = match mounts[mi].op {
+                    .Add => 1.0f64
+                    .Subtract => -1.0f64
+                }
+                let weight = kloks_blood.christos_contract.clamp_mount_weight(mounts[mi].weight)
+                let t_masks = filter_masks_for_target(masks, .Some(mounts[mi].brain_id.clone()))
+                let m_gain = evaluate_mask_gain_for_tag(slug, base_vec, t_masks)
+                let factor = sign * weight * m_gain
+                let d: u64 = 0u64
+                while d < 64u64 { acc[d] = acc[d] + factor * md[d]; d = d + 1u64 }
+            }
+            .None => ()
+        }
+        mi = mi + 1u64
+    }
+    move acc
+}
+
+pub fn compose_brain_distortions(
+    local_delta: kloks_blood.christos_contract.SparseDistortionDelta,
+    mounts: Vec<MountedDistortionInput>,
+    masks: Vec<kloks_blood.christos_contract.SemanticZoneMask>,
+) -> ComposedSemanticFabric {
+    let global_masks = filter_masks_for_target(masks, .None)
+    let touched = collect_touched_tags(local_delta, mounts)
+    let eff_vecs: Vec<kloks_blood.christos_contract.TagDelta64> = Vec.new()
+    let net_deltas: Vec<kloks_blood.christos_contract.TagDelta64> = Vec.new()
+    let i: u64 = 0u64
+    while i < touched.len() {
+        let slug = touched[i]
+        match build_tag_vector_64(slug) {
+            .Some(base_vec) => {
+                let acc = accumulate_slug_delta(slug, base_vec, local_delta, mounts, masks)
+                let g_gain = evaluate_mask_gain_for_tag(slug, base_vec, global_masks)
+                let raw = zero_vec64()
+                let d: u64 = 0u64
+                while d < 64u64 { raw[d] = base_vec[d] + acc[d] * g_gain; d = d + 1u64 }
+                let eff = normalize_vec64(raw)
+                eff_vecs.push(kloks_blood.christos_contract.TagDelta64 { slug: slug.clone(), delta: kloks_blood.christos_contract.clone_f64_vec(eff) })
+                let net = zero_vec64()
+                let max_abs: f64 = 0.0f64
+                let k: u64 = 0u64
+                while k < 64u64 {
+                    let diff = eff[k] - base_vec[k]
+                    let a = abs_f64(diff)
+                    if a > max_abs { max_abs = a }
+                    net[k] = round5_f64(diff)
+                    k = k + 1u64
+                }
+                if max_abs > 0.00001f64 {
+                    net_deltas.push(kloks_blood.christos_contract.TagDelta64 { slug: slug.clone(), delta: net })
+                }
+            }
+            .None => ()
+        }
+        i = i + 1u64
+    }
+    let sig_hash = u32_to_hex8(fnv1a32("christos:composed:${touched.len()}:${mounts.len()}:${masks.len()}"))
+    ComposedSemanticFabric {
+        dims: 64u64
+        effective_vectors: eff_vecs
+        composed_delta: kloks_blood.christos_contract.SparseDistortionDelta {
+            dims: 64u64
+            pinned_tags: kloks_blood.techne_contract.clone_str_vec(local_delta.pinned_tags)
+            tag_deltas: net_deltas
+            warp_pairs: Vec.new()
+            version_hash: sig_hash
+        }
+        mount_count: mounts.len()
+        active_mask_count: global_masks.len()
+    }
+}
