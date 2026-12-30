@@ -1,0 +1,217 @@
+namespace kloks_blood.indra_poseidon_integration_tests
+
+// End-to-End Integration Tests: Indra + Poseidon + Gravity + Pandora
+
+priv fn build_poseidon_node(
+    id: str,
+    model_id: str,
+    tps: f64,
+) -> kloks_blood.poseidon_service.PoseidonInstance fails { kloks_blood.poseidon_contract.PoseidonError } {
+    let hw = kloks_blood.poseidon_contract.HardwareProfile {
+        host_os: "linux"
+        cpu_arch: "x86_64"
+        accelerator: .CudaGpu
+        cpu_cores: 16u64
+        total_ram_mb: 65536u64
+        total_vram_mb: 24576u64
+        disk_free_mb: 500000u64
+    }
+    let inst = kloks_blood.poseidon_service.PoseidonInstance.new(
+        id.clone(),
+        "Poseidon Node " + id,
+        "http://10.0.0.20:11434",
+        "lab-gpu",
+        .Vllm,
+        hw,
+        8u64,
+        kloks_blood.poseidon_contract.PoseidonAuthPolicy.local_open(),
+    )?
+    let caps = kloks_blood.poseidon_contract.PoseidonModelCapabilities {
+        supports_chat: true
+        supports_completion: true
+        supports_embeddings: false
+        supports_streaming: true
+        supports_tool_calling: true
+        supports_structured_output: true
+        supports_vision: false
+        supports_audio: false
+        supports_reasoning: true
+        max_context_tokens: 32768u64
+        max_output_tokens: 4096u64
+    }
+    let storage = kloks_blood.poseidon_contract.PoseidonStorageRef {
+        local_cache_path: "/models/" + model_id
+        hydra_artifact_uri: .Some("hydra://models/" + model_id)
+        checksum_sha256: .Some("sha256-ok")
+        artifact_size_mb: 4500u64
+        quantization: "Q4_K_M"
+    }
+    let rec = kloks_blood.poseidon_contract.LocalModelRecord {
+        model_id: model_id.clone()
+        display_name: model_id.clone()
+        model_family: "llama3"
+        runtime: .Vllm
+        state: .Available
+        ram_required_mb: 4096u64
+        vram_required_mb: 8192u64
+        capabilities: caps
+        storage: storage
+        avg_tokens_per_sec: tps
+        loaded_at_ms: .None
+    }
+    inst.register_model(rec)?
+    inst.load_model(model_id, 5000u64)?
+    inst
+}
+
+priv fn build_gemini_model() -> kloks_blood.indra_contract.IndraModelRecord {
+    let ins: Vec<str> = Vec.new()
+    ins.push("text")
+    let outs: Vec<str> = Vec.new()
+    outs.push("text")
+    let intel = kloks_blood.indra_contract.IntelligenceProfile {
+        reasoning: 96.0f64
+        coding: 95.0f64
+        mathematics: 94.0f64
+        general_knowledge: 93.0f64
+        instruction_following: 94.0f64
+        context_handling: 95.0f64
+        multimodal: 90.0f64
+        tool_usage: 92.0f64
+        reliability: 96.0f64
+        evidence_level: .VerifiedBenchmark
+        evaluated_at_ms: 9000u64
+    }
+    kloks_blood.indra_contract.IndraModelRecord {
+        model_id: "gemini-2.5-pro"
+        provider_id: "google_gemini"
+        provider_kind: .CloudGoogleGemini
+        instance_id: .None
+        model_family: "gemini"
+        category: .Coding
+        role: .Dual
+        input_modalities: move ins
+        output_modalities: move outs
+        context_tokens: 1000000u64
+        max_output_tokens: 8192u64
+        supports_tools: true
+        supports_structured_output: true
+        supports_reasoning: true
+        supports_streaming: true
+        cost_per_1k_usd: 0.025f64
+        avg_latency_ms: 1400u64
+        available: true
+        healthy: true
+        model_version: "2.5"
+        intelligence: intel
+    }
+}
+
+priv fn build_pandora_resolver() -> kloks_blood.provider_contract.MockPandoraResolver {
+    let resolver = kloks_blood.provider_contract.MockPandoraResolver.new()
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("ai:generate")
+    resolver.add_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "g-gem-1"
+        provider_id: "google_gemini"
+        account_alias: "prod-gemini"
+        account_id: "acct-gem"
+        scheme: .BearerToken
+        header_name: "Authorization"
+        secret_value: "AIzaSyLiveSecretToken"
+        secondary_secret: .None
+        granted_scopes: move scopes
+        issued_at_ms: 1000u64
+        expires_at_ms: .Some(999999u64)
+        revoked: false
+    })
+    resolver
+}
+
+test "indra discovers multiple poseidon instances and routes local vs cloud via gravity" {
+    let svc = kloks_blood.indra_service.IndraService.new(.HighestScore)
+    svc.register_cloud_model(build_gemini_model())
+    svc.register_poseidon_instance(build_poseidon_node("mac-1", "llama3-8b", 60.0f64)?)?
+    svc.register_poseidon_instance(build_poseidon_node("gpu-2", "qwen2.5-coder-7b", 95.0f64)?)?
+
+    let cat = svc.discover_catalogue(10000u64)
+    assert cat.len() == 3u64
+
+    let resolver = build_pandora_resolver()
+
+    // 1) LowCost profile should pick zero-cost local Poseidon model via Gravity
+    let low_cost_req = kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: "req-lowcost"
+        operation_class: .Generation
+        profile: .LowCost
+        prompt: "Summarize this log"
+        system_prompt: .None
+        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+        preferred_provider_id: .None
+        allow_cloud: true
+        allow_local: true
+        allow_fallback: true
+        stream: false
+        max_tokens: 128u64
+        account_alias: .Some("prod-gemini")
+        caller_id: "app-1"
+        poseidon_auth_token: .None
+        now_ms: 10000u64
+    }
+    let local_resp = svc.infer(resolver, low_cost_req)?
+    assert local_resp.provider_id == "poseidon"
+    assert local_resp.observability.estimated_cost_usd == 0.0f64
+
+    // 2) Coding profile should pick verified high-coding cloud Gemini via Gravity + Pandora
+    let coding_req = kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: "req-coding"
+        operation_class: .Generation
+        profile: .Coding
+        prompt: "Design a distributed consensus engine"
+        system_prompt: .None
+        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+        preferred_provider_id: .None
+        allow_cloud: true
+        allow_local: true
+        allow_fallback: true
+        stream: true
+        max_tokens: 256u64
+        account_alias: .Some("prod-gemini")
+        caller_id: "app-1"
+        poseidon_auth_token: .None
+        now_ms: 10000u64
+    }
+    let cloud_resp = svc.infer(resolver, coding_req)?
+    assert cloud_resp.provider_id == "google_gemini"
+    assert cloud_resp.streamed
+    assert svc.observability_log.len() == 2u64
+}
+
+test "indra falls back to healthy poseidon or cloud when primary poseidon fails" {
+    let svc = kloks_blood.indra_service.IndraService.new(.HighestScore)
+    svc.register_cloud_model(build_gemini_model())
+    svc.register_poseidon_instance(build_poseidon_node("gpu-fail", "qwen2.5-coder-7b", 95.0f64)?)?
+    svc.poseidon_cluster.set_instance_health("gpu-fail", .Offline)?
+
+    let resolver = build_pandora_resolver()
+    let req = kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: "req-failover"
+        operation_class: .Generation
+        profile: .LowCost
+        prompt: "Run fallback test"
+        system_prompt: .None
+        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+        preferred_provider_id: .None
+        allow_cloud: true
+        allow_local: true
+        allow_fallback: true
+        stream: false
+        max_tokens: 64u64
+        account_alias: .Some("prod-gemini")
+        caller_id: "app-1"
+        poseidon_auth_token: .None
+        now_ms: 10000u64
+    }
+    let resp = svc.infer(resolver, req)?
+    assert resp.provider_id == "google_gemini"
+}
