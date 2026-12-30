@@ -1,0 +1,126 @@
+namespace kloks_blood.poseidon_service
+
+// Poseidon Public Provider Snapshot Export & Multi-Instance Distributed Cluster
+
+pub fn PoseidonInstance.export_provider_snapshot(
+    inst: PoseidonInstance,
+) -> kloks_blood.poseidon_contract.PoseidonProviderSnapshot {
+    let loaded_count = 0u64
+    let models_copy: Vec<kloks_blood.poseidon_contract.LocalModelRecord> = Vec.new()
+    for i in 0..inst.models.len() {
+        if inst.models[i].is_servable() {
+            loaded_count = loaded_count + 1u64
+        }
+        models_copy.push(inst.models[i].clone())
+    }
+    let summary = kloks_blood.poseidon_contract.PoseidonInstanceSummary {
+        instance_id: inst.instance_id.clone()
+        display_name: inst.display_name.clone()
+        endpoint_url: inst.endpoint_url.clone()
+        deployment_zone: inst.deployment_zone.clone()
+        runtime: inst.runtime
+        health: inst.health
+        hardware: inst.hardware.clone()
+        utilization: inst.utilization
+        auth_required: inst.auth_policy.require_token
+        loaded_model_count: loaded_count
+    }
+    kloks_blood.poseidon_contract.PoseidonProviderSnapshot {
+        contract_version: kloks_blood.poseidon_contract.POSEIDON_CONTRACT_VERSION
+        instance: summary
+        models: move models_copy
+    }
+}
+
+/// Distributed registry of multiple independent Poseidon deployments
+/// (Mac, Linux, GPU servers, remote ATAX workers, cloud VMs).
+@derive(Show)
+pub struct PoseidonCluster {
+    pub instances: Vec<PoseidonInstance>
+}
+
+pub fn PoseidonCluster.new() -> PoseidonCluster {
+    let items: Vec<PoseidonInstance> = Vec.new()
+    PoseidonCluster { instances: move items }
+}
+
+pub fn PoseidonCluster.register_instance(
+    mut cluster: PoseidonCluster,
+    inst: PoseidonInstance,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    for i in 0..cluster.instances.len() {
+        if cluster.instances[i].instance_id == inst.instance_id {
+            fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .InvalidRequest,
+                "Duplicate Poseidon instance_id in cluster",
+                .Some(inst.instance_id),
+                false,
+            )
+        }
+    }
+    cluster.instances.push(inst)
+    ()
+}
+
+pub fn PoseidonCluster.remove_instance(
+    mut cluster: PoseidonCluster,
+    instance_id: str,
+) -> bool {
+    let kept: Vec<PoseidonInstance> = Vec.new()
+    let removed = false
+    for i in 0..cluster.instances.len() {
+        if cluster.instances[i].instance_id == instance_id {
+            removed = true
+        } else {
+            kept.push(cluster.instances[i].clone())
+        }
+    }
+    cluster.instances = move kept
+    removed
+}
+
+pub fn PoseidonCluster.set_instance_health(
+    mut cluster: PoseidonCluster,
+    instance_id: str,
+    health: kloks_blood.poseidon_contract.PoseidonHealthStatus,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    for i in 0..cluster.instances.len() {
+        if cluster.instances[i].instance_id == instance_id {
+            cluster.instances[i].health = health
+            return ()
+        }
+    }
+    fail kloks_blood.poseidon_contract.PoseidonError.new(
+        .InstanceUnavailable,
+        "Poseidon instance not registered in cluster",
+        .Some(instance_id),
+        false,
+    )
+}
+
+pub fn PoseidonCluster.discover_snapshots(
+    cluster: PoseidonCluster,
+) -> Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> {
+    let snaps: Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> = Vec.new()
+    for i in 0..cluster.instances.len() {
+        snaps.push(cluster.instances[i].export_provider_snapshot())
+    }
+    move snaps
+}
+
+pub fn PoseidonCluster.infer_on_instance(
+    mut cluster: PoseidonCluster,
+    req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
+    for i in 0..cluster.instances.len() {
+        if cluster.instances[i].instance_id == req.instance_id {
+            return cluster.instances[i].infer(req)
+        }
+    }
+    fail kloks_blood.poseidon_contract.PoseidonError.new(
+        .InstanceUnavailable,
+        "Target Poseidon instance not found",
+        .Some(req.instance_id),
+        true,
+    )
+}
