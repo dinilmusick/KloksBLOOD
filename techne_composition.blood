@@ -1,0 +1,163 @@
+namespace kloks_blood.techne_composition
+
+// Workflow Composition, Editing, Reusable Nested Workflows,
+// Transitive Nested-Workflow Cycle Detection, and Revision Pinning.
+
+@derive(Show, std.Json)
+pub struct NestedResolutionResult {
+    pub pinned_children: Vec<kloks_blood.techne_contract.PinnedChildRevision>
+    pub total_expanded_nodes: u64
+    pub max_depth_reached: u64
+}
+
+pub fn add_node_to_workflow(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    let updated = kloks_blood.techne_contract.clone_workflow_definition(def)
+    if kloks_blood.techne_graph.find_node_index(updated, node.node_id) is .Some(_) {
+        fail kloks_blood.techne_contract.TechneError.with_node(
+            .InvalidDefinition,
+            "duplicate node_id in workflow",
+            node.node_id,
+            false,
+        )
+    }
+    updated.nodes.push(kloks_blood.techne_contract.clone_workflow_node(node))
+    updated.updated_at_ms = now_ms
+    updated
+}
+
+pub fn update_node_in_workflow(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    let updated = kloks_blood.techne_contract.clone_workflow_definition(def)
+    let found = false
+    let out_nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
+    let i: u64 = 0u64
+    while i < updated.nodes.len() {
+        if updated.nodes[i].node_id == node.node_id {
+            out_nodes.push(kloks_blood.techne_contract.clone_workflow_node(node))
+            found = true
+        } else {
+            out_nodes.push(kloks_blood.techne_contract.clone_workflow_node(updated.nodes[i]))
+        }
+        i = i + 1u64
+    }
+    if !found {
+        fail kloks_blood.techne_contract.TechneError.with_node(
+            .MissingNodeOrEdge,
+            "node_id not found for update",
+            node.node_id,
+            false,
+        )
+    }
+    updated.nodes = out_nodes
+    updated.updated_at_ms = now_ms
+    updated
+}
+
+pub fn remove_node_from_workflow(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    node_id: str,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    let updated = kloks_blood.techne_contract.clone_workflow_definition(def)
+    let found = false
+    let kept_nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
+    let i: u64 = 0u64
+    while i < updated.nodes.len() {
+        if updated.nodes[i].node_id == node_id {
+            found = true
+        } else {
+            kept_nodes.push(kloks_blood.techne_contract.clone_workflow_node(updated.nodes[i]))
+        }
+        i = i + 1u64
+    }
+    if !found {
+        fail kloks_blood.techne_contract.TechneError.with_node(
+            .MissingNodeOrEdge,
+            "node_id not found for removal",
+            node_id,
+            false,
+        )
+    }
+    let kept_edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
+    let e: u64 = 0u64
+    while e < updated.edges.len() {
+        if updated.edges[e].source_node != node_id && updated.edges[e].target_node != node_id {
+            kept_edges.push(kloks_blood.techne_contract.clone_workflow_edge(updated.edges[e]))
+        }
+        e = e + 1u64
+    }
+    updated.nodes = kept_nodes
+    updated.edges = kept_edges
+    updated.updated_at_ms = now_ms
+    updated
+}
+
+pub fn add_edge_to_workflow(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    edge: kloks_blood.techne_contract.WorkflowEdge,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    let updated = kloks_blood.techne_contract.clone_workflow_definition(def)
+    let i: u64 = 0u64
+    while i < updated.edges.len() {
+        if updated.edges[i].edge_id == edge.edge_id {
+            fail kloks_blood.techne_contract.TechneError.new(
+                .InvalidDefinition,
+                "duplicate edge_id in workflow",
+                false,
+            )
+        }
+        i = i + 1u64
+    }
+    updated.edges.push(kloks_blood.techne_contract.clone_workflow_edge(edge))
+    updated.updated_at_ms = now_ms
+    updated
+}
+
+pub fn remove_edge_from_workflow(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    edge_id: str,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    let updated = kloks_blood.techne_contract.clone_workflow_definition(def)
+    let found = false
+    let kept: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
+    let i: u64 = 0u64
+    while i < updated.edges.len() {
+        if updated.edges[i].edge_id == edge_id {
+            found = true
+        } else {
+            kept.push(kloks_blood.techne_contract.clone_workflow_edge(updated.edges[i]))
+        }
+        i = i + 1u64
+    }
+    if !found {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .MissingNodeOrEdge,
+            "edge_id not found for removal",
+            false,
+        )
+    }
+    updated.edges = kept
+    updated.updated_at_ms = now_ms
+    updated
+}
+
+pub fn promote_temporary_to_saved(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition {
+    let updated = kloks_blood.techne_contract.clone_workflow_definition(def)
+    updated.kind = .Saved
+    updated.status = .Active
+    updated.expires_at_ms = .None
+    updated.updated_at_ms = now_ms
+    updated
+}
