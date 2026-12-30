@@ -1,0 +1,98 @@
+namespace kloks_blood.indra_providers
+
+// Poseidon Public-Contract Snapshot Translator for Indra Model Catalogue
+
+priv fn build_poseidon_intel(
+    m: kloks_blood.poseidon_contract.PoseidonModelEntry,
+    now_ms: u64,
+) -> kloks_blood.indra_contract.IntelligenceProfile {
+    kloks_blood.indra_contract.IntelligenceProfile {
+        reasoning: if m.capabilities.supports_reasoning { 78.0f64 } else { 68.0f64 }
+        coding: 72.0f64
+        mathematics: if m.capabilities.supports_reasoning { 75.0f64 } else { 62.0f64 }
+        general_knowledge: 70.0f64
+        instruction_following: 76.0f64
+        context_handling: if m.capabilities.max_context_tokens >= 32768u64 { 82.0f64 } else { 65.0f64 }
+        multimodal: if m.capabilities.supports_vision { 70.0f64 } else { 0.0f64 }
+        tool_usage: if m.capabilities.supports_tool_calling { 72.0f64 } else { 0.0f64 }
+        reliability: 82.0f64
+        evidence_level: .Estimated
+        evaluated_at_ms: now_ms
+    }
+}
+
+priv fn infer_poseidon_category(
+    caps: kloks_blood.poseidon_contract.PoseidonModelCapabilities,
+) -> kloks_blood.indra_contract.ModelCategory {
+    if caps.supports_embeddings {
+        return .Embedding
+    }
+    if caps.supports_reasoning {
+        return .Reasoning
+    }
+    .GeneralLanguage
+}
+
+priv fn translate_poseidon_model(
+    m: kloks_blood.poseidon_contract.PoseidonModelEntry,
+    instance_id: str,
+    inst_healthy: bool,
+    queue_depth: u64,
+    now_ms: u64,
+) -> kloks_blood.indra_contract.IndraModelRecord {
+    let in_mods: Vec<str> = Vec.new()
+    in_mods.push("text")
+    if m.capabilities.supports_vision {
+        in_mods.push("image")
+    }
+    let out_mods: Vec<str> = Vec.new()
+    out_mods.push("text")
+    let lat_ms = kloks_blood.poseidon_runtime.estimate_local_latency_ms(
+        64u64,
+        m.avg_tokens_per_sec,
+        queue_depth,
+    )
+    kloks_blood.indra_contract.IndraModelRecord {
+        model_id: m.model_id.clone()
+        provider_id: "poseidon"
+        provider_kind: .LocalPoseidon
+        instance_id: .Some(instance_id)
+        model_family: m.model_family.clone()
+        category: infer_poseidon_category(m.capabilities)
+        role: .Dual
+        input_modalities: move in_mods
+        output_modalities: move out_mods
+        context_tokens: m.capabilities.max_context_tokens
+        max_output_tokens: m.capabilities.max_output_tokens
+        supports_tools: m.capabilities.supports_tool_calling
+        supports_structured_output: m.capabilities.supports_structured_output
+        supports_reasoning: m.capabilities.supports_reasoning
+        supports_streaming: m.capabilities.supports_streaming
+        cost_per_1k_usd: 0.0f64
+        avg_latency_ms: lat_ms
+        available: m.is_servable()
+        healthy: inst_healthy
+        model_version: m.storage.quantization.clone()
+        intelligence: build_poseidon_intel(m, now_ms)
+    }
+}
+
+/// Translates a Poseidon public provider snapshot into normalized IndraModelRecord entries.
+/// Preserves honest Poseidon capability reporting and tags local scores as Estimated.
+pub fn translate_poseidon_snapshot(
+    snap: kloks_blood.poseidon_contract.PoseidonProviderSnapshot,
+    now_ms: u64,
+) -> Vec<kloks_blood.indra_contract.IndraModelRecord> {
+    let out: Vec<kloks_blood.indra_contract.IndraModelRecord> = Vec.new()
+    let inst_healthy = snap.instance.health.accepts_inference()
+    for i in 0..snap.models.len() {
+        out.push(translate_poseidon_model(
+            snap.models[i],
+            snap.instance.instance_id.clone(),
+            inst_healthy,
+            snap.instance.utilization.queue_depth,
+            now_ms,
+        ))
+    }
+    move out
+}
