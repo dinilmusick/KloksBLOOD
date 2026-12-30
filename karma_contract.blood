@@ -51,6 +51,17 @@ pub fn KarmaLifecycleState.is_active(s: KarmaLifecycleState) -> bool {
     !s.is_terminal()
 }
 
+fn can_transition_karma_forward(from: KarmaLifecycleState, to: KarmaLifecycleState) -> bool {
+    match from {
+        .Accepted => to == .Queued
+        .Queued => to == .Preparing
+        .Preparing => to == .Dispatched || to == .Queued
+        .Dispatched => to == .Running || to == .Succeeded || to == .Queued
+        .Running => to == .Succeeded
+        _ => false
+    }
+}
+
 pub fn KarmaLifecycleState.can_transition_to(
     from: KarmaLifecycleState,
     to: KarmaLifecycleState,
@@ -58,46 +69,13 @@ pub fn KarmaLifecycleState.can_transition_to(
     if from.is_terminal() {
         return false
     }
-    match from {
-        .Accepted => match to {
-            .Queued => true
-            .Cancelled => true
-            .Failed => true
-            _ => false
-        }
-        .Queued => match to {
-            .Preparing => true
-            .Cancelled => true
-            .TimedOut => true
-            .Failed => true
-            _ => false
-        }
-        .Preparing => match to {
-            .Dispatched => true
-            .Queued => true
-            .Cancelled => true
-            .TimedOut => true
-            .Failed => true
-            _ => false
-        }
-        .Dispatched => match to {
-            .Running => true
-            .Succeeded => true
-            .Failed => true
-            .Queued => true
-            .Cancelled => true
-            .TimedOut => true
-            _ => false
-        }
-        .Running => match to {
-            .Succeeded => true
-            .Failed => true
-            .Cancelled => true
-            .TimedOut => true
-            _ => false
-        }
-        _ => false
+    if to == .Cancelled || to == .Failed {
+        return true
     }
+    if to == .TimedOut && from != .Accepted {
+        return true
+    }
+    can_transition_karma_forward(from, to)
 }
 
 @derive(Copy, Eq, Show, std.Json)
