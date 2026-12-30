@@ -1,0 +1,146 @@
+namespace kloks_blood.christos_semantic
+
+// Christos Semantic Kernel Part 5: Effective 64D Similarity, Resonance Scoring,
+// and Graph-to-Distortion Sparse Delta Extraction.
+
+pub fn compute_effective_tag_vector_64(
+    raw_tag: str,
+    fabric: Option<ComposedSemanticFabric>,
+) -> Option<Vec<f64>> {
+    let slug = normalize_semantic_slug(raw_tag)
+    if slug.len() == 0u64 { return .None }
+    match fabric {
+        .Some(f) => {
+            let i: u64 = 0u64
+            while i < f.effective_vectors.len() {
+                if f.effective_vectors[i].slug == slug && f.effective_vectors[i].delta.len() == 64u64 {
+                    return .Some(kloks_blood.christos_contract.clone_f64_vec(f.effective_vectors[i].delta))
+                }
+                i = i + 1u64
+            }
+        }
+        .None => ()
+    }
+    build_tag_vector_64(slug)
+}
+
+pub fn average_tag_set_vec64(tags: Vec<str>, fabric: Option<ComposedSemanticFabric>) -> Option<Vec<f64>> {
+    let acc = zero_vec64()
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < tags.len() {
+        match compute_effective_tag_vector_64(tags[i], fabric) {
+            .Some(v) => {
+                let d: u64 = 0u64
+                while d < 64u64 { acc[d] = acc[d] + v[d]; d = d + 1u64 }
+                count = count + 1u64
+            }
+            .None => ()
+        }
+        i = i + 1u64
+    }
+    if count == 0u64 { .None } else { .Some(normalize_vec64(acc)) }
+}
+
+pub fn compute_tag_set_similarity_64(
+    left_tags: Vec<str>,
+    right_tags: Vec<str>,
+    fabric: Option<ComposedSemanticFabric>,
+) -> f64 {
+    match (average_tag_set_vec64(left_tags, fabric), average_tag_set_vec64(right_tags, fabric)) {
+        (.Some(lv), .Some(rv)) => {
+            let raw = dot_vec64(lv, rv)
+            round5_f64(kloks_blood.christos_contract.clamp_f64(raw, 0.0f64, 1.0f64))
+        }
+        _ => 0.0f64
+    }
+}
+
+pub fn compute_brain_resonance_64(
+    signal_tags: Vec<str>,
+    brain: kloks_blood.christos_contract.BrainDefinition,
+    threshold: f64,
+) -> BrainResonanceResult {
+    let eff_thresh = kloks_blood.christos_contract.clamp_f64(threshold, 0.15f64, 0.95f64)
+    let brain_tags: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < brain.tags.len() {
+        let s = normalize_semantic_slug(brain.tags[i])
+        if s.len() > 0u64 && !kloks_blood.christos_contract.contains_str(brain_tags, s) { brain_tags.push(s) }
+        i = i + 1u64
+    }
+    let j: u64 = 0u64
+    while j < brain.distortion.tag_deltas.len() {
+        let s = normalize_semantic_slug(brain.distortion.tag_deltas[j].slug)
+        if s.len() > 0u64 && !kloks_blood.christos_contract.contains_str(brain_tags, s) { brain_tags.push(s) }
+        j = j + 1u64
+    }
+    let matched: Vec<str> = Vec.new()
+    let k: u64 = 0u64
+    while k < signal_tags.len() {
+        let s = normalize_semantic_slug(signal_tags[k])
+        if s.len() > 0u64 && kloks_blood.christos_contract.contains_str(brain_tags, s) {
+            if !kloks_blood.christos_contract.contains_str(matched, s) { matched.push(s) }
+        }
+        k = k + 1u64
+    }
+    let score = compute_tag_set_similarity_64(signal_tags, brain_tags, .None)
+    let meets = score >= eff_thresh
+    let rec_w = if meets {
+        kloks_blood.christos_contract.clamp_f64(0.40f64 + (score - eff_thresh) * 1.2f64, 0.40f64, 1.0f64)
+    } else {
+        0.0f64
+    }
+    BrainResonanceResult {
+        brain_id: brain.brain_id.clone()
+        score: score
+        threshold: eff_thresh
+        meets_threshold: meets
+        recommended_weight: kloks_blood.christos_contract.round_n_f64(rec_w, 100.0f64)
+        matched_tags: sort_strs(move matched)
+    }
+}
+
+pub fn build_warped_pair_delta(tag_a: str, tag_b: str, pull_alpha: f64) -> kloks_blood.christos_contract.SparseDistortionDelta {
+    let sa = normalize_semantic_slug(tag_a)
+    let sb = normalize_semantic_slug(tag_b)
+    let alpha = kloks_blood.christos_contract.clamp_f64(pull_alpha, 0.05f64, 0.62f64)
+    let deltas: Vec<kloks_blood.christos_contract.TagDelta64> = Vec.new()
+    let pairs: Vec<kloks_blood.christos_contract.WarpPair> = Vec.new()
+    if sa.len() == 0u64 || sb.len() == 0u64 || sa == sb {
+        return kloks_blood.christos_contract.SparseDistortionDelta.empty()
+    }
+    match (build_tag_vector_64(sa), build_tag_vector_64(sb)) {
+        (.Some(va), .Some(vb)) => {
+            let wa = zero_vec64()
+            let wb = zero_vec64()
+            let d: u64 = 0u64
+            while d < 64u64 {
+                wa[d] = va[d] * (1.0f64 - alpha) + vb[d] * alpha
+                wb[d] = vb[d] * (1.0f64 - alpha) + va[d] * alpha
+                d = d + 1u64
+            }
+            let na = normalize_vec64(wa)
+            let nb = normalize_vec64(wb)
+            let da = zero_vec64()
+            let db = zero_vec64()
+            let k: u64 = 0u64
+            while k < 64u64 {
+                da[k] = round5_f64(na[k] - va[k])
+                db[k] = round5_f64(nb[k] - vb[k])
+                k = k + 1u64
+            }
+            deltas.push(kloks_blood.christos_contract.TagDelta64 { slug: sa.clone(), delta: da })
+            deltas.push(kloks_blood.christos_contract.TagDelta64 { slug: sb.clone(), delta: db })
+            pairs.push(kloks_blood.christos_contract.WarpPair { tag_a: sa.clone(), tag_b: sb.clone(), strength: round5_f64(alpha), source: .Edge })
+        }
+        _ => ()
+    }
+    kloks_blood.christos_contract.SparseDistortionDelta {
+        dims: 64u64
+        pinned_tags: Vec.new()
+        tag_deltas: deltas
+        warp_pairs: pairs
+        version_hash: u32_to_hex8(fnv1a32("warp:${sa}:${sb}"))
+    }
+}
