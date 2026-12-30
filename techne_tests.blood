@@ -1,0 +1,144 @@
+namespace kloks_blood.techne_tests
+
+// Techne Test Suite Part 1: Graph Validation, Direct Cycle Prevention,
+// Port Compatibility, Secret Rejection, Composition/Editing, and Temporary Expiry.
+
+fn make_port(name: str, vt: kloks_blood.techne_contract.PortValueType, req: bool) -> kloks_blood.techne_contract.TypedPortSpec {
+    kloks_blood.techne_contract.TypedPortSpec {
+        name: name.clone()
+        value_type: vt
+        required: req
+        default_value: .None
+    }
+}
+
+fn make_simple_node(node_id: str, kind: str, op: str) -> kloks_blood.techne_contract.WorkflowNode {
+    let ins: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    ins.push(make_port("input", .String, false))
+    let outs: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    outs.push(make_port("output", .String, false))
+    kloks_blood.techne_contract.WorkflowNode {
+        node_id: node_id.clone()
+        category: .Techne
+        kind: kind.clone()
+        operation: op.clone()
+        config: Vec.new()
+        input_ports: ins
+        output_ports: outs
+        target_workflow_id: .None
+        pinned_revision: .None
+        input_mappings: Vec.new()
+        output_mappings: Vec.new()
+        timeout_ms: 10000u64
+        retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default()
+        requires_confirmation: false
+        placement_mode: .LocalOnly
+    }
+}
+
+fn make_base_workflow(wf_id: str, owner_id: str) -> kloks_blood.techne_contract.WorkflowDefinition {
+    let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
+    nodes.push(make_simple_node("n1", "capability_endpoint", "echo"))
+    nodes.push(make_simple_node("n2", "capability_endpoint", "echo"))
+    let edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
+    edges.push(kloks_blood.techne_contract.WorkflowEdge {
+        edge_id: "e1"
+        source_node: "n1"
+        source_port: "output"
+        target_node: "n2"
+        target_port: "input"
+        target_field: "input"
+        merge_strategy: .MergeLastWins
+    })
+    kloks_blood.techne_contract.WorkflowDefinition {
+        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION
+        workflow_id: wf_id.clone()
+        owner_id: owner_id.clone()
+        name: "Test Workflow"
+        description: "Deterministic DAG"
+        kind: .Saved
+        scope: .Reusable
+        status: .Active
+        revision: 1u64
+        tags: Vec.new()
+        inputs: Vec.new()
+        outputs: Vec.new()
+        nodes: nodes
+        edges: edges
+        policy: kloks_blood.techne_contract.WorkflowPolicy.default()
+        created_at_ms: 1000u64
+        updated_at_ms: 1000u64
+        expires_at_ms: .None
+    }
+}
+
+test "techne graph validation accepts valid DAG and rejects direct cycle" {
+    let wf = make_base_workflow("wf-dag", "owner-1")
+    let res = kloks_blood.techne_graph.validate_workflow_definition(wf)
+    assert res.valid
+    assert res.topological_order.len() == 2u64
+    assert res.topological_order[0] == "n1"
+    assert res.topological_order[1] == "n2"
+
+    let cyclic = kloks_blood.techne_composition.add_edge_to_workflow(
+        wf,
+        kloks_blood.techne_contract.WorkflowEdge {
+            edge_id: "e-cycle"
+            source_node: "n2"
+            source_port: "output"
+            target_node: "n1"
+            target_port: "input"
+            target_field: "input"
+            merge_strategy: .MergeLastWins
+        },
+        2000u64,
+    )?
+    let cyc_res = kloks_blood.techne_graph.validate_workflow_definition(cyclic)
+    assert !cyc_res.valid
+}
+
+test "techne rejects embedded credentials in node config and redacts secrets" {
+    let wf = make_base_workflow("wf-sec", "owner-1")
+    wf.nodes[0].config.push(kloks_blood.techne_contract.KeyValueEntry {
+        key: "api_key"
+        value: "sk-live-secret-token-1234567890"
+    })
+    let res = kloks_blood.techne_graph.validate_workflow_definition(wf)
+    assert !res.valid
+    let entries: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    entries.push(kloks_blood.techne_contract.KeyValueEntry {
+        key: "Authorization"
+        value: "Bearer super-secret-jwt-token"
+    })
+    let red = kloks_blood.techne_contract.redact_kv_entries(entries)
+    assert red.redacted
+    assert red.entries[0].value == "[REDACTED]"
+}
+
+test "techne workflow composition, editing, temporary expiry, and promotion" {
+    let store = kloks_blood.techne_store.InMemoryWorkflowStore.new()
+    let wf = make_base_workflow("wf-temp", "owner-1")
+    wf.kind = .Temporary
+    wf.scope = .Temporary
+    wf.expires_at_ms = .Some(5000u64)
+    let saved = store.save_definition(wf, .None)?
+    assert saved.revision == 1u64
+    assert kloks_blood.techne_contract.WorkflowDefinition.is_expired(saved, 5000u64)
+    assert !kloks_blood.techne_contract.WorkflowDefinition.is_expired(saved, 4999u64)
+
+    let edited = kloks_blood.techne_composition.add_node_to_workflow(
+        saved,
+        make_simple_node("n3", "capability_endpoint", "echo"),
+        2000u64,
+    )?
+    assert edited.nodes.len() == 3u64
+    let trimmed = kloks_blood.techne_composition.remove_node_from_workflow(edited, "n3", 2100u64)?
+    assert trimmed.nodes.len() == 2u64
+
+    let promoted = kloks_blood.techne_composition.promote_temporary_to_saved(trimmed, 2200u64)
+    assert promoted.kind == .Saved
+    assert !kloks_blood.techne_contract.WorkflowDefinition.is_expired(promoted, 999999u64)
+
+    let removed_temp = store.cleanup_expired_temporary(6000u64)?
+    assert removed_temp == 1u64
+}
