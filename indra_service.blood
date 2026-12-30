@@ -1,0 +1,102 @@
+namespace kloks_blood.indra_service
+
+// Indra Unified AI Intelligence & Inference-Orchestration Service
+// Unifies cloud AI providers (via Pandora) and distributed Poseidon local deployments
+// through a single capability-aware catalogue, scoring engine, and Gravity router.
+
+@derive(Show)
+pub struct IndraService {
+    pub registry: kloks_blood.indra_providers.IndraProviderRegistry
+    pub poseidon_cluster: kloks_blood.poseidon_service.PoseidonCluster
+    pub routing_mode: kloks_blood.gravity.YangZRoutingMode
+    pub observability_log: Vec<kloks_blood.indra_contract.IndraObservabilityRecord>
+}
+
+pub fn IndraService.new(
+    routing_mode: kloks_blood.gravity.YangZRoutingMode,
+) -> IndraService {
+    let obs: Vec<kloks_blood.indra_contract.IndraObservabilityRecord> = Vec.new()
+    IndraService {
+        registry: kloks_blood.indra_providers.IndraProviderRegistry.with_atax_defaults()
+        poseidon_cluster: kloks_blood.poseidon_service.PoseidonCluster.new()
+        routing_mode: routing_mode
+        observability_log: move obs
+    }
+}
+
+pub fn IndraService.register_provider(
+    mut svc: IndraService,
+    provider: kloks_blood.indra_providers.RegisteredProvider,
+) -> () {
+    svc.registry.register_provider(provider)
+    ()
+}
+
+pub fn IndraService.register_cloud_model(
+    mut svc: IndraService,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+) -> () {
+    svc.registry.register_cloud_model(model)
+    ()
+}
+
+pub fn IndraService.register_poseidon_instance(
+    mut svc: IndraService,
+    inst: kloks_blood.poseidon_service.PoseidonInstance,
+) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
+    svc.poseidon_cluster.register_instance(inst)
+}
+
+/// Discovers the unified model catalogue across all cloud providers
+/// and all registered distributed Poseidon deployments.
+pub fn IndraService.discover_catalogue(
+    svc: IndraService,
+    now_ms: u64,
+) -> Vec<kloks_blood.indra_contract.IndraModelRecord> {
+    let catalogue: Vec<kloks_blood.indra_contract.IndraModelRecord> = Vec.new()
+    for i in 0..svc.registry.cloud_models.len() {
+        let m = svc.registry.cloud_models[i].clone()
+        let prov_opt = svc.registry.find_provider(m.provider_id.clone())
+        if prov_opt is .Some(prov) {
+            if !prov.healthy || !prov.available {
+                m.healthy = false
+                m.available = false
+            }
+        }
+        catalogue.push(m)
+    }
+    let snaps = svc.poseidon_cluster.discover_snapshots()
+    for i in 0..snaps.len() {
+        let local_models = kloks_blood.indra_providers.translate_poseidon_snapshot(
+            snaps[i],
+            now_ms,
+        )
+        for j in 0..local_models.len() {
+            catalogue.push(local_models[j].clone())
+        }
+    }
+    move catalogue
+}
+
+/// Evaluates and ranks eligible models for a request with explainable breakdowns.
+pub fn IndraService.rank_candidates(
+    svc: IndraService,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+) -> Vec<kloks_blood.indra_contract.ScoreBreakdown> {
+    let catalogue = svc.discover_catalogue(req.now_ms)
+    let breakdowns: Vec<kloks_blood.indra_contract.ScoreBreakdown> = Vec.new()
+    for i in 0..catalogue.len() {
+        let m = catalogue[i]
+        let rejection = kloks_blood.indra_scoring.check_model_eligibility(m, req)
+        if rejection is .None {
+            let score = kloks_blood.indra_scoring.score_model_suitability(
+                m,
+                req.requirement,
+                req.profile,
+                req.now_ms,
+            )
+            breakdowns.push(score)
+        }
+    }
+    kloks_blood.indra_scoring.sort_breakdowns_desc(breakdowns)
+}
