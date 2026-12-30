@@ -1,0 +1,195 @@
+namespace kloks_blood.christos_service
+
+// Christos Brain Service Part 5: Vision & Goal Graph Operations,
+// Focal Viewport, Semantic Suggestions, Vision-to-System Plan, and
+// Goal -> Techne Workflow Delegation.
+
+pub fn ChristosService.upsert_graph_node<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    node: kloks_blood.christos_contract.BrainGraphNode,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    kloks_blood.christos_graph.upsert_graph_node(mut brain.graph, node)?
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    svc.store.save_brain(brain, .Some(expected_rev))?
+}
+
+pub fn ChristosService.connect_graph_nodes<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    edge: kloks_blood.christos_contract.BrainGraphEdge,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    kloks_blood.christos_graph.connect_graph_nodes(mut brain.graph, edge)?
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    svc.store.save_brain(brain, .Some(expected_rev))?
+}
+
+pub fn ChristosService.get_focal_viewport<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    focus_node_id: str,
+    max_neighbors: u64,
+    now_ms: u64,
+) -> kloks_blood.christos_graph.FocalViewport fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    kloks_blood.christos_graph.compute_focal_viewport(brain.graph, focus_node_id, max_neighbors)?
+}
+
+pub fn ChristosService.suggest_node_connections<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    source_node_id: str,
+    now_ms: u64,
+) -> Vec<kloks_blood.christos_graph.NodeConnectionSuggestion> fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let fabric = ChristosService.compose_brain_fabric(svc, caller, brain_id, now_ms)?
+    kloks_blood.christos_graph.suggest_compatible_nodes(brain.graph, source_node_id, .Some(fabric))?
+}
+
+pub fn ChristosService.plan_vision_to_system<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    vision_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_graph.VisionToSystemPlan fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    kloks_blood.christos_graph.plan_vision_to_system(brain.graph, vision_id)?
+}
+
+pub fn ChristosService.attach_goal_workflow<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    goal_node_id: str,
+    workflow_id: str,
+    workflow_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    if workflow_id.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.InvalidInput, "workflow_id must not be empty", false)
+    }
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    let gidx = match kloks_blood.christos_graph.find_node_index(brain.graph, goal_node_id) {
+        .Some(idx) => idx
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, goal_node_id, "goal node not found", false)
+    }
+    if brain.graph.nodes[gidx].kind != .Goal {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, goal_node_id, "workflows may only be attached to Goal nodes", false)
+    }
+    brain.graph.nodes[gidx].workflow_binding = .Some(kloks_blood.christos_contract.GoalWorkflowBinding {
+        workflow_id: workflow_id.trim().clone()
+        workflow_revision: workflow_revision
+        attached_at_ms: now_ms
+        last_run_id: .None
+        last_run_status: .None
+    })
+    brain.graph.nodes[gidx].updated_at_ms = now_ms
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    svc.store.save_brain(brain, .Some(expected_rev))?
+}
+
+pub fn ChristosService.invoke_goal_workflow<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    goal_node_id: str,
+    run_id: str,
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    confirmed: bool,
+    now_ms: u64,
+) -> kloks_blood.christos_techne.GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, true)?
+    let brain = ChristosService.load_owned_brain(svc, caller, brain_id, now_ms, false)?
+    let expected_rev = brain.revision
+    let gidx = match kloks_blood.christos_graph.find_node_index(brain.graph, goal_node_id) {
+        .Some(idx) => idx
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, goal_node_id, "goal node not found", false)
+    }
+    let wf_id = match brain.graph.nodes[gidx].workflow_binding {
+        .Some(wb) => wb.workflow_id.clone()
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidInput, goal_node_id, "goal has no attached Techne workflow", false)
+    }
+    let receipt = svc.techne_port.invoke_goal_workflow(kloks_blood.christos_techne.GoalWorkflowInvokeInput {
+        run_id: run_id.clone(), workflow_id: wf_id.clone(), owner_id: caller.owner_id.clone(),
+        inputs: kloks_blood.techne_contract.clone_kv_vec(inputs), confirmed: confirmed, now_ms: now_ms,
+    })?
+    brain.graph.nodes[gidx].workflow_binding = .Some(kloks_blood.christos_contract.GoalWorkflowBinding {
+        workflow_id: wf_id
+        workflow_revision: receipt.workflow_revision
+        attached_at_ms: now_ms
+        last_run_id: .Some(receipt.run_id.clone())
+        last_run_status: .Some(receipt.status)
+    })
+    brain.revision = expected_rev + 1u64
+    brain.updated_at_ms = now_ms
+    let _ = svc.store.save_brain(brain, .Some(expected_rev))?
+    move receipt
+}
+
+pub fn ChristosService.inspect_goal_workflow_run<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    run_id: str,
+) -> kloks_blood.christos_techne.GoalWorkflowStatusView fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    svc.techne_port.inspect_goal_workflow_run(caller.owner_id, run_id)?
+}
+
+pub fn ChristosService.cancel_goal_workflow_run<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    run_id: str,
+    reason: str,
+    now_ms: u64,
+) -> kloks_blood.christos_techne.GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, true)?
+    svc.techne_port.cancel_goal_workflow_run(caller.owner_id, run_id, reason, now_ms)?
+}
