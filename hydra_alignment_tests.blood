@@ -21,9 +21,9 @@ fn register_hydra_account(
     cats.push(.SourceControl)
     cats.push(.Deployment)
     let scheme = if provider_id == "backblaze" {
-        kloks_blood.pandora_contract.AuthScheme.BasicAuth
+        kloks_blood.provider_contract.AuthScheme.BasicKeyPair
     } else {
-        kloks_blood.pandora_contract.AuthScheme.BearerToken
+        kloks_blood.provider_contract.AuthScheme.BearerToken
     }
     let acc = pandora.register_account(
         kloks_blood.pandora_contract.RegisterAccountRequest {
