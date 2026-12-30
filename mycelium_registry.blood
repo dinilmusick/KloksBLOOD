@@ -1,0 +1,94 @@
+namespace kloks_blood.mycelium_registry
+
+// Formal KLOKS service descriptors and Mycelium Alpha Pod registration.
+// Connects Clock, Karma, Hydra, Pandora, Providers, and Ferna into Mycelium Alpha.
+
+@derive(Copy, Eq, Show)
+pub enum KloksServiceKind {
+    Clock
+    Karma
+    Hydra
+    Pandora
+    Providers
+    Ferna
+}
+
+pub fn service_type_name(kind: KloksServiceKind) -> str {
+    match kind {
+        .Clock => "kloks.clock"
+        .Karma => "kloks.karma"
+        .Hydra => "kloks.hydra"
+        .Pandora => "kloks.pandora"
+        .Providers => "kloks.providers"
+        .Ferna => "kloks.ferna"
+    }
+}
+
+pub fn default_pod_for_service(kind: KloksServiceKind) -> kloks_blood.mycelium_contract.PodDescriptor {
+    let svc = service_type_name(kind)
+    let max_inst = match kind {
+        .Clock => 2u64
+        .Karma => 4u64
+        .Hydra => 6u64
+        .Pandora => 4u64
+        .Providers => 6u64
+        .Ferna => 8u64
+    }
+    kloks_blood.mycelium_contract.PodDescriptor {
+        pod_id: "pod-${svc}"
+        service_type: svc
+        state: .Ready
+        min_instances: 1u64
+        max_instances: max_inst
+        desired_instances: 1u64
+    }
+}
+
+pub fn register_kloks_service(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    kind: KloksServiceKind,
+    capacity: u64,
+) -> str fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let pod = default_pod_for_service(kind)
+    let pod_id = pod.pod_id.clone()
+    let svc = pod.service_type.clone()
+    kloks_blood.mycelium.MyceliumAlpha.register_pod(mut alpha, move pod)?
+    let inst = kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+        instance_id: "${pod_id}-inst-1"
+        pod_id: pod_id.clone()
+        service_type: svc
+        state: .Ready
+        in_flight: 0u64
+        capacity: if capacity == 0u64 { 4u64 } else { capacity }
+    }
+    kloks_blood.mycelium.MyceliumAlpha.register_instance(mut alpha, move inst)?
+    pod_id
+}
+
+pub fn register_core_kloks_services(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+) -> u64 fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let _ = register_kloks_service(mut alpha, .Clock, 4u64)?
+    let _ = register_kloks_service(mut alpha, .Karma, 4u64)?
+    let _ = register_kloks_service(mut alpha, .Hydra, 8u64)?
+    let _ = register_kloks_service(mut alpha, .Pandora, 4u64)?
+    let _ = register_kloks_service(mut alpha, .Providers, 8u64)?
+    let _ = register_kloks_service(mut alpha, .Ferna, 8u64)?
+    6u64
+}
+
+test "kloks services register into mycelium alpha pods and route" {
+    let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
+    let count = register_core_kloks_services(mut alpha)?
+    assert count == 6u64
+    let r_clock = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "kloks.clock")?
+    let r_karma = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "kloks.karma")?
+    let r_hydra = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "kloks.hydra")?
+    let r_pandora = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "kloks.pandora")?
+    let r_ferna = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "kloks.ferna")?
+    assert r_clock.pod_id == "pod-kloks.clock"
+    assert r_karma.pod_id == "pod-kloks.karma"
+    assert r_hydra.pod_id == "pod-kloks.hydra"
+    assert r_pandora.pod_id == "pod-kloks.pandora"
+    assert r_ferna.pod_id == "pod-kloks.ferna"
+}
