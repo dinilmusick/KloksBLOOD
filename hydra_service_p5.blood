@@ -50,7 +50,7 @@ fn candidate_is_eligible(c: HydraStorageCandidate, req: HydraStorageSelectionReq
 }
 
 fn to_gravity_candidate(c: HydraStorageCandidate) -> kloks_blood.gravity.MagniCandidate {
-    let cap_ratio = if c.total_bytes == 0u64 { 0.0f64 } else { (c.available_bytes as f64) / (c.total_bytes as f64) }
+    let cap_ratio = if c.total_bytes == 0u64 { 0.0f64 } else { c.available_bytes.to_f64() / c.total_bytes.to_f64() }
     let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
     attrs.push(kloks_blood.gravity.MagniAttr { name: "durability", value: .Number(c.durability_score) })
     attrs.push(kloks_blood.gravity.MagniAttr { name: "capacity", value: .Number(cap_ratio) })
