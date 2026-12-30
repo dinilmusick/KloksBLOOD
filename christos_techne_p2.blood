@@ -1,0 +1,130 @@
+namespace kloks_blood.christos_techne
+
+// Christos Techne Integration Part 2: Live TechneServicePort Adapter wrapping
+// kloks_blood.techne_service.TechneService<S, D, E>.
+
+pub struct TechneServicePort<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+> {
+    pub techne: kloks_blood.techne_service.TechneService<S, D, E>
+    pub service_id: str
+    pub auth_token: str
+}
+
+pub fn TechneServicePort.new<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    move techne: kloks_blood.techne_service.TechneService<S, D, E>,
+    service_id: str,
+    auth_token: str,
+) -> TechneServicePort<S, D, E> {
+    TechneServicePort {
+        techne: techne
+        service_id: service_id.clone()
+        auth_token: auth_token.clone()
+    }
+}
+
+priv fn map_techne_err(err: kloks_blood.techne_contract.TechneError, entity_id: str) -> kloks_blood.christos_contract.ChristosError {
+    kloks_blood.christos_contract.ChristosError.with_entity(
+        .TechneDelegationFailed,
+        entity_id,
+        "techne delegation failed: ${err.message}",
+        err.retryable,
+    )
+}
+
+priv fn run_to_receipt(run: kloks_blood.techne_contract.WorkflowRun) -> GoalWorkflowRunReceipt {
+    GoalWorkflowRunReceipt {
+        run_id: run.run_id.clone()
+        workflow_id: run.workflow_id.clone()
+        workflow_revision: run.workflow_revision
+        status: run.status
+        completed_node_count: run.node_summaries.len()
+        failure_message: kloks_blood.techne_contract.clone_opt_str(run.failure_message)
+    }
+}
+
+impl<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+> ChristosTechnePort for TechneServicePort<S, D, E> {
+    fn invoke_goal_workflow(
+        mut port: TechneServicePort<S, D, E>,
+        req: GoalWorkflowInvokeInput,
+    ) -> GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError } {
+        let caller = kloks_blood.techne_contract.TechneCallerAuth {
+            service_id: port.service_id.clone()
+            owner_id: req.owner_id.clone()
+            auth_token: port.auth_token.clone()
+        }
+        let exec_req = kloks_blood.techne_execution.WorkflowExecuteRequest {
+            run_id: req.run_id.clone()
+            workflow_id: req.workflow_id.clone()
+            owner_id: req.owner_id.clone()
+            inputs: kloks_blood.techne_contract.clone_kv_vec(req.inputs)
+            confirmed: req.confirmed
+            now_ms: req.now_ms
+            credential_ref: .None
+            parent_run_id: .None
+            nesting_depth: 0u64
+        }
+        let run = try {
+            kloks_blood.techne_service.TechneService.execute_workflow(mut port.techne, caller, exec_req)?
+        } catch {
+            e => fail map_techne_err(e, req.workflow_id)
+        }
+        run_to_receipt(run)
+    }
+
+    fn inspect_goal_workflow_run(
+        port: TechneServicePort<S, D, E>,
+        owner_id: str,
+        run_id: str,
+    ) -> GoalWorkflowStatusView fails { kloks_blood.christos_contract.ChristosError } {
+        let caller = kloks_blood.techne_contract.TechneCallerAuth {
+            service_id: port.service_id.clone()
+            owner_id: owner_id.clone()
+            auth_token: port.auth_token.clone()
+        }
+        let view = try {
+            kloks_blood.techne_service.TechneService.inspect_run(port.techne, caller, run_id)?
+        } catch {
+            e => fail map_techne_err(e, run_id)
+        }
+        GoalWorkflowStatusView {
+            run_id: view.run_id.clone()
+            workflow_id: view.workflow_id.clone()
+            workflow_revision: view.workflow_revision
+            status: view.status
+            completed_node_count: view.completed_node_count
+            checkpoint_count: view.checkpoint_count
+            failure_message: kloks_blood.techne_contract.clone_opt_str(view.failure_message)
+        }
+    }
+
+    fn cancel_goal_workflow_run(
+        mut port: TechneServicePort<S, D, E>,
+        owner_id: str,
+        run_id: str,
+        reason: str,
+        now_ms: u64,
+    ) -> GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError } {
+        let caller = kloks_blood.techne_contract.TechneCallerAuth {
+            service_id: port.service_id.clone()
+            owner_id: owner_id.clone()
+            auth_token: port.auth_token.clone()
+        }
+        let run = try {
+            kloks_blood.techne_service.TechneService.cancel_run(mut port.techne, caller, run_id, reason, now_ms)?
+        } catch {
+            e => fail map_techne_err(e, run_id)
+        }
+        run_to_receipt(run)
+    }
+}
