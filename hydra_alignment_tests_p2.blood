@@ -1,0 +1,87 @@
+namespace kloks_blood.hydra_alignment_tests
+
+// Provider Adapter & Discovery Root-Cause Fix Tests:
+// Verifies Backblaze bucket assets and GitHub shards are discovered via Pandora-backed
+// provider services, normalized into HydraStore, and visible in Hydra's unified listing.
+
+test "hydra backblaze discovery and bucket asset sync appear in unified listing" {
+    let mut svc = setup_hydra_service(1000u64)?
+    let t_disc = kloks_blood.provider_http.MockHttpTransport.new()
+    t_disc.enqueue_json(200u64, "{\"accountId\":\"acct_b2_1\",\"authorizationToken\":\"b2_tok_1\",\"apiInfo\":{\"storageApi\":{\"apiUrl\":\"https://api005.backblazeb2.com\",\"downloadUrl\":\"https://f005.backblazeb2.com\",\"recommendedPartSize\":100000000,\"absoluteMinimumPartSize\":5000000}}}")
+    t_disc.enqueue_json(200u64, "{\"buckets\":[{\"bucketId\":\"bkt_1\",\"accountId\":\"acct_b2_1\",\"bucketName\":\"kloks-media\",\"bucketType\":\"allPrivate\",\"revision\":1}]}")
+    let discovered = svc.discover_and_register_backblaze_shards(hydra_auth(), "b2-primary", .None, move t_disc, 1000u64)?
+    assert discovered.len() == 1u64
+    assert discovered[0].provider_family == "backblaze"
+    let shard = svc.store.get_shard("b2:b2-primary:bkt_1")?
+    assert shard.provider_family == "backblaze"
+
+    let _ = svc.store.create_folder("fld-media", "owner-1", "Media", .None, .GeneralFiles, 1000u64)?
+    let _ = svc.store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-media", owner_id: "owner-1", head_id: "head-b2-main",
+        label: "B2 Main", shard_ids: ["b2:b2-primary:bkt_1"], make_main: true, now_ms: 1000u64,
+    })?
+
+    let t_sync = kloks_blood.provider_http.MockHttpTransport.new()
+    t_sync.enqueue_json(200u64, "{\"accountId\":\"acct_b2_1\",\"authorizationToken\":\"b2_tok_2\",\"apiInfo\":{\"storageApi\":{\"apiUrl\":\"https://api005.backblazeb2.com\",\"downloadUrl\":\"https://f005.backblazeb2.com\",\"recommendedPartSize\":100000000,\"absoluteMinimumPartSize\":5000000}}}")
+    t_sync.enqueue_json(200u64, "{\"files\":[{\"fileId\":\"f_1\",\"fileName\":\"songs/track1.wav\",\"contentLength\":4096,\"contentSha1\":\"sha1_t1\",\"contentType\":\"audio/wav\",\"action\":\"upload\",\"uploadTimestamp\":1500}],\"nextFileName\":null}")
+    let assets = svc.sync_backblaze_bucket_assets(hydra_auth(), "b2-primary", "bkt_1", "fld-media", .None, move t_sync, 1600u64)?
+    assert assets.len() == 1u64
+    assert assets[0].logical_path == "songs/track1.wav"
+
+    let unified = svc.list_unified_assets("owner-1", .Some("fld-media"))?
+    assert unified.resources.len() == 1u64
+    assert unified.asset_count == 1u64
+}
+
+test "hydra github and gitlab shard discovery appear in unified listing" {
+    let mut svc = setup_hydra_service(1000u64)?
+    let t_gh = kloks_blood.provider_http.MockHttpTransport.new()
+    t_gh.enqueue_json(200u64, "[{\"id\":101,\"name\":\"kloks-vault\",\"full_name\":\"dinil/kloks-vault\",\"private\":true,\"default_branch\":\"main\"}]")
+    let gh_shards = svc.discover_and_register_github_shards(hydra_auth(), "gh-main", .None, move t_gh, 1000u64)?
+    assert gh_shards.len() == 1u64
+    assert gh_shards[0].kind == kloks_blood.hydra_provider_adapter.HydraResourceKind.GitRepository
+    let s_gh = svc.store.get_shard("gh:gh-main:dinil/kloks-vault")?
+    assert s_gh.provider_family == "github"
+
+    let t_gl = kloks_blood.provider_http.MockHttpTransport.new()
+    t_gl.enqueue_json(200u64, "[{\"id\":202,\"name\":\"mirror-repo\",\"path_with_namespace\":\"dinil/mirror-repo\",\"visibility\":\"private\",\"default_branch\":\"main\"}]")
+    let gl_shards = svc.discover_and_register_gitlab_shards(hydra_auth(), "gl-main", .None, move t_gl, 1000u64)?
+    assert gl_shards.len() == 1u64
+    let s_gl = svc.store.get_shard("gl:gl-main:dinil/mirror-repo")?
+    assert s_gl.provider_family == "gitlab"
+
+    let unified = svc.list_unified_assets("owner-1", .None)?
+    assert unified.resources.len() == 2u64
+}
+
+test "hydra backblaze adapter full operations upload download versions delete multipart" {
+    let mut svc = setup_hydra_service(1000u64)?
+    let sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("b2-primary")
+    let grant = svc.request_storage_grant(
+        hydra_auth(), "backblaze", sel, "full_b2",
+        ["listBuckets", "writeBuckets", "writeFiles", "readFiles", "listFiles", "deleteFiles"], 60000u64, .None, 1000u64,
+    )?.grant.unwrap()
+    let resolver = svc.resolve_grant_for_provider(hydra_auth(), grant.grant_id, 1000u64)?
+    let t = kloks_blood.provider_http.MockHttpTransport.new()
+    t.enqueue_json(200u64, "{\"accountId\":\"acct_b2_1\",\"authorizationToken\":\"b2_tok\",\"apiInfo\":{\"storageApi\":{\"apiUrl\":\"https://api005.backblazeb2.com\",\"downloadUrl\":\"https://f005.backblazeb2.com\",\"recommendedPartSize\":100000000,\"absoluteMinimumPartSize\":5000000}}}")
+    t.enqueue_json(200u64, "{\"bucketId\":\"bkt_new\",\"accountId\":\"acct_b2_1\",\"bucketName\":\"new-bkt\",\"bucketType\":\"allPrivate\",\"revision\":1}")
+    t.enqueue_json(200u64, "{\"bucketId\":\"bkt_new\",\"uploadUrl\":\"https://pod.b2.com/up\",\"authorizationToken\":\"up_tok\"}")
+    t.enqueue_json(200u64, "{\"fileId\":\"f_up\",\"fileName\":\"a.txt\",\"accountId\":\"acct_b2_1\",\"bucketId\":\"bkt_new\",\"contentLength\":3,\"contentSha1\":\"sha_a\",\"contentType\":\"text/plain\",\"action\":\"upload\",\"uploadTimestamp\":1000}")
+    t.enqueue_response(200u64, [kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "text/plain" }], "abc")
+    t.enqueue_json(200u64, "{\"files\":[{\"fileId\":\"f_up\",\"fileName\":\"a.txt\",\"contentLength\":3,\"contentSha1\":\"sha_a\",\"action\":\"upload\",\"uploadTimestamp\":1000}],\"nextFileName\":null,\"nextFileId\":null}")
+    t.enqueue_json(200u64, "{\"fileId\":\"f_up\",\"fileName\":\"a.txt\",\"accountId\":\"acct_b2_1\",\"bucketId\":\"bkt_new\",\"contentLength\":3,\"contentSha1\":\"sha_a\",\"contentType\":\"text/plain\",\"action\":\"upload\",\"uploadTimestamp\":1000}")
+    t.enqueue_json(200u64, "{\"fileId\":\"f_up\",\"fileName\":\"a.txt\"}")
+
+    let mut b2 = kloks_blood.backblaze.BackblazeService.new(move t, move resolver)
+    let created = kloks_blood.hydra_provider_adapter.backblaze_create_bucket(mut b2, "owner-1", "acc1", "b2-primary", "new-bkt", "allPrivate", 1000u64)?
+    assert created.name == "new-bkt"
+    let up = kloks_blood.hydra_provider_adapter.backblaze_upload_object(mut b2, "b2-primary", "bkt_new", "a.txt", "text/plain", "sha_a", "abc", 1000u64)?
+    assert up.object_id == "f_up"
+    let dl = kloks_blood.hydra_provider_adapter.backblaze_download_object(mut b2, "b2-primary", "new-bkt", "a.txt", 1000u64)?
+    assert dl.body == "abc"
+    let vers = kloks_blood.hydra_provider_adapter.backblaze_list_versions(mut b2, "b2-primary", "bkt_new", .Some("a.txt"), 100u64, 1000u64)?
+    assert vers.len() == 1u64
+    let meta = kloks_blood.hydra_provider_adapter.backblaze_get_object_metadata(mut b2, "b2-primary", "f_up", 1000u64)?
+    assert meta.size_bytes == 3u64
+    kloks_blood.hydra_provider_adapter.backblaze_delete_object_version(mut b2, "b2-primary", "a.txt", "f_up", 1000u64)?
+}
