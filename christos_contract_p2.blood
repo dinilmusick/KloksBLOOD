@@ -1,0 +1,162 @@
+namespace kloks_blood.christos_contract
+
+// Christos Contract Part 2: Sparse 64D Distortion Delta, Vision/Goal Graph
+// Models, BrainDefinition, Episodic Snapshots, Merge/Consolidation Reports.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WarpSource {
+    Edge
+    Proximity
+}
+
+@derive(Show, std.Json)
+pub struct WarpPair {
+    pub tag_a: str
+    pub tag_b: str
+    pub strength: f64
+    pub source: WarpSource
+}
+
+@derive(Show, std.Json)
+pub struct TagDelta64 {
+    pub slug: str
+    pub delta: Vec<f64>
+}
+
+@derive(Show, std.Json)
+pub struct SparseDistortionDelta {
+    pub dims: u64
+    pub pinned_tags: Vec<str>
+    pub tag_deltas: Vec<TagDelta64>
+    pub warp_pairs: Vec<WarpPair>
+    pub version_hash: str
+}
+
+pub fn SparseDistortionDelta.empty() -> SparseDistortionDelta {
+    SparseDistortionDelta {
+        dims: SEMANTIC_FABRIC_DIMS
+        pinned_tags: Vec.new()
+        tag_deltas: Vec.new()
+        warp_pairs: Vec.new()
+        version_hash: "00000000"
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GraphNodeKind {
+    Vision
+    Goal
+    Task
+    StickyNote
+    GroupBox
+    Branching
+    CustomDomain
+    Capability
+}
+
+@derive(Show, std.Json)
+pub struct GoalWorkflowBinding {
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub attached_at_ms: u64
+    pub last_run_id: Option<str>
+    pub last_run_status: Option<kloks_blood.techne_contract.WorkflowRunStatus>
+}
+
+@derive(Show, std.Json)
+pub struct BrainGraphNode {
+    pub node_id: str
+    pub kind: GraphNodeKind
+    pub title: str
+    pub description: str
+    pub parent_vision_id: Option<str>
+    pub domain_tags: Vec<str>
+    pub x: f64
+    pub y: f64
+    pub metadata: Vec<kloks_blood.techne_contract.KeyValueEntry>
+    pub input_ports: Vec<kloks_blood.techne_contract.TypedPortSpec>
+    pub output_ports: Vec<kloks_blood.techne_contract.TypedPortSpec>
+    pub workflow_binding: Option<GoalWorkflowBinding>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BrainGraphEdge {
+    pub edge_id: str
+    pub source_node_id: str
+    pub target_node_id: str
+    pub relation: str
+    pub weight: f64
+}
+
+@derive(Show, std.Json)
+pub struct BrainGraphSlice {
+    pub nodes: Vec<BrainGraphNode>
+    pub edges: Vec<BrainGraphEdge>
+    pub attached_capabilities: Vec<str>
+}
+
+pub fn BrainGraphSlice.empty() -> BrainGraphSlice {
+    BrainGraphSlice {
+        nodes: Vec.new()
+        edges: Vec.new()
+        attached_capabilities: Vec.new()
+    }
+}
+
+@derive(Show, std.Json)
+pub struct BrainDefinition {
+    pub schema_version: u64
+    pub brain_id: str
+    pub owner_id: str
+    pub name: str
+    pub description: str
+    pub kind: BrainKind
+    pub status: BrainStatus
+    pub scope_key: str
+    pub color: str
+    pub tags: Vec<str>
+    pub mounts: Vec<BrainMount>
+    pub masks: Vec<SemanticZoneMask>
+    pub graph: BrainGraphSlice
+    pub distortion: SparseDistortionDelta
+    pub provenance: Vec<str>
+    pub revision: u64
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub archived_at_ms: Option<u64>
+    pub expires_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct EpisodicSnapshot {
+    pub snapshot_id: str
+    pub owner_id: str
+    pub source_brain_id: str
+    pub label: str
+    pub brain: BrainDefinition
+    pub archived_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct ConsolidationPlan {
+    pub source_working_brain_id: str
+    pub target_long_term_brain_id: str
+    pub dry_run: bool
+    pub added_node_count: u64
+    pub added_edge_count: u64
+    pub merged_tag_count: u64
+    pub provenance_chain: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct BrainMergeSummary {
+    pub target_brain_id: str
+    pub source_brain_ids: Vec<str>
+    pub node_count: u64
+    pub edge_count: u64
+    pub mount_count: u64
+    pub mask_count: u64
+    pub provenance: Vec<str>
+}
