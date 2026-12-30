@@ -138,7 +138,7 @@ pub fn HydraService.list_unified_assets<
         }
     }
     HydraUnifiedListing {
-        owner_id: owner_id
+        owner_id: owner_id.clone()
         resources: resources
         shard_ids: shard_ids
         asset_count: total_assets
