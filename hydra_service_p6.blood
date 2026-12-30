@@ -8,7 +8,7 @@ namespace kloks_blood.hydra_service
 // explicitly rejected from Karma and MUST execute through Hydra + Provider Services.
 
 pub fn is_routine_storage_operation(op_name: str) -> bool {
-    let lower = op_name.to_lowercase()
+    let lower = op_name.lower()
     lower == "upload"
         || lower == "download"
         || lower == "list"
@@ -99,7 +99,7 @@ pub fn HydraService.submit_computational_workload<
         owner_id: auth.owner_id
         folder_id: req.folder_id
         task_kind: req.task_kind
-        status: "${res.state}"
+        status: "${res.status}"
         artifact_count: res.artifacts.len()
         submitted_ms: now_ms
         updated_ms: now_ms
@@ -136,7 +136,7 @@ pub fn HydraService.consume_karma_result<
     }
     for job in mut svc.compute_jobs {
         if job.execution_id == execution_id && job.owner_id == owner_id {
-            job.status = "${exec.state}"
+            job.status = "${exec.status}"
             job.artifact_count = artifacts.len()
             job.updated_ms = now_ms
             return job.clone()
