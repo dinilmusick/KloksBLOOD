@@ -1,0 +1,81 @@
+namespace kloks_blood.christos_property_tests
+
+// Christos Property-Based Tests (`property:` prefix for CI 16-seed VM run).
+
+test "property: 64D tag vector unit norm and symmetry" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let pool = ["finance", "fintech", "audio", "synth", "rust-compiler", "Payments_API!!", "database", "security", "webgl", "kubernetes"]
+    let a = pool[random.pick(pool.len())]
+    let b = pool[random.pick(pool.len())]
+    let va = kloks_blood.christos_semantic.build_tag_vector_64(a) ?? Vec.new()
+    let vb = kloks_blood.christos_semantic.build_tag_vector_64(b) ?? Vec.new()
+    assert va.len() == 64u64
+    assert vb.len() == 64u64
+    let norm_a = kloks_blood.christos_semantic.dot_vec64(va, va)
+    assert kloks_blood.christos_semantic.abs_f64(norm_a - 1.0f64) < 0.002f64
+    let ab = kloks_blood.christos_semantic.dot_vec64(va, vb)
+    let ba = kloks_blood.christos_semantic.dot_vec64(vb, va)
+    assert kloks_blood.christos_semantic.abs_f64(ab - ba) < 0.00001f64
+}
+
+test "property: mount weight and zone mask parameters always clamp into bounds" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let raw_w = (random.pick(500u64).to_f64() - 100.0f64) / 50.0f64
+    let w = kloks_blood.christos_contract.clamp_mount_weight(raw_w)
+    assert w >= kloks_blood.christos_contract.MIN_MOUNT_WEIGHT
+    assert w <= kloks_blood.christos_contract.MAX_MOUNT_WEIGHT
+
+    let raw_i = (random.pick(500u64).to_f64() - 100.0f64) / 50.0f64
+    let intensity = kloks_blood.christos_contract.clamp_mask_intensity(raw_i)
+    assert intensity >= kloks_blood.christos_contract.MIN_MASK_INTENSITY
+    assert intensity <= kloks_blood.christos_contract.MAX_MASK_INTENSITY
+
+    let raw_r = (random.pick(300u64).to_f64() - 50.0f64) / 100.0f64
+    let radius = kloks_blood.christos_contract.clamp_mask_radius(raw_r)
+    assert radius >= kloks_blood.christos_contract.MIN_MASK_RADIUS
+    assert radius <= kloks_blood.christos_contract.MAX_MASK_RADIUS
+}
+
+test "property: zone mask gain is bounded in [0.0, 4.0] and disabled mask is identity" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let tags = ["finance", "audio", "database", "security", "frontend"]
+    let target_tag = tags[random.pick(tags.len())]
+    let anchor = tags[random.pick(tags.len())].clone()
+    let intensity = (random.pick(300u64).to_f64()) / 100.0f64
+    let radius = 0.1f64 + (random.pick(90u64).to_f64()) / 100.0f64
+    let invert = random.pick(2u64) == 1u64
+    let vec = kloks_blood.christos_semantic.build_tag_vector_64(target_tag) ?? Vec.new()
+
+    let enabled_mask = kloks_blood.christos_contract.SemanticZoneMask {
+        id: "pm1", name: "Prop Mask", anchor_tags: [anchor.clone()],
+        intensity: intensity, radius: radius, invert: invert,
+        target_brain_id: .None, enabled: true, created_at_ms: 1u64, updated_at_ms: 1u64,
+    }
+    let gain = kloks_blood.christos_semantic.evaluate_mask_gain_for_tag(target_tag, vec, [enabled_mask])
+    assert gain >= 0.0f64 && gain <= kloks_blood.christos_contract.MAX_TOTAL_MASK_GAIN
+
+    let disabled_mask = kloks_blood.christos_contract.SemanticZoneMask {
+        id: "pm2", name: "Disabled Mask", anchor_tags: [anchor.clone()],
+        intensity: intensity, radius: radius, invert: invert,
+        target_brain_id: .None, enabled: false, created_at_ms: 1u64, updated_at_ms: 1u64,
+    }
+    let id_gain = kloks_blood.christos_semantic.evaluate_mask_gain_for_tag(target_tag, vec, [disabled_mask])
+    assert kloks_blood.christos_semantic.abs_f64(id_gain - 1.0f64) < 0.00001f64
+}
+
+test "property: session working brain bindings never leak across sessions" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let svc = kloks_blood.christos_tests.make_test_service()
+    let c1 = kloks_blood.christos_tests.caller_a("sess-${random.pick(1000u64)}")
+    let c2 = kloks_blood.christos_tests.caller_a("sess-other-${random.pick(1000u64)}")
+    let _ = kloks_blood.christos_service.ChristosService.create_brain(mut svc, c1, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "wb-p1", name: "P1", description: "P1", kind: .Working,
+        color: "#E04819", tags: ["finance"], expires_at_ms: .None, now_ms: 100u64,
+    })?
+    let _ = kloks_blood.christos_service.ChristosService.select_working_brain(mut svc, c1, "wb-p1", 110u64)?
+    let unbound = try {
+        let _ = kloks_blood.christos_service.ChristosService.get_session_working_brain(svc, c2, 120u64)?
+        false
+    } catch { e => e.code == .SessionUnbound }
+    assert unbound
+}
