@@ -59,7 +59,7 @@ pub fn HydraService.submit_computational_workload<
         e => fail map_hydra_domain_error(e)
     }
     let input_refs: Vec<kloks_blood.karma_contract.KarmaDataRef> = Vec.new()
-    let mut idx: u64 = 0u64
+    let idx: u64 = 0u64
     for path in req.input_asset_paths {
         input_refs.push(kloks_blood.karma_contract.KarmaDataRef {
             ref_id: "hydra_in_${idx}"
