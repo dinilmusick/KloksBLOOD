@@ -1,0 +1,98 @@
+namespace kloks_blood.christos_semantic
+
+// Christos Semantic Kernel Part 2: 18-Group Latent Concept Thesaurus
+// (exact parity with ATAX shared/semantic-nlp-kernel.mjs).
+
+priv fn is_polysemous_stem(s: str) -> bool {
+    s == "account" || s == "track" || s == "table" || s == "model" || s == "service" || s == "client"
+}
+
+priv fn token_matches_group(tok: str, tok_stem: str, words: Vec<str>) -> bool {
+    let i: u64 = 0u64
+    while i < words.len() {
+        let w = words[i]
+        if tok == w { return true }
+        let ws = stem_word(w)
+        if ws.len() > 0u64 && !is_polysemous_stem(ws) {
+            if tok == ws || tok_stem == ws { return true }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn concept_group_words_a(idx: u64) -> (str, Vec<str>) {
+    match idx {
+        0u64 => ("finance", ["finance", "fintech", "bank", "banking", "payment", "payments", "billing", "invoice", "invoices", "payroll", "ledger", "accounting", "revenue", "tax", "taxes", "stripe", "crypto", "wallet", "trading", "stock", "stocks", "budget", "expense", "expenses", "subscription", "checkout", "currency"])
+        1u64 => ("audio", ["audio", "music", "sound", "synth", "synthesizer", "midi", "daw", "vst", "dsp", "wav", "mp3", "track", "melody", "rhythm", "beat", "beats", "sample", "sampler", "mixer", "mastering", "podcast", "voice", "speech", "acoustic", "reverb", "eq", "oscillator", "song", "album"])
+        2u64 => ("graphics3d", ["3d", "webgl", "webgl2", "webgpu", "shader", "shaders", "glsl", "raytracing", "raymarch", "voxel", "voxels", "mesh", "polygon", "sprite", "sprites", "billboard", "billboards", "starfield", "camera", "projection", "spatial", "render", "renderer", "rendering", "threejs", "canvas", "scene", "lighting", "texture", "textures", "animation", "parallax", "lod", "culling", "frustum"])
+        3u64 => ("database", ["database", "db", "sql", "postgres", "postgresql", "supabase", "neon", "sqlite", "mysql", "redis", "mongo", "mongodb", "orm", "prisma", "drizzle", "schema", "migration", "migrations", "rls", "query", "index", "indexes", "table", "tables", "storage", "bucket", "postgrest", "kv", "d1"])
+        4u64 => ("security", ["security", "sec", "auth", "authn", "authz", "authentication", "authorization", "oauth", "oidc", "jwt", "jwks", "token", "tokens", "encrypt", "encryption", "cipher", "vault", "secret", "secrets", "rbac", "acl", "firewall", "ssrf", "xss", "csrf", "audit", "compliance", "zero-trust", "tls", "ssl"])
+        5u64 => ("ai_ml", ["ai", "ml", "dl", "llm", "llms", "nlp", "neural", "transformer", "embedding", "embeddings", "vector", "vectors", "semantic", "rag", "prompt", "prompts", "inference", "model", "models", "training", "finetune", "classifier", "clustering", "similarity", "cosine", "trigram", "stemmer"])
+        6u64 => ("cloud_infra", ["cloud", "cloudflare", "worker", "workers", "wrangler", "vercel", "fly", "render", "aws", "gcp", "azure", "docker", "container", "containers", "kubernetes", "k8s", "helm", "terraform", "infra", "infrastructure", "devops", "serverless", "edge", "cdn", "dns", "proxy", "gateway", "cluster", "fmrl", "codespaces", "workspace", "workspaces", "provisioning", "runtime", "ephemeral", "pool"])
+        7u64 => ("frontend", ["frontend", "ui", "ux", "react", "vue", "svelte", "angular", "html", "css", "tailwind", "dom", "component", "components", "dashboard", "layout", "responsive", "mobile", "phone", "touch", "fullscreen", "minimap", "theme", "themes", "styling", "font", "fonts", "svg", "icon", "icons", "pixel", "pixel-art", "a11y", "accessibility", "browser"])
+        _ => ("backend", ["backend", "api", "rest", "graphql", "rpc", "jsonrpc", "http", "https", "webhook", "webhooks", "server", "express", "hono", "route", "routes", "endpoint", "endpoints", "middleware", "sse", "websocket", "queue", "cron", "schedule", "scheduler", "service", "microservice"])
+    }
+}
+
+priv fn concept_group_words_b(idx: u64) -> (str, Vec<str>) {
+    match idx {
+        9u64 => ("vcs_cicd", ["git", "github", "gitlab", "bitbucket", "commit", "branch", "merge", "pr", "pull-request", "repo", "repository", "ci", "cd", "ci-cd", "cicd", "actions", "pipeline", "deploy", "deployment", "release", "build", "vite", "bundle", "lint", "tsc", "typescript", "javascript", "esm"])
+        10u64 => ("agents_mcp", ["agent", "agents", "mcp", "tool", "tools", "skill", "skills", "capability", "capabilities", "workflow", "workflows", "orchestration", "worksocket", "worksockets", "automation", "plugin", "plugins", "autocomplete", "routing", "router", "planner", "swarm", "delegation"])
+        11u64 => ("memory_knowledge", ["memory", "memories", "brain", "sticky", "note", "notes", "rule", "rules", "constraint", "constraints", "context", "recall", "salience", "decay", "consolidation", "wiki", "docs", "documentation", "knowledge", "journal", "bookmark", "provenance", "evidence"])
+        12u64 => ("graph_topology", ["graph", "graphs", "dag", "tree", "hierarchy", "parent", "child", "edge", "edges", "topology", "network", "cluster", "clusters", "group", "grouping", "bridge", "path", "neighbor", "neighbors", "vision", "visions", "goal", "goals", "task", "tasks", "roadmap", "strategy"])
+        13u64 => ("testing_perf", ["test", "tests", "testing", "qa", "playwright", "vitest", "jest", "unit", "e2e", "contract", "benchmark", "perf", "performance", "latency", "throughput", "fps", "memory-leak", "quota", "cache", "caching", "optimize", "optimization", "telemetry", "observability", "metrics", "logging"])
+        14u64 => ("media_video", ["video", "image", "images", "photo", "photos", "ffmpeg", "stream", "streaming", "codec", "thumbnail", "ocr", "vision-ai", "frame", "frames", "gif", "png", "webp", "jpeg"])
+        15u64 => ("commerce_biz", ["commerce", "ecommerce", "shop", "store", "cart", "inventory", "shipping", "order", "orders", "crm", "sales", "marketing", "seo", "growth", "saas", "customer", "customers", "support"])
+        16u64 => ("comms_social", ["email", "gmail", "slack", "discord", "chat", "message", "messages", "sms", "notification", "notifications", "push", "calendar", "meeting", "meetings", "social", "feed", "webhook"])
+        _ => ("hardware_iot", ["hardware", "iot", "embedded", "sensor", "sensors", "bluetooth", "ble", "wifi", "firmware", "arduino", "raspberry", "arm", "gpu", "cpu", "mac", "mac-mini", "ios", "android", "device"])
+    }
+}
+
+priv fn collect_token_concepts(tok: str, mut out: Vec<str>) {
+    let tok_stem = stem_word(tok)
+    let i: u64 = 0u64
+    while i < 18u64 {
+        let pair = if i < 9u64 { concept_group_words_a(i) } else { concept_group_words_b(i) }
+        let cid = pair.0
+        let words = pair.1
+        if token_matches_group(tok, tok_stem, words) {
+            if !kloks_blood.christos_contract.contains_str(out, cid) {
+                out.push(cid)
+            }
+        }
+        i = i + 1u64
+    }
+}
+
+pub fn sort_strs(move items: Vec<str>) -> Vec<str> {
+    let n = items.len()
+    let i: u64 = 0u64
+    while i < n {
+        let j: u64 = i + 1u64
+        while j < n {
+            if items[j] < items[i] {
+                let tmp = items[i].clone()
+                items[i] = items[j].clone()
+                items[j] = tmp
+            }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    move items
+}
+
+pub fn resolve_concepts_for_tag(raw_tag: str) -> Vec<str> {
+    let slug = normalize_semantic_slug(raw_tag)
+    let out: Vec<str> = Vec.new()
+    if slug.len() == 0u64 { return move out }
+    collect_token_concepts(slug, mut out)
+    let parts = split_slug_parts(slug)
+    let i: u64 = 0u64
+    while i < parts.len() {
+        collect_token_concepts(parts[i], mut out)
+        i = i + 1u64
+    }
+    sort_strs(move out)
+}
