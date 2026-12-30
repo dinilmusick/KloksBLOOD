@@ -31,8 +31,8 @@ priv fn make_cloud_model(
         evaluated_at_ms: 10000u64
     }
     kloks_blood.indra_contract.IndraModelRecord {
-        model_id: id
-        provider_id: provider_id
+        model_id: id.clone()
+        provider_id: provider_id.clone()
         provider_kind: kind
         instance_id: .None
         model_family: "frontier"
@@ -63,11 +63,11 @@ priv fn make_test_grant(
     revoked: bool,
 ) -> kloks_blood.provider_contract.PandoraCredentialGrant {
     let scopes: Vec<str> = Vec.new()
-    scopes.push(scope)
+    scopes.push(scope.clone())
     kloks_blood.provider_contract.PandoraCredentialGrant {
-        grant_id: "grant-" + alias
-        provider_id: provider_id
-        account_alias: alias
+        grant_id: "grant-${alias}"
+        provider_id: provider_id.clone()
+        account_alias: alias.clone()
         account_id: "acct-1"
         scheme: .BearerToken
         header_name: "Authorization"
@@ -103,10 +103,10 @@ test "indra scoring distinguishes evidence levels and ranking profiles" {
 
 test "indra enforces pandora grant expiry revocation and scope checks" {
     let resolver = kloks_blood.provider_contract.MockPandoraResolver.new()
-    resolver.add_grant(make_test_grant("google_gemini", "expired-acct", "ai:generate", .Some(5000u64), false))
-    resolver.add_grant(make_test_grant("google_gemini", "revoked-acct", "ai:generate", .Some(99999u64), true))
-    resolver.add_grant(make_test_grant("google_gemini", "wrong-scope", "storage:read", .Some(99999u64), false))
-    resolver.add_grant(make_test_grant("google_gemini", "valid-acct", "ai:generate", .Some(99999u64), false))
+    resolver.register_grant(make_test_grant("google_gemini", "expired-acct", "ai:generate", .Some(5000u64), false))
+    resolver.register_grant(make_test_grant("google_gemini", "revoked-acct", "ai:generate", .Some(99999u64), true))
+    resolver.register_grant(make_test_grant("google_gemini", "wrong-scope", "storage:read", .Some(99999u64), false))
+    resolver.register_grant(make_test_grant("google_gemini", "valid-acct", "ai:generate", .Some(99999u64), false))
 
     let prov = kloks_blood.indra_providers.make_cloud_provider(
         "google_gemini", "Google Gemini", .CloudGoogleGemini, .Dual, "https://generativelanguage.googleapis.com", "ai:generate",
