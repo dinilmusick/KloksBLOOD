@@ -20,7 +20,7 @@ pub fn HydraService.discover_and_register_gitlab_shards<
     let (acct_id, resolver) = acquire_provider_resolver(
         mut svc, auth.clone(), "gitlab", account_alias.clone(), "hydra_discover_gitlab_shards", scopes, now_ms,
     )?
-    let mut gl = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
     let found = try {
         kloks_blood.hydra_provider_adapter.gitlab_discover_projects(
             mut gl, auth.owner_id, acct_id, account_alias, page, now_ms,
@@ -53,7 +53,7 @@ pub fn HydraService.discover_and_register_cloudflare_shards<
     let (acct_id, resolver) = acquire_provider_resolver(
         mut svc, auth.clone(), "cloudflare", account_alias.clone(), "hydra_discover_cf_storage", scopes, now_ms,
     )?
-    let mut cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+    let cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
     let found = try {
         kloks_blood.hydra_provider_adapter.cloudflare_discover_storage(
             mut cf, auth.owner_id, acct_id, account_alias, now_ms,
@@ -85,7 +85,7 @@ pub fn HydraService.discover_and_register_supabase_shards<
     let (acct_id, resolver) = acquire_provider_resolver(
         mut svc, auth.clone(), "supabase", account_alias.clone(), "hydra_discover_supabase_storage", scopes, now_ms,
     )?
-    let mut sb = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+    let sb = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
     let inv = try {
         kloks_blood.hydra_provider_adapter.supabase_discover_storage_buckets(
             mut sb, auth.owner_id, acct_id, account_alias, project_ref, now_ms,
@@ -116,7 +116,7 @@ pub fn HydraService.list_unified_assets<
             shard_ids.push(res.resource_id.clone())
         }
     }
-    let mut total_assets: u64 = 0u64
+    let total_assets: u64 = 0u64
     match folder_id {
         .Some(fid) => {
             let view = try {
