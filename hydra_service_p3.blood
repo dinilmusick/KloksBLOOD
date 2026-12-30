@@ -15,7 +15,7 @@ pub fn HydraService.upsert_discovered_resource_and_shard<
     res: kloks_blood.hydra_provider_adapter.HydraDiscoveredResource,
     storage_class: str,
 ) -> () fails { HydraServiceError } {
-    let mut found = false
+    let found = false
     for mut existing in svc.discovered_resources {
         if existing.resource_id == res.resource_id && existing.owner_id == res.owner_id {
             existing.visibility = res.visibility.clone()
@@ -91,7 +91,7 @@ pub fn HydraService.discover_and_register_backblaze_shards<
     let (acct_id, resolver) = acquire_provider_resolver(
         mut svc, auth.clone(), "backblaze", account_alias.clone(), "hydra_discover_b2_buckets", scopes, now_ms,
     )?
-    let mut b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
     let found = try {
         kloks_blood.hydra_provider_adapter.backblaze_discover_buckets(
             mut b2, auth.owner_id, acct_id, account_alias, bucket_name_filter, now_ms,
@@ -126,7 +126,7 @@ pub fn HydraService.sync_backblaze_bucket_assets<
     let (_, resolver) = acquire_provider_resolver(
         mut svc, auth.clone(), "backblaze", account_alias.clone(), "hydra_sync_b2_assets", scopes, now_ms,
     )?
-    let mut b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
     let listing = try {
         kloks_blood.hydra_provider_adapter.backblaze_list_objects(
             mut b2, account_alias, bucket_id, .None, now_ms,
@@ -171,7 +171,7 @@ pub fn HydraService.discover_and_register_github_shards<
     let (acct_id, resolver) = acquire_provider_resolver(
         mut svc, auth.clone(), "github", account_alias.clone(), "hydra_discover_github_shards", scopes, now_ms,
     )?
-    let mut gh = kloks_blood.github.GitHubService.new(move transport, move resolver)
+    let gh = kloks_blood.github.GitHubService.new(move transport, move resolver)
     let found = try {
         kloks_blood.hydra_provider_adapter.github_discover_repositories(
             mut gh, auth.owner_id, acct_id, account_alias, page, now_ms,
