@@ -1,0 +1,131 @@
+namespace kloks_blood.christos_tests
+
+// Christos Tests Part 3: Vision & Goal Knowledge Graph, Cycle Rejection,
+// Focal Viewport, Semantic Suggestions, Vision-to-System Plan, Clone/Merge,
+// and Live Goal -> TechneServicePort Integration.
+
+priv fn make_node(
+    id: str,
+    kind: kloks_blood.christos_contract.GraphNodeKind,
+    title: str,
+    parent: Option<str>,
+    tags: Vec<str>,
+) -> kloks_blood.christos_contract.BrainGraphNode {
+    kloks_blood.christos_contract.BrainGraphNode {
+        node_id: id.clone(), kind: kind, title: title.clone(), description: title.clone(),
+        parent_vision_id: kloks_blood.techne_contract.clone_opt_str(parent), domain_tags: kloks_blood.techne_contract.clone_str_vec(tags), x: 10.0f64, y: 20.0f64,
+        metadata: Vec.new(), input_ports: Vec.new(), output_ports: Vec.new(),
+        workflow_binding: .None, created_at_ms: 1000u64, updated_at_ms: 1000u64,
+    }
+}
+
+test "christos graph: hierarchy, cycle rejection, viewport, suggestions, vision-to-system" {
+    let svc = make_test_service()
+    let c = caller_a("sess-g")
+    let _ = kloks_blood.christos_service.ChristosService.create_brain(mut svc, c, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "b-graph", name: "Graph Brain", description: "DAG", kind: .Working,
+        color: "#E04819", tags: ["finance"], expires_at_ms: .None, now_ms: 1000u64,
+    })?
+    let _ = kloks_blood.christos_service.ChristosService.upsert_graph_node(mut svc, c, "b-graph", make_node("v1", .Vision, "Billing Vision", .None, ["finance"]), 1001u64)?
+    let _ = kloks_blood.christos_service.ChristosService.upsert_graph_node(mut svc, c, "b-graph", make_node("g1", .Goal, "Stripe Checkout", .Some("v1"), ["payments", "stripe"]), 1002u64)?
+    let _ = kloks_blood.christos_service.ChristosService.upsert_graph_node(mut svc, c, "b-graph", make_node("g2", .Goal, "Synth Mixer", .Some("v1"), ["audio", "synth"]), 1003u64)?
+    let _ = kloks_blood.christos_service.ChristosService.upsert_graph_node(mut svc, c, "b-graph", make_node("n1", .StickyNote, "PCI Guardrail", .Some("v1"), ["security"]), 1004u64)?
+
+    // Connect v1 -> g1 and v1 -> n1; reject cycle g1 -> v1
+    let _ = kloks_blood.christos_service.ChristosService.connect_graph_nodes(mut svc, c, "b-graph", kloks_blood.christos_contract.BrainGraphEdge {
+        edge_id: "e1", source_node_id: "v1", target_node_id: "g1", relation: "contains", weight: 1.0f64,
+    }, 1005u64)?
+    let _ = kloks_blood.christos_service.ChristosService.connect_graph_nodes(mut svc, c, "b-graph", kloks_blood.christos_contract.BrainGraphEdge {
+        edge_id: "e2", source_node_id: "v1", target_node_id: "n1", relation: "guardrail", weight: 1.0f64,
+    }, 1006u64)?
+    let cyc_err = try {
+        let _ = kloks_blood.christos_service.ChristosService.connect_graph_nodes(mut svc, c, "b-graph", kloks_blood.christos_contract.BrainGraphEdge {
+            edge_id: "e-cyc", source_node_id: "g1", target_node_id: "v1", relation: "back", weight: 1.0f64,
+        }, 1007u64)?
+        false
+    } catch { e => e.code == .GraphCycleDetected }
+    assert cyc_err
+
+    // Focal viewport separates neighbors and StickyNote guardrails
+    let vp = kloks_blood.christos_service.ChristosService.get_focal_viewport(svc, c, "b-graph", "v1", 6u64, 1008u64)?
+    assert vp.focus.node_id == "v1"
+    assert vp.neighbors.len() == 1u64
+    assert vp.local_guardrails.len() == 1u64
+    assert vp.local_guardrails[0].node_id == "n1"
+
+    // Suggestions rank finance-aligned g1 above audio-aligned g2 for v1
+    let sugg = kloks_blood.christos_service.ChristosService.suggest_node_connections(svc, c, "b-graph", "v1", 1009u64)?
+    assert sugg.len() >= 2u64
+    assert sugg[0].candidate_node_id == "g1"
+
+    // Attach workflow to g1 and verify Vision-to-System plan
+    let _ = kloks_blood.christos_service.ChristosService.attach_goal_workflow(mut svc, c, "b-graph", "g1", "wf-stripe", 1u64, 1010u64)?
+    let plan = kloks_blood.christos_service.ChristosService.plan_vision_to_system(svc, c, "b-graph", "v1", 1011u64)?
+    assert plan.goal_ids.len() == 2u64
+    assert plan.attached_workflow_ids.len() == 1u64
+    assert plan.unattached_goal_ids.len() == 1u64
+    assert plan.unattached_goal_ids[0] == "g2"
+}
+
+test "christos techne integration: live TechneServicePort goal workflow delegation" {
+    let t_svc = kloks_blood.techne_service.TechneService.new(
+        move kloks_blood.techne_store.InMemoryWorkflowStore.new(),
+        move kloks_blood.techne_dispatch.InMemoryWorkflowDispatchStore.new(),
+        move kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new(),
+        "techne-token",
+    )?
+    kloks_blood.techne_service.TechneService.add_caller_policy(mut t_svc, kloks_blood.techne_contract.TechneCallerPolicy {
+        service_id: "christos-svc", allowed_owners: ["owner-a"],
+        allow_distributed: false, allow_side_effects: false,
+    })
+    let t_caller = kloks_blood.techne_contract.TechneCallerAuth {
+        service_id: "christos-svc", owner_id: "owner-a", auth_token: "techne-token",
+    }
+    let wf_def = kloks_blood.techne_contract.WorkflowDefinition {
+        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
+        workflow_id: "wf-live-1", owner_id: "owner-a",
+        name: "Live Goal WF", description: "Simple echo",
+        kind: .Saved, scope: .Reusable, status: .Active, revision: 1u64,
+        tags: Vec.new(), inputs: Vec.new(), outputs: Vec.new(),
+        nodes: [kloks_blood.techne_contract.WorkflowNode {
+            node_id: "n-echo", category: .Techne, kind: "capability_endpoint", operation: "echo",
+            config: Vec.new(),
+            input_ports: [kloks_blood.techne_contract.TypedPortSpec { name: "input", value_type: .String, required: false, default_value: .None }],
+            output_ports: [kloks_blood.techne_contract.TypedPortSpec { name: "output", value_type: .String, required: false, default_value: .None }],
+            target_workflow_id: .None, pinned_revision: .None,
+            input_mappings: Vec.new(), output_mappings: Vec.new(),
+            timeout_ms: 10000u64, retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default(),
+            requires_confirmation: false, placement_mode: .LocalOnly,
+        }],
+        edges: Vec.new(),
+        policy: kloks_blood.techne_contract.WorkflowPolicy.default(),
+        created_at_ms: 1000u64, updated_at_ms: 1000u64, expires_at_ms: .None,
+    }
+    let _ = kloks_blood.techne_service.TechneService.save_workflow(mut t_svc, t_caller, wf_def, .Some(0u64), 1000u64)?
+
+    let port = kloks_blood.christos_techne.TechneServicePort.new(move t_svc, "christos-svc", "techne-token")
+    let c_svc = kloks_blood.christos_service.ChristosService.new(
+        move kloks_blood.christos_store.InMemoryChristosStore.new(),
+        move port,
+        "christos-secret-token",
+    )
+    kloks_blood.christos_service.ChristosService.add_caller_policy(mut c_svc, kloks_blood.christos_contract.ChristosCallerPolicy {
+        service_id: "studio-client", allowed_owners: ["owner-a"],
+        allow_write: true, allow_workflow_invoke: true,
+    })
+    let c = caller_a("sess-live")
+    let _ = kloks_blood.christos_service.ChristosService.create_brain(mut c_svc, c, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "b-live", name: "Live Brain", description: "Techne test", kind: .Working,
+        color: "#E04819", tags: ["backend"], expires_at_ms: .None, now_ms: 1000u64,
+    })?
+    let _ = kloks_blood.christos_service.ChristosService.upsert_graph_node(mut c_svc, c, "b-live", make_node("g-live", .Goal, "Run Transform", .None, ["backend"]), 1001u64)?
+    let _ = kloks_blood.christos_service.ChristosService.attach_goal_workflow(mut c_svc, c, "b-live", "g-live", "wf-live-1", 1u64, 1002u64)?
+
+    let receipt = kloks_blood.christos_service.ChristosService.invoke_goal_workflow(mut c_svc, c, "b-live", "g-live", "run-live-1", Vec.new(), true, 1005u64)?
+    assert receipt.run_id == "run-live-1"
+    assert receipt.status == .Completed
+
+    let status_view = kloks_blood.christos_service.ChristosService.inspect_goal_workflow_run(c_svc, c, "run-live-1")?
+    assert status_view.status == .Completed
+    assert status_view.workflow_id == "wf-live-1"
+}
