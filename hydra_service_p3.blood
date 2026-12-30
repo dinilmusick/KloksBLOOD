@@ -34,7 +34,7 @@ pub fn HydraService.upsert_discovered_resource_and_shard<
             account_ref: "${res.account_id}:${res.account_alias}"
             namespace_ref: res.namespace_ref.clone()
             label: res.name.clone()
-            storage_class: storage_class
+            storage_class: storage_class.clone()
             verified_total_bytes: .None
             verified_used_bytes: .None
         }
