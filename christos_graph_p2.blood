@@ -1,0 +1,195 @@
+namespace kloks_blood.christos_graph
+
+// Christos Graph Part 2: Focal Viewport Retrieval, Read-Only Compatible Node
+// Suggestions (64D semantic re-ranking), and Vision-to-System Conversion Plan.
+
+@derive(Show, std.Json)
+pub struct FocalViewport {
+    pub focus: kloks_blood.christos_contract.BrainGraphNode
+    pub neighbors: Vec<kloks_blood.christos_contract.BrainGraphNode>
+    pub incident_edges: Vec<kloks_blood.christos_contract.BrainGraphEdge>
+    pub local_guardrails: Vec<kloks_blood.christos_contract.BrainGraphNode>
+}
+
+@derive(Show, std.Json)
+pub struct NodeConnectionSuggestion {
+    pub candidate_node_id: str
+    pub candidate_title: str
+    pub candidate_kind: kloks_blood.christos_contract.GraphNodeKind
+    pub semantic_score: f64
+    pub port_compatible: bool
+}
+
+@derive(Show, std.Json)
+pub struct VisionToSystemPlan {
+    pub vision_id: str
+    pub vision_title: str
+    pub goal_ids: Vec<str>
+    pub attached_workflow_ids: Vec<str>
+    pub unattached_goal_ids: Vec<str>
+}
+
+pub fn compute_focal_viewport(
+    graph: kloks_blood.christos_contract.BrainGraphSlice,
+    focus_node_id: str,
+    max_neighbors: u64,
+) -> FocalViewport fails { kloks_blood.christos_contract.ChristosError } {
+    let fidx = match find_node_index(graph, focus_node_id) {
+        .Some(idx) => idx
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, focus_node_id, "focal node not found", false)
+    }
+    let cap = if max_neighbors == 0u64 { 6u64 } else { max_neighbors }
+    let focus = kloks_blood.christos_contract.clone_graph_node(graph.nodes[fidx])
+    let neighbor_ids: Vec<str> = Vec.new()
+    let inc_edges: Vec<kloks_blood.christos_contract.BrainGraphEdge> = Vec.new()
+    let i: u64 = 0u64
+    while i < graph.edges.len() {
+        let e = graph.edges[i]
+        if e.source_node_id == focus_node_id || e.target_node_id == focus_node_id {
+            inc_edges.push(kloks_blood.christos_contract.BrainGraphEdge {
+                edge_id: e.edge_id.clone(), source_node_id: e.source_node_id.clone(),
+                target_node_id: e.target_node_id.clone(), relation: e.relation.clone(), weight: e.weight,
+            })
+            let other = if e.source_node_id == focus_node_id { e.target_node_id.clone() } else { e.source_node_id.clone() }
+            if !kloks_blood.christos_contract.contains_str(neighbor_ids, other) { neighbor_ids.push(other) }
+        }
+        i = i + 1u64
+    }
+    let neighbors: Vec<kloks_blood.christos_contract.BrainGraphNode> = Vec.new()
+    let guardrails: Vec<kloks_blood.christos_contract.BrainGraphNode> = Vec.new()
+    let j: u64 = 0u64
+    while j < neighbor_ids.len() {
+        match find_node_index(graph, neighbor_ids[j]) {
+            .Some(nidx) => {
+                let n = graph.nodes[nidx]
+                if n.kind == .StickyNote {
+                    guardrails.push(kloks_blood.christos_contract.clone_graph_node(n))
+                } else if neighbors.len() < cap {
+                    neighbors.push(kloks_blood.christos_contract.clone_graph_node(n))
+                }
+            }
+            .None => ()
+        }
+        j = j + 1u64
+    }
+    FocalViewport { focus: focus, neighbors: neighbors, incident_edges: inc_edges, local_guardrails: guardrails }
+}
+
+priv fn ports_are_compatible(
+    src: kloks_blood.christos_contract.BrainGraphNode,
+    dst: kloks_blood.christos_contract.BrainGraphNode,
+) -> bool {
+    if src.output_ports.len() == 0u64 || dst.input_ports.len() == 0u64 { return true }
+    let i: u64 = 0u64
+    while i < src.output_ports.len() {
+        let j: u64 = 0u64
+        while j < dst.input_ports.len() {
+            if src.output_ports[i].value_type == dst.input_ports[j].value_type { return true }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn sort_suggestions_desc(move items: Vec<NodeConnectionSuggestion>) -> Vec<NodeConnectionSuggestion> {
+    let n = items.len()
+    let i: u64 = 0u64
+    while i < n {
+        let j: u64 = i + 1u64
+        while j < n {
+            let swap = items[j].semantic_score > items[i].semantic_score
+                || (items[j].semantic_score == items[i].semantic_score && items[j].candidate_node_id < items[i].candidate_node_id)
+            if swap {
+                let a_copy = NodeConnectionSuggestion {
+                    candidate_node_id: items[i].candidate_node_id.clone(), candidate_title: items[i].candidate_title.clone(),
+                    candidate_kind: items[i].candidate_kind, semantic_score: items[i].semantic_score, port_compatible: items[i].port_compatible,
+                }
+                let b_copy = NodeConnectionSuggestion {
+                    candidate_node_id: items[j].candidate_node_id.clone(), candidate_title: items[j].candidate_title.clone(),
+                    candidate_kind: items[j].candidate_kind, semantic_score: items[j].semantic_score, port_compatible: items[j].port_compatible,
+                }
+                items[i] = b_copy
+                items[j] = a_copy
+            }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    move items
+}
+
+pub fn suggest_compatible_nodes(
+    graph: kloks_blood.christos_contract.BrainGraphSlice,
+    source_node_id: str,
+    fabric: Option<kloks_blood.christos_semantic.ComposedSemanticFabric>,
+) -> Vec<NodeConnectionSuggestion> fails { kloks_blood.christos_contract.ChristosError } {
+    let sidx = match find_node_index(graph, source_node_id) {
+        .Some(idx) => idx
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, source_node_id, "source node not found", false)
+    }
+    let src = graph.nodes[sidx]
+    let out: Vec<NodeConnectionSuggestion> = Vec.new()
+    let i: u64 = 0u64
+    while i < graph.nodes.len() {
+        let cand = graph.nodes[i]
+        if cand.node_id != source_node_id && !has_path_between(graph, cand.node_id, source_node_id) {
+            let compat = ports_are_compatible(src, cand)
+            if compat {
+                let score = kloks_blood.christos_semantic.compute_tag_set_similarity_64(src.domain_tags, cand.domain_tags, fabric)
+                out.push(NodeConnectionSuggestion {
+                    candidate_node_id: cand.node_id.clone()
+                    candidate_title: cand.title.clone()
+                    candidate_kind: cand.kind
+                    semantic_score: score
+                    port_compatible: true
+                })
+            }
+        }
+        i = i + 1u64
+    }
+    sort_suggestions_desc(move out)
+}
+
+pub fn plan_vision_to_system(
+    graph: kloks_blood.christos_contract.BrainGraphSlice,
+    vision_id: str,
+) -> VisionToSystemPlan fails { kloks_blood.christos_contract.ChristosError } {
+    let vidx = match find_node_index(graph, vision_id) {
+        .Some(idx) => idx
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, vision_id, "vision node not found", false)
+    }
+    if graph.nodes[vidx].kind != .Vision {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidHierarchy, vision_id, "target node is not a Vision", false)
+    }
+    let goal_ids: Vec<str> = Vec.new()
+    let attached: Vec<str> = Vec.new()
+    let unattached: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < graph.nodes.len() {
+        let n = graph.nodes[i]
+        let is_child = match n.parent_vision_id {
+            .Some(pid) => pid == vision_id
+            .None => false
+        }
+        if n.kind == .Goal && is_child {
+            goal_ids.push(n.node_id.clone())
+            match n.workflow_binding {
+                .Some(wb) => {
+                    if !kloks_blood.christos_contract.contains_str(attached, wb.workflow_id) {
+                        attached.push(wb.workflow_id.clone())
+                    }
+                }
+                .None => unattached.push(n.node_id.clone())
+            }
+        }
+        i = i + 1u64
+    }
+    VisionToSystemPlan {
+        vision_id: vision_id.clone()
+        vision_title: graph.nodes[vidx].title.clone()
+        goal_ids: goal_ids
+        attached_workflow_ids: attached
+        unattached_goal_ids: unattached
+    }
+}
