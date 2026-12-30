@@ -5,63 +5,57 @@ namespace kloks_blood.hydra_alignment_tests
 struct StubKarmaDispatcher {}
 
 impl kloks_blood.karma_adapters.KarmaProviderDispatcher for StubKarmaDispatcher {
+    fn supports_provider(_dispatcher: Self, _provider: str) -> bool {
+        true
+    }
+
     fn dispatch(
-        mut self: StubKarmaDispatcher,
-        candidate: kloks_blood.karma_contract.KarmaResourceCandidate,
-        _submission: kloks_blood.karma_contract.WorkloadSubmission,
-        _pandora_grant_id: str,
-        now_ms: u64,
+        mut _dispatcher: Self,
+        req: kloks_blood.karma_adapters.KarmaDispatchRequest,
+        move _resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
     ) -> kloks_blood.karma_adapters.KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
         let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
         arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
             artifact_id: "art_integrity_1"
-            execution_id: ""
+            execution_id: req.execution_id
+            owner_id: req.owner_id
             name: "integrity-report.json"
-            media_type: "application/json"
-            size_bytes: 256u64
+            storage_ref: "hydra://artifacts/integrity-report.json"
             sha256_hex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            uri: "hydra://artifacts/integrity-report.json"
-            created_ms: now_ms
+            size_bytes: 256u64
+            media_type: "application/json"
+            verified: true
+            created_at_ms: req.now_ms
         })
         kloks_blood.karma_adapters.KarmaDispatchOutcome {
-            external_ref: kloks_blood.karma_contract.KarmaProviderExecutionRef {
-                provider: candidate.provider
-                account_alias: candidate.account_alias
-                external_run_id: "run_hydra_comp_1"
-                external_url: .None
-            }
-            initial_state: .Succeeded
+            external_run_id: "run_hydra_comp_1"
+            state: .Succeeded
             exit_code: .Some(0i64)
-            stdout: "integrity ok"
-            stderr: ""
-            artifacts: arts
+            output_summary: .Some("integrity ok")
+            reference_url: .None
             logs: Vec.new()
-            failure_message: .None
+            artifacts: arts
         }
     }
 
     fn poll(
-        mut self: StubKarmaDispatcher,
-        external_ref: kloks_blood.karma_contract.KarmaProviderExecutionRef,
-        _pandora_grant_id: str,
-        _now_ms: u64,
+        mut _dispatcher: Self,
+        req: kloks_blood.karma_adapters.KarmaPollRequest,
+        move _resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
     ) -> kloks_blood.karma_adapters.KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
         kloks_blood.karma_adapters.KarmaPollOutcome {
             state: .Succeeded
             exit_code: .Some(0i64)
-            stdout: "done:${external_ref.external_run_id}"
-            stderr: ""
-            artifacts: Vec.new()
+            output_summary: .Some("done:${req.external_run_id}")
             logs: Vec.new()
-            failure_message: .None
+            artifacts: Vec.new()
         }
     }
 
     fn cancel(
-        mut self: StubKarmaDispatcher,
-        _external_ref: kloks_blood.karma_contract.KarmaProviderExecutionRef,
-        _pandora_grant_id: str,
-        _now_ms: u64,
+        mut _dispatcher: Self,
+        _req: kloks_blood.karma_adapters.KarmaCancelRequest,
+        move _resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
     ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
         true
     }
@@ -81,7 +75,7 @@ fn setup_karma_for_hydra(
         "karma-h-kms", "karma-hydra-test-master-key-32bytes!!!", now_ms,
     )
     let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
-    let mut pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
+    let pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
     let _ = pandora.register_service(
         kloks_blood.pandora_contract.RegisterServiceRequest {
             service_id: "karma-engine", display_name: "Karma", owner_id: "owner-1",
@@ -108,7 +102,7 @@ fn setup_karma_for_hydra(
         now_ms,
     )?
     let grav = kloks_blood.karma_engine.build_default_compute_gravity(.DeterministicArgmax)?
-    let mut eng = kloks_blood.karma_engine.KarmaEngine.new(
+    let eng = kloks_blood.karma_engine.KarmaEngine.new(
         move kloks_blood.karma_storage.MemoryKarmaStore.new(), move grav, move pandora, move StubKarmaDispatcher {},
         "karma-engine", "owner-1", "karma-tok",
     )
@@ -128,8 +122,8 @@ fn setup_karma_for_hydra(
 }
 
 test "hydra rejects routine storage ops from karma and offloads compute workloads" {
-    let mut svc = setup_hydra_service(1000u64)?
-    let mut karma = setup_karma_for_hydra(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
+    let karma = setup_karma_for_hydra(1000u64)?
     let _ = svc.store.create_folder("fld-c", "owner-1", "ComputeFld", .None, .GeneralFiles, 1000u64)?
     let kauth = kloks_blood.karma_contract.KarmaCallerAuth {
         service_id: "hydra-service", owner_id: "owner-1", auth_token: "hydra-karma-tok",
