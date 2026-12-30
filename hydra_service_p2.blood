@@ -53,7 +53,7 @@ pub fn map_provider_adapter_error(
     err: kloks_blood.hydra_provider_adapter.HydraProviderError,
 ) -> HydraServiceError {
     let safe_msg = kloks_blood.karma_contract.redact_sensitive_text(err.message.clone())
-    HydraServiceError.new(.ProviderError, safe_msg, .Some(err.provider_family), err.retryable)
+    HydraServiceError.new(.ProviderError, safe_msg, .Some(err.provider_family.clone()), err.retryable)
 }
 
 pub fn map_pandora_service_err(
@@ -81,9 +81,9 @@ pub fn HydraService.discover_authorized_accounts<
     include_disabled: bool,
 ) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { HydraServiceError } {
     let query = kloks_blood.pandora_contract.AccountDiscoveryQuery {
-        owner_id: owner_id
+        owner_id: owner_id.clone()
         provider_id: provider_filter.clone()
-        alias: alias_filter
+        alias: alias_filter.clone()
         label: .None
         category: .None
         include_disabled: include_disabled
@@ -113,13 +113,13 @@ pub fn HydraService.request_storage_grant<
     let fam = kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(provider_id.clone())
     let eff_ttl = if ttl_ms == 0u64 { svc.default_grant_ttl_ms } else { ttl_ms }
     let req = kloks_blood.pandora_contract.AccountAccessRequest {
-        auth: auth
+        auth: auth.clone()
         provider_id: fam.clone()
-        selection: selection
-        purpose: purpose
-        required_scopes: required_scopes
+        selection: selection.clone()
+        purpose: purpose.clone()
+        required_scopes: required_scopes.clone()
         requested_ttl_ms: eff_ttl
-        idempotency_key: idempotency_key
+        idempotency_key: idempotency_key.clone()
     }
     let res = try {
         svc.pandora.request_account_access(req, now_ms)?
