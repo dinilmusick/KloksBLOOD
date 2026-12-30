@@ -62,9 +62,9 @@ pub struct IndraModelRecord {
 
 pub fn IndraModelRecord.candidate_key(rec: IndraModelRecord) -> str {
     if rec.instance_id is .Some(inst) {
-        return rec.provider_id + ":" + inst + ":" + rec.model_id
+        return "${rec.provider_id}:${inst}:${rec.model_id}"
     }
-    rec.provider_id + ":" + rec.model_id
+    "${rec.provider_id}:${rec.model_id}"
 }
 
 /// Consumer-expressed intelligence and operational requirements (provider-agnostic).
