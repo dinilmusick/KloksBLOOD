@@ -165,10 +165,10 @@ pub fn map_pandora_service_error(
     provider_family: str,
     err: kloks_blood.pandora_contract.PandoraError,
 ) -> HydraProviderError {
-    let kind = match err.code {
+    let kind = match err.kind {
         .GrantExpired => HydraProviderErrorKind.GrantExpired
         .GrantRevoked => HydraProviderErrorKind.GrantRevoked
-        .CrossOwnerAccessDenied => HydraProviderErrorKind.PermissionDenied
+        .OwnerAccessDenied => HydraProviderErrorKind.PermissionDenied
         .AccountNotFound | .GrantNotFound => HydraProviderErrorKind.NotFound
         _ => HydraProviderErrorKind.AuthFailed
     }
