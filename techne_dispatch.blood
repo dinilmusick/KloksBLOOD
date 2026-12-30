@@ -1,0 +1,163 @@
+namespace kloks_blood.techne_dispatch
+
+// Distributed Workflow Graph Chunk Decomposition, Durable Outbox Events,
+// Idempotency Keys, Worker-Independent Leases, and Monotonic Fencing Tokens.
+
+@derive(Show, std.Json)
+pub struct WorkflowChunk {
+    pub chunk_id: str
+    pub run_id: str
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub owner_id: str
+    pub node_ids: Vec<str>
+    pub placement_mode: kloks_blood.techne_contract.PlacementMode
+    pub required_scopes: Vec<str>
+    pub idempotent_safe: bool
+    pub max_attempts: u64
+    pub timeout_ms: u64
+    pub input_bytes: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowDispatchRecord {
+    pub dispatch_id: str
+    pub run_id: str
+    pub chunk_id: str
+    pub owner_id: str
+    pub logical_idempotency_key: str
+    pub attempt_idempotency_key: str
+    pub attempt: u64
+    pub max_attempts: u64
+    pub fencing_token: u64
+    pub status: kloks_blood.techne_contract.DispatchStatus
+    pub assigned_worker_id: Option<str>
+    pub lease_expires_at_ms: Option<u64>
+    pub karma_submission_id: Option<str>
+    pub gravity_target_id: Option<str>
+    pub last_error: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowOutboxEvent {
+    pub event_id: str
+    pub run_id: str
+    pub chunk_id: str
+    pub dispatch_id: str
+    pub owner_id: str
+    pub kind: kloks_blood.techne_contract.OutboxEventKind
+    pub fencing_token: u64
+    pub attempt: u64
+    pub payload_summary: str
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkerComputeCandidate {
+    pub worker_id: str
+    pub reliability: f64
+    pub cost: f64
+    pub latency: f64
+    pub healthy: bool
+}
+
+pub fn make_logical_idempotency_key(run_id: str, chunk_id: str) -> str {
+    "techne:${run_id}:${chunk_id}"
+}
+
+pub fn make_attempt_idempotency_key(run_id: str, chunk_id: str, attempt: u64) -> str {
+    "techne:${run_id}:${chunk_id}:attempt:${attempt}"
+}
+
+pub fn clamp_lease_duration_ms(requested_ms: u64) -> u64 {
+    if requested_ms < kloks_blood.techne_contract.TECHNE_MIN_LEASE_MS {
+        kloks_blood.techne_contract.TECHNE_MIN_LEASE_MS
+    } else if requested_ms > kloks_blood.techne_contract.TECHNE_MAX_LEASE_MS {
+        kloks_blood.techne_contract.TECHNE_MAX_LEASE_MS
+    } else {
+        requested_ms
+    }
+}
+
+pub fn decompose_workflow_into_chunks(
+    run: kloks_blood.techne_contract.WorkflowRun,
+    topo: Vec<str>,
+) -> Vec<WorkflowChunk> fails { kloks_blood.techne_contract.TechneError } {
+    let chunks: Vec<WorkflowChunk> = Vec.new()
+    let input_bytes = kloks_blood.techne_contract.estimate_kv_bytes(run.inputs)
+    if input_bytes > kloks_blood.techne_contract.TECHNE_MAX_ENVELOPE_INPUT_BYTES {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .ResourceLimitExceeded,
+            "distributed chunk input payload exceeds TECHNE_MAX_ENVELOPE_INPUT_BYTES",
+            false,
+        )
+    }
+    let idx: u64 = 0u64
+    while idx < topo.len() {
+        let node_id = topo[idx]
+        let n_idx = match kloks_blood.techne_graph.find_node_index(run.definition_snapshot, node_id) {
+            .Some(k) => k
+            .None => fail kloks_blood.techne_contract.TechneError.with_node(
+                .MissingNodeOrEdge,
+                "node missing while decomposing distributed chunks",
+                node_id,
+                false,
+            )
+        }
+        let node = run.definition_snapshot.nodes[n_idx]
+        let node_ids: Vec<str> = Vec.new()
+        node_ids.push(node.node_id.clone())
+        let max_att = if node.retry_policy.max_attempts == 0u64 {
+            kloks_blood.techne_contract.TECHNE_DEFAULT_MAX_ATTEMPTS
+        } else if node.retry_policy.max_attempts > kloks_blood.techne_contract.TECHNE_MAX_ALLOWED_ATTEMPTS {
+            kloks_blood.techne_contract.TECHNE_MAX_ALLOWED_ATTEMPTS
+        } else {
+            node.retry_policy.max_attempts
+        }
+        let timeout = if node.timeout_ms == 0u64 {
+            kloks_blood.techne_contract.TECHNE_DEFAULT_NODE_TIMEOUT_MS
+        } else {
+            node.timeout_ms
+        }
+        chunks.push(WorkflowChunk {
+            chunk_id: "chunk:${idx}:${node.node_id}"
+            run_id: run.run_id.clone()
+            workflow_id: run.workflow_id.clone()
+            workflow_revision: run.workflow_revision
+            owner_id: run.owner_id.clone()
+            node_ids: node_ids
+            placement_mode: node.placement_mode
+            required_scopes: Vec.new()
+            idempotent_safe: node.retry_policy.idempotent_safe
+            max_attempts: max_att
+            timeout_ms: timeout
+            input_bytes: input_bytes
+        })
+        idx = idx + 1u64
+    }
+    chunks
+}
+
+pub fn clone_dispatch_record(d: WorkflowDispatchRecord) -> WorkflowDispatchRecord {
+    WorkflowDispatchRecord {
+        dispatch_id: d.dispatch_id.clone()
+        run_id: d.run_id.clone()
+        chunk_id: d.chunk_id.clone()
+        owner_id: d.owner_id.clone()
+        logical_idempotency_key: d.logical_idempotency_key.clone()
+        attempt_idempotency_key: d.attempt_idempotency_key.clone()
+        attempt: d.attempt
+        max_attempts: d.max_attempts
+        fencing_token: d.fencing_token
+        status: d.status
+        assigned_worker_id: kloks_blood.techne_contract.clone_opt_str(d.assigned_worker_id)
+        lease_expires_at_ms: d.lease_expires_at_ms
+        karma_submission_id: kloks_blood.techne_contract.clone_opt_str(d.karma_submission_id)
+        gravity_target_id: kloks_blood.techne_contract.clone_opt_str(d.gravity_target_id)
+        last_error: kloks_blood.techne_contract.clone_opt_str(d.last_error)
+        created_at_ms: d.created_at_ms
+        updated_at_ms: d.updated_at_ms
+    }
+}
