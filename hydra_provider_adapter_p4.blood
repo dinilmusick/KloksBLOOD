@@ -41,7 +41,7 @@ pub fn cloudflare_discover_storage<
             })
         }
         let kv_resp = try {
-            svc.list_kv_namespaces(account_alias, cf_acc.id, now_ms)?
+            svc.list_kv_namespaces(account_alias, cf_acc.id, .None, now_ms)?
         } catch {
             e => fail map_provider_service_error("cloudflare", e)
         }
