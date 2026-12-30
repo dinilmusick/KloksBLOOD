@@ -1,0 +1,73 @@
+namespace kloks_blood.techne_adapter_registry
+
+// Techne Adapter Registry Part 3: Built-in Reference Executor Implementation.
+
+pub struct BuiltinTechneExecutor {
+    pub fail_once_node_id: Option<str>
+    pub failed_once_already: bool
+}
+
+pub fn BuiltinTechneExecutor.new() -> BuiltinTechneExecutor {
+    BuiltinTechneExecutor {
+        fail_once_node_id: .None
+        failed_once_already: false
+    }
+}
+
+impl WorkflowNodeExecutor for BuiltinTechneExecutor {
+    fn execute_node(
+        mut exec: Self,
+        ctx: AdapterExecutionContext,
+    ) -> AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError } {
+        if ctx.cancelled {
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .RunCancelled,
+                ctx.node.node_id,
+                "Execution cancelled before running node '${ctx.node.node_id}'",
+                false,
+            )
+        }
+        if ctx.node.requires_confirmation && !ctx.confirmed {
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .ConfirmationRequired,
+                ctx.node.node_id,
+                "Node '${ctx.node.node_id}' requires explicit side-effect confirmation",
+                false,
+            )
+        }
+        if exec.fail_once_node_id is .Some(target) && target == ctx.node.node_id && !exec.failed_once_already {
+            exec.failed_once_already = true
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .ExecutionFailed,
+                ctx.node.node_id,
+                "Transient failure on node '${ctx.node.node_id}'",
+                true,
+            )
+        }
+        let raw_out: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+        for i in 0..ctx.inputs.len() {
+            raw_out.push(kloks_blood.techne_contract.KeyValueEntry {
+                key: ctx.inputs[i].key.clone()
+                value: ctx.inputs[i].value.clone()
+            })
+        }
+        for i in 0..ctx.node.config.len() {
+            raw_out.push(kloks_blood.techne_contract.KeyValueEntry {
+                key: ctx.node.config[i].key.clone()
+                value: ctx.node.config[i].value.clone()
+            })
+        }
+        raw_out.push(kloks_blood.techne_contract.KeyValueEntry {
+            key: "result"
+            value: "${ctx.node.node_id}:${ctx.node.operation}"
+        })
+        let red = kloks_blood.techne_contract.redact_kv_entries(raw_out)
+        AdapterExecutionOutput {
+            status: "succeeded"
+            outputs: move red.entries
+            artifact_refs: kloks_blood.techne_contract.clone_artifact_refs(ctx.artifact_refs)
+            summary: "Executed ${ctx.node.kind}.${ctx.node.operation}"
+            redacted: red.redacted
+        }
+    }
+}
