@@ -1,0 +1,179 @@
+namespace kloks_blood.techne_composition
+
+// Transitive Nested-Workflow Cycle Detection, Revision Pinning,
+// Expanded-Node Budget Checks, and Typed Port Mapping Helpers.
+
+fn contains_str(items: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i] == needle {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn append_pinned_unique(
+    mut pinned: Vec<kloks_blood.techne_contract.PinnedChildRevision>,
+    wf_id: str,
+    rev: u64,
+) -> () {
+    let i: u64 = 0u64
+    while i < pinned.len() {
+        if pinned[i].workflow_id == wf_id && pinned[i].revision == rev {
+            return
+        }
+        i = i + 1u64
+    }
+    pinned.push(kloks_blood.techne_contract.PinnedChildRevision {
+        workflow_id: wf_id.clone()
+        revision: rev
+    })
+}
+
+fn load_child_definition<S: kloks_blood.techne_store.WorkflowStore>(
+    store: S,
+    owner_id: str,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    let target_id = match node.target_workflow_id {
+        .Some(id) => id
+        .None => fail kloks_blood.techne_contract.TechneError.with_node(
+            .InvalidDefinition,
+            "nested workflow node missing target_workflow_id",
+            node.node_id,
+            false,
+        )
+    }
+    let found = match node.pinned_revision {
+        .Some(rev) => store.get_definition_revision(target_id, rev)?
+        .None => store.get_definition(target_id)?
+    }
+    let child = match found {
+        .Some(d) => d
+        .None => fail kloks_blood.techne_contract.TechneError.with_node(
+            .NotFound,
+            "referenced nested workflow or pinned revision not found",
+            node.node_id,
+            false,
+        )
+    }
+    if child.owner_id != owner_id && child.scope != .Reusable {
+        fail kloks_blood.techne_contract.TechneError.with_node(
+            .OwnerMismatch,
+            "caller cannot invoke private workflow owned by another owner",
+            node.node_id,
+            false,
+        )
+    }
+    if kloks_blood.techne_contract.WorkflowDefinition.is_expired(child, now_ms) {
+        fail kloks_blood.techne_contract.TechneError.with_node(
+            .WorkflowExpired,
+            "referenced temporary nested workflow has expired",
+            node.node_id,
+            false,
+        )
+    }
+    child
+}
+
+fn validate_nested_dfs<S: kloks_blood.techne_store.WorkflowStore>(
+    store: S,
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    owner_id: str,
+    now_ms: u64,
+    depth: u64,
+    max_depth: u64,
+    max_expanded: u64,
+    mut stack: Vec<str>,
+    mut pinned: Vec<kloks_blood.techne_contract.PinnedChildRevision>,
+    mut total_nodes: u64,
+    mut deepest: u64,
+) -> (u64, u64) fails { kloks_blood.techne_contract.TechneError } {
+    if depth > max_depth || depth > kloks_blood.techne_contract.TECHNE_HARD_MAX_NESTING_DEPTH {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .ResourceLimitExceeded,
+            "nested workflow exceeds maximum nesting depth",
+            false,
+        )
+    }
+    if depth > deepest {
+        deepest = depth
+    }
+    total_nodes = total_nodes + def.nodes.len()
+    if total_nodes > max_expanded {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .ResourceLimitExceeded,
+            "expanded workflow node count exceeds limit",
+            false,
+        )
+    }
+    let i: u64 = 0u64
+    while i < def.nodes.len() {
+        let node = def.nodes[i]
+        if kloks_blood.techne_graph.is_workflow_invoke_kind(node.kind) {
+            let child = load_child_definition(store, owner_id, node, now_ms)?
+            if contains_str(stack, child.workflow_id) {
+                fail kloks_blood.techne_contract.TechneError.with_node(
+                    .TransitiveCycleDetected,
+                    "transitive nested workflow cycle detected",
+                    node.node_id,
+                    false,
+                )
+            }
+            append_pinned_unique(mut pinned, child.workflow_id, child.revision)
+            let next_stack = kloks_blood.techne_contract.clone_str_vec(stack)
+            next_stack.push(child.workflow_id.clone())
+            let (next_total, next_deep) = validate_nested_dfs(
+                store,
+                child,
+                owner_id,
+                now_ms,
+                depth + 1u64,
+                max_depth,
+                max_expanded,
+                mut next_stack,
+                mut pinned,
+                mut total_nodes,
+                mut deepest,
+            )?
+            total_nodes = next_total
+            deepest = next_deep
+        }
+        i = i + 1u64
+    }
+    (total_nodes, deepest)
+}
+
+pub fn resolve_and_validate_nested<S: kloks_blood.techne_store.WorkflowStore>(
+    store: S,
+    root: kloks_blood.techne_contract.WorkflowDefinition,
+    owner_id: str,
+    now_ms: u64,
+) -> NestedResolutionResult fails { kloks_blood.techne_contract.TechneError } {
+    let stack: Vec<str> = Vec.new()
+    stack.push(root.workflow_id.clone())
+    let pinned: Vec<kloks_blood.techne_contract.PinnedChildRevision> = Vec.new()
+    let total_nodes: u64 = 0u64
+    let deepest: u64 = 0u64
+    let (final_total, final_deep) = validate_nested_dfs(
+        store,
+        root,
+        owner_id,
+        now_ms,
+        0u64,
+        root.policy.max_nesting_depth,
+        root.policy.max_total_expanded_nodes,
+        mut stack,
+        mut pinned,
+        mut total_nodes,
+        mut deepest,
+    )?
+    NestedResolutionResult {
+        pinned_children: pinned
+        total_expanded_nodes: final_total
+        max_depth_reached: final_deep
+    }
+}
