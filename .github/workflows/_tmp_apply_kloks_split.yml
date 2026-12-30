@@ -1,0 +1,35 @@
+name: Apply KloksBLOOD Module Split
+
+on:
+  push:
+    branches:
+      - feat/mycelium-alpha-service-network
+    paths:
+      - '.github/workflows/_tmp_apply_kloks_split.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  apply-split:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: feat/mycelium-alpha-service-network
+          fetch-depth: 0
+
+      - name: Run deterministic module split and cleanup
+        run: |
+          python3 scripts/_tmp_apply_kloks_split.py .
+          rm -f scripts/_tmp_apply_kloks_split.py .github/workflows/_tmp_apply_kloks_split.yml
+          rmdir scripts 2>/dev/null || true
+
+      - name: Commit and push split atomically
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "refactor(kloks): split legacy oversized Blood modules to <=200 lines"
+          git push origin HEAD:feat/mycelium-alpha-service-network
