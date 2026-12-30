@@ -1,0 +1,134 @@
+namespace kloks_blood.techne_adapter_registry
+
+// Techne Adapter Registry Part 2: Built-in Techne, Ferna, and Hydra Adapter
+// Registrations and Pandora Grant Validation.
+
+pub fn register_default_kloks_adapters(
+    mut reg: WorkflowAdapterRegistry,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    WorkflowAdapterRegistry.register(mut reg, build_techne_builtin_descriptor(), true)?
+    WorkflowAdapterRegistry.register(mut reg, build_ferna_adapter_descriptor(), true)?
+    WorkflowAdapterRegistry.register(mut reg, build_hydra_adapter_descriptor(), true)?
+    ()
+}
+
+pub fn build_techne_builtin_descriptor() -> WorkflowNodeAdapterDescriptor {
+    let kinds: Vec<str> = Vec.new()
+    kinds.push("capability_endpoint")
+    kinds.push("workflow_invoke")
+    kinds.push("branch")
+    kinds.push("eval")
+    kinds.push("script")
+    let ops: Vec<str> = Vec.new()
+    ops.push("invoke")
+    ops.push("transform")
+    ops.push("concat")
+    ops.push("select")
+    ops.push("echo")
+    ops.push("branch")
+    ops.push("eval")
+    ops.push("script")
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    emits.push(.Any)
+    emits.push(.CapabilityOutput)
+    emits.push(.ScriptOutput)
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    accepts.push(.Any)
+    WorkflowNodeAdapterDescriptor {
+        contract_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        adapter_id: "techne.builtin.v1"
+        category: .Techne
+        node_kinds: move kinds
+        operations: move ops
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: true
+        requires_confirmation: false
+    }
+}
+
+pub fn build_ferna_adapter_descriptor() -> WorkflowNodeAdapterDescriptor {
+    let kinds: Vec<str> = Vec.new()
+    kinds.push(kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND.clone())
+    let ops: Vec<str> = Vec.new()
+    ops.push("inspect")
+    ops.push("attach_repo")
+    ops.push("build")
+    ops.push("test")
+    ops.push("lint")
+    ops.push("exec_script")
+    ops.push("package")
+    ops.push("debug")
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    emits.push(.FurnaceOutput)
+    emits.push(.FurnaceArtifact)
+    emits.push(.RepoRef)
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    accepts.push(.HydraAsset)
+    accepts.push(.CapabilityOutput)
+    accepts.push(.Any)
+    WorkflowNodeAdapterDescriptor {
+        contract_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        adapter_id: "ferna.furnace.v1"
+        category: .Ferna
+        node_kinds: move kinds
+        operations: move ops
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: true
+        requires_confirmation: false
+    }
+}
+
+pub fn build_hydra_adapter_descriptor() -> WorkflowNodeAdapterDescriptor {
+    let kinds: Vec<str> = Vec.new()
+    kinds.push("hydra_drive")
+    let ops: Vec<str> = Vec.new()
+    ops.push("read_folder")
+    ops.push("list_assets")
+    ops.push("verify_integrity")
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    emits.push(.HydraAsset)
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    accepts.push(.Any)
+    accepts.push(.FurnaceArtifact)
+    WorkflowNodeAdapterDescriptor {
+        contract_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        adapter_id: "hydra.drive.v1"
+        category: .Hydra
+        node_kinds: move kinds
+        operations: move ops
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: true
+        requires_confirmation: false
+    }
+}
+
+pub fn verify_pandora_grant_for_node(
+    grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+    required_owner: str,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.CredentialGrantRef fails { kloks_blood.techne_contract.TechneError } {
+    if grant.owner_id != required_owner {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .OwnerMismatch,
+            "Pandora grant owner does not match workflow owner",
+            false,
+        )
+    }
+    let st = kloks_blood.pandora_contract.ScopedAccessGrant.effective_status(grant, now_ms)
+    if st != .Active {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .Unauthorized,
+            "Pandora scoped grant '${grant.grant_id}' is not active (${st})",
+            false,
+        )
+    }
+    kloks_blood.techne_contract.CredentialGrantRef {
+        grant_id: grant.grant_id.clone()
+        account_id: grant.account_id.clone()
+        provider: grant.provider_id.clone()
+        scopes: kloks_blood.techne_contract.clone_str_vec(grant.granted_scopes)
+    }
+}
