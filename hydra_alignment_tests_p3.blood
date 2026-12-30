@@ -3,7 +3,7 @@ namespace kloks_blood.hydra_alignment_tests
 // Cloudflare R2/KV, Supabase Storage, Neon Boundary, and Gravity Provider-Diversity Tests.
 
 test "hydra cloudflare and supabase discovery plus explicit boundaries" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     let t_cf = kloks_blood.provider_http.MockHttpTransport.new()
     t_cf.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"cf_1\",\"name\":\"Kloks Edge\",\"type\":\"standard\"}]}")
     t_cf.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"buckets\":[{\"name\":\"kloks-r2-bkt\",\"location\":\"WNAM\"}]}}")
@@ -28,7 +28,7 @@ test "hydra cloudflare and supabase discovery plus explicit boundaries" {
 }
 
 test "hydra gravity mirror selection enforces provider diversity across distinct accounts" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     svc.store.register_shard(kloks_blood.hydra.HydraShard {
         shard_id: "b2:b2-primary:bkt_1", provider_family: "backblaze",
         account_ref: "acc1:b2-primary", namespace_ref: "bkt_1:primary",
@@ -67,7 +67,7 @@ test "hydra gravity mirror selection enforces provider diversity across distinct
 }
 
 test "hydra gravity fails cleanly when no compatible storage resource exists" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     svc.register_storage_candidate(kloks_blood.hydra_service.HydraStorageCandidate {
         candidate_id: "cand-unhealthy", owner_id: "owner-1", provider_family: "backblaze",
         account_id: "acc1", account_alias: "b2-primary", resource_id: "b2:b2-primary:bkt_1",
