@@ -1,0 +1,197 @@
+namespace kloks_blood.techne_indra
+
+// First-Class Techne Indra Workflow Node (Part 2):
+// Upstream dataflow resolution, secret hygiene enforcement, and
+// IndraInferenceRequest construction from Techne AdapterExecutionContext.
+
+priv fn lookup_input_or_config(
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    config: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    key: str,
+) -> Option<str> {
+    if kloks_blood.techne_contract.find_kv_value(inputs, key) is .Some(v) {
+        return .Some(v)
+    }
+    kloks_blood.techne_contract.find_kv_value(config, key)
+}
+
+priv fn validate_no_raw_secrets_in_indra_config(
+    node_id: str,
+    config: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    for i in 0..config.len() {
+        let e = config[i]
+        if kloks_blood.techne_contract.is_secret_config_key(e.key)
+            || kloks_blood.techne_contract.contains_embedded_secret_value(e.value)
+        {
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .SecretViolation,
+                node_id,
+                "Raw credential or secret forbidden in Indra node config key '${e.key}'; use Pandora account_alias or credential_ref",
+                false,
+            )
+        }
+    }
+    ()
+}
+
+priv fn resolve_structured_schema(
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    config: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> Option<kloks_blood.indra_contract.StructuredOutputSchema> {
+    let req_struct = parse_bool_opt(lookup_input_or_config(inputs, config, "require_structured_output"), false)
+    let fields_raw = lookup_input_or_config(inputs, config, "structured_schema_fields")
+    let raw_schema = lookup_input_or_config(inputs, config, "structured_schema_raw")
+    if !req_struct && fields_raw is .None && raw_schema is .None {
+        return .None
+    }
+    let name = match lookup_input_or_config(inputs, config, "structured_schema_name") {
+        .Some(n) => n
+        .None => "techne_indra_output"
+    }
+    let fields = match fields_raw {
+        .Some(enc) => decode_structured_fields(enc)
+        .None => Vec.new()
+    }
+    let strict = parse_bool_opt(lookup_input_or_config(inputs, config, "structured_schema_strict"), true)
+    .Some(kloks_blood.indra_contract.StructuredOutputSchema {
+        schema_name: name
+        fields: move fields
+        raw_json_schema: raw_schema
+        strict: strict
+    })
+}
+
+priv fn resolve_intelligence_requirement(
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    config: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    req_struct: bool,
+) -> kloks_blood.indra_contract.IntelligenceRequirement {
+    kloks_blood.indra_contract.IntelligenceRequirement {
+        min_reasoning: parse_f64_opt(lookup_input_or_config(inputs, config, "min_reasoning"), 40.0f64)
+        min_coding: parse_f64_opt(lookup_input_or_config(inputs, config, "min_coding"), 0.0f64)
+        min_mathematics: parse_f64_opt(lookup_input_or_config(inputs, config, "min_mathematics"), 0.0f64)
+        min_tool_usage: parse_f64_opt(lookup_input_or_config(inputs, config, "min_tool_usage"), 0.0f64)
+        min_context_tokens: parse_u64_opt(lookup_input_or_config(inputs, config, "min_context_tokens"), 4096u64)
+        deficit_tolerance: parse_f64_opt(lookup_input_or_config(inputs, config, "deficit_tolerance"), 10.0f64)
+        require_tools: parse_bool_opt(lookup_input_or_config(inputs, config, "require_tools"), false)
+        require_structured_output: req_struct
+        require_streaming: parse_bool_opt(lookup_input_or_config(inputs, config, "stream"), false)
+        require_verified_evidence: parse_bool_opt(lookup_input_or_config(inputs, config, "require_verified_evidence"), false)
+        preferred_category: .None
+        max_cost_per_1k_usd: .None
+        max_latency_ms: .None
+    }
+}
+
+pub fn resolve_indra_node_input(
+    ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+) -> IndraNodeInputSpec fails { kloks_blood.techne_contract.TechneError } {
+    validate_no_raw_secrets_in_indra_config(ctx.node.node_id, ctx.node.config)?
+    let prompt = match lookup_input_or_config(ctx.inputs, ctx.node.config, "prompt") {
+        .Some(p) => p
+        .None => fail kloks_blood.techne_contract.TechneError.with_node(
+            .InvalidDefinition,
+            ctx.node.node_id,
+            "Indra node '${ctx.node.node_id}' requires a non-empty 'prompt' input or config",
+            false,
+        )
+    }
+    if prompt.trim().is_empty() {
+        fail kloks_blood.techne_contract.TechneError.with_node(
+            .InvalidDefinition,
+            ctx.node.node_id,
+            "Indra node '${ctx.node.node_id}' prompt must not be empty",
+            false,
+        )
+    }
+    let system_prompt = lookup_input_or_config(ctx.inputs, ctx.node.config, "system_prompt")
+    let context = lookup_input_or_config(ctx.inputs, ctx.node.config, "context")
+    let input_data = lookup_input_or_config(ctx.inputs, ctx.node.config, "input_data")
+    let max_tokens = parse_u64_opt(lookup_input_or_config(ctx.inputs, ctx.node.config, "max_tokens"), 1024u64)
+    let profile_raw = match lookup_input_or_config(ctx.inputs, ctx.node.config, "profile") {
+        .Some(v) => v
+        .None => "balanced"
+    }
+    let op_class_raw = match lookup_input_or_config(ctx.inputs, ctx.node.config, "operation_class") {
+        .Some(v) => v
+        .None => ""
+    }
+    let schema_opt = resolve_structured_schema(ctx.inputs, ctx.node.config)
+    let req_struct = schema_opt is .Some(_)
+        || parse_bool_opt(lookup_input_or_config(ctx.inputs, ctx.node.config, "require_structured_output"), false)
+    let req = resolve_intelligence_requirement(ctx.inputs, ctx.node.config, req_struct)
+    let timeout_opt: Option<u64> = match lookup_input_or_config(ctx.inputs, ctx.node.config, "timeout_ms") {
+        .Some(t) => .Some(parse_u64_opt(.Some(t), ctx.node.timeout_ms))
+        .None => .Some(ctx.node.timeout_ms)
+    }
+    let acct_alias: Option<str> = match lookup_input_or_config(ctx.inputs, ctx.node.config, "account_alias") {
+        .Some(a) => .Some(a)
+        .None => match ctx.credential_ref {
+            .Some(cref) => .Some(cref.account_id.clone())
+            .None => .None
+        }
+    }
+    IndraNodeInputSpec {
+        prompt: prompt
+        system_prompt: system_prompt
+        context: context
+        input_data: input_data
+        max_tokens: max_tokens
+        operation_class: parse_operation_class(op_class_raw, ctx.node.operation)
+        profile: parse_ranking_profile(profile_raw)
+        requirement: req
+        allow_cloud: parse_bool_opt(lookup_input_or_config(ctx.inputs, ctx.node.config, "allow_cloud"), true)
+        allow_local: parse_bool_opt(lookup_input_or_config(ctx.inputs, ctx.node.config, "allow_local"), true)
+        preferred_provider_id: lookup_input_or_config(ctx.inputs, ctx.node.config, "preferred_provider_id")
+        allow_fallback: parse_bool_opt(lookup_input_or_config(ctx.inputs, ctx.node.config, "allow_fallback"), true)
+        stream: parse_bool_opt(lookup_input_or_config(ctx.inputs, ctx.node.config, "stream"), false)
+        account_alias: acct_alias
+        timeout_ms: timeout_opt
+        structured_output_schema: schema_opt
+    }
+}
+
+pub fn compose_effective_prompt(spec: IndraNodeInputSpec) -> str {
+    let out = spec.prompt.clone()
+    if spec.context is .Some(c) && !c.trim().is_empty() {
+        out.push("\n\nContext:\n${c}")
+    }
+    if spec.input_data is .Some(d) && !d.trim().is_empty() {
+        out.push("\n\nInput Data:\n${d}")
+    }
+    out
+}
+
+pub fn build_indra_inference_request(
+    ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    spec: IndraNodeInputSpec,
+) -> (
+    kloks_blood.indra_contract.IndraInferenceRequest,
+    kloks_blood.indra_contract.IndraStructuredInferenceOptions,
+) {
+    let req = kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: "${ctx.run_id}:${ctx.node.node_id}:${ctx.now_ms}"
+        operation_class: spec.operation_class
+        profile: spec.profile
+        prompt: compose_effective_prompt(spec)
+        system_prompt: spec.system_prompt.clone()
+        requirement: spec.requirement
+        preferred_provider_id: spec.preferred_provider_id.clone()
+        allow_cloud: spec.allow_cloud
+        allow_local: spec.allow_local
+        allow_fallback: spec.allow_fallback
+        stream: spec.stream
+        max_tokens: spec.max_tokens
+        account_alias: spec.account_alias.clone()
+        caller_id: "techne:${ctx.owner_id}:${ctx.workflow_id}"
+        poseidon_auth_token: .None
+        now_ms: ctx.now_ms
+    }
+    let opts = kloks_blood.indra_contract.IndraStructuredInferenceOptions {
+        structured_output_schema: spec.structured_output_schema.clone()
+        timeout_ms: spec.timeout_ms
+        cancelled: ctx.cancelled
+    }
+    (req, opts)
+}

@@ -1,0 +1,151 @@
+namespace kloks_blood.techne_graph
+
+// Techne Graph Normalization, Typed Port Compatibility, Schema Validation,
+// Fan-In Merge Validation, and Cycle-Free Topological Planning (via kloks_blood.graph.Dag).
+
+pub fn normalize_node_kind(raw_kind: str) -> str {
+    let clean = raw_kind.trim().lower()
+    if clean == "sub_workflow" {
+        return "workflow_invoke"
+    }
+    if clean.len() == 0u64 {
+        return "capability_endpoint"
+    }
+    clean
+}
+
+pub fn is_workflow_invoke_kind(kind: str) -> bool {
+    let norm = normalize_node_kind(kind)
+    norm == "workflow_invoke"
+}
+
+pub fn are_port_types_compatible(
+    source_type: kloks_blood.techne_contract.PortValueType,
+    target_type: kloks_blood.techne_contract.PortValueType,
+) -> bool {
+    if source_type == .Any || target_type == .Any {
+        return true
+    }
+    if source_type == target_type {
+        return true
+    }
+    if source_type == .Integer && target_type == .Number {
+        return true
+    }
+    if source_type == .FurnaceArtifact && target_type == .HydraAsset {
+        return true
+    }
+    if source_type == .CapabilityOutput && target_type == .Object {
+        return true
+    }
+    false
+}
+
+pub fn value_matches_port_type(
+    value: str,
+    expected: kloks_blood.techne_contract.PortValueType,
+) -> bool {
+    let trimmed = value.trim()
+    match expected {
+        .Any => true
+        .String => true
+        .Boolean => trimmed == "true" || trimmed == "false"
+        .Null => trimmed == "null" || trimmed.len() == 0u64
+        .Integer => is_valid_int_str(trimmed)
+        .Number => is_valid_num_str(trimmed)
+        .Object => trimmed.starts_with("{") && trimmed.ends_with("}")
+        .Array => trimmed.starts_with("[") && trimmed.ends_with("]")
+        _ => trimmed.len() > 0u64
+    }
+}
+
+priv fn is_valid_int_str(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    let start: u64 = if s.starts_with("-") { 1u64 } else { 0u64 }
+    if start >= s.len() {
+        return false
+    }
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_num_str(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    let start: u64 = if s.starts_with("-") { 1u64 } else { 0u64 }
+    if start >= s.len() {
+        return false
+    }
+    let dots: u64 = 0u64
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b == 46u8 {
+            dots += 1u64
+            if dots > 1u64 {
+                return false
+            }
+        } else if b < 48u8 || b > 57u8 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn normalize_workflow_definition(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+) -> kloks_blood.techne_contract.WorkflowDefinition {
+    let cloned = kloks_blood.techne_contract.clone_workflow_definition(def)
+    let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
+    for i in 0..cloned.nodes.len() {
+        let n = kloks_blood.techne_contract.clone_workflow_node(cloned.nodes[i])
+        n.node_id = n.node_id.trim().clone()
+        n.kind = normalize_node_kind(n.kind)
+        n.operation = n.operation.trim().lower()
+        if n.timeout_ms == 0u64 {
+            n.timeout_ms = kloks_blood.techne_contract.TECHNE_DEFAULT_NODE_TIMEOUT_MS
+        }
+        nodes.push(move n)
+    }
+    cloned.nodes = move nodes
+    cloned.workflow_id = cloned.workflow_id.trim().clone()
+    cloned.owner_id = cloned.owner_id.trim().clone()
+    cloned.name = cloned.name.trim().clone()
+    move cloned
+}
+
+pub fn find_node_index(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    node_id: str,
+) -> Option<u64> {
+    for i in 0..def.nodes.len() {
+        if def.nodes[i].node_id == node_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn find_port_spec(
+    ports: Vec<kloks_blood.techne_contract.TypedPortSpec>,
+    port_name: str,
+) -> Option<kloks_blood.techne_contract.TypedPortSpec> {
+    for i in 0..ports.len() {
+        if ports[i].name == port_name {
+            return .Some(kloks_blood.techne_contract.TypedPortSpec {
+                name: ports[i].name.clone()
+                value_type: ports[i].value_type
+                required: ports[i].required
+                default_value: kloks_blood.techne_contract.clone_opt_str(ports[i].default_value)
+            })
+        }
+    }
+    .None
+}

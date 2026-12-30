@@ -93,7 +93,7 @@ test "property: indra suitability scores always remain in unit interval" (seed: 
 test "property: indra secret redaction always removes known secret" (seed: u64, mut random: std.Tape) {
     let suffix_n = random.pick(999999u64)
     let secret = "sk-prop-${suffix_n}"
-    let payload = "upstream error token=" + secret + " and Bearer " + secret
+    let payload = "upstream error token=${secret} and Bearer ${secret}"
     let safe = kloks_blood.indra_contract.redact_indra_secrets(payload, .Some(secret.clone()))
     assert !safe.contains(secret)
 }

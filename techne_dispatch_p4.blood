@@ -1,0 +1,181 @@
+namespace kloks_blood.techne_dispatch
+
+// Durable Outbox-Before-Dispatch Scheduling, Idempotent Dispatch,
+// Worker Lease Acquisition & Renewal, and Fencing-Token Receipt Verification.
+
+pub fn enqueue_chunk_dispatch<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    chunk: WorkflowChunk,
+    candidates: Vec<WorkerComputeCandidate>,
+    credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>,
+    now_ms: u64,
+) -> WorkflowDispatchRecord fails { kloks_blood.techne_contract.TechneError } {
+    let logical_key = make_logical_idempotency_key(chunk.run_id, chunk.chunk_id)
+    if dstore.find_dispatch_by_logical_key(logical_key)? is .Some(existing) {
+        return existing
+    }
+    let chosen_worker: Option<str> = if chunk.placement_mode == .LocalOnly {
+        .Some("local-techne-worker")
+    } else {
+        select_worker_via_gravity(candidates, now_ms)?
+    }
+    if chunk.placement_mode == .RemoteRequired && chosen_worker is .None {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed,
+            "no healthy remote compute worker available via Gravity",
+            true,
+        )
+    }
+    let dispatch_id = "${chunk.run_id}:disp:${chunk.chunk_id}"
+    let rec = WorkflowDispatchRecord {
+        dispatch_id: dispatch_id.clone()
+        run_id: chunk.run_id.clone()
+        chunk_id: chunk.chunk_id.clone()
+        owner_id: chunk.owner_id.clone()
+        logical_idempotency_key: logical_key
+        attempt_idempotency_key: make_attempt_idempotency_key(chunk.run_id, chunk.chunk_id, 1u64)
+        attempt: 1u64
+        max_attempts: chunk.max_attempts
+        fencing_token: 1u64
+        status: .Pending
+        assigned_worker_id: .None
+        lease_expires_at_ms: .None
+        karma_submission_id: .None
+        gravity_target_id: chosen_worker
+        last_error: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+    let _sub = build_karma_chunk_submission(chunk, rec, credential_ref)?
+    // Durable outbox persisted BEFORE marking dispatched.
+    dstore.append_outbox(WorkflowOutboxEvent {
+        event_id: "${dispatch_id}:outbox:1"
+        run_id: rec.run_id.clone()
+        chunk_id: rec.chunk_id.clone()
+        dispatch_id: rec.dispatch_id.clone()
+        owner_id: rec.owner_id.clone()
+        kind: .DispatchReady
+        fencing_token: rec.fencing_token
+        attempt: rec.attempt
+        payload_summary: "queued chunk for Karma dispatch"
+        created_at_ms: now_ms
+    })?
+    rec.status = .Accepted
+    rec.karma_submission_id = .Some("karma:${rec.attempt_idempotency_key}")
+    rec.updated_at_ms = now_ms
+    dstore.save_dispatch(clone_dispatch_record(rec))?
+    rec
+}
+
+pub fn claim_dispatch_lease<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    dispatch_id: str,
+    worker_id: str,
+    lease_ms: u64,
+    now_ms: u64,
+) -> WorkflowDispatchRecord fails { kloks_blood.techne_contract.TechneError } {
+    let rec = match dstore.get_dispatch(dispatch_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "dispatch record not found", false)
+    }
+    if kloks_blood.techne_contract.DispatchStatus.is_terminal(rec.status) {
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidLifecycleTransition, "cannot claim terminal dispatch", false)
+    }
+    if rec.status == .Accepted || rec.status == .Running {
+        let unexpired = match rec.lease_expires_at_ms {
+            .Some(exp) => now_ms < exp
+            .None => false
+        }
+        if unexpired {
+            fail kloks_blood.techne_contract.TechneError.new(.LeaseConflict, "dispatch already holds an active lease", true)
+        }
+    }
+    let clamped = clamp_lease_duration_ms(lease_ms)
+    rec.assigned_worker_id = .Some(worker_id.clone())
+    rec.lease_expires_at_ms = .Some(now_ms + clamped)
+    rec.status = .Running
+    rec.updated_at_ms = now_ms
+    dstore.save_dispatch(clone_dispatch_record(rec))?
+    dstore.append_outbox(WorkflowOutboxEvent {
+        event_id: "${rec.dispatch_id}:lease:${rec.fencing_token}:${now_ms}"
+        run_id: rec.run_id.clone()
+        chunk_id: rec.chunk_id.clone()
+        dispatch_id: rec.dispatch_id.clone()
+        owner_id: rec.owner_id.clone()
+        kind: .DispatchReady
+        fencing_token: rec.fencing_token
+        attempt: rec.attempt
+        payload_summary: "lease claimed by ${worker_id}"
+        created_at_ms: now_ms
+    })?
+    rec
+}
+
+pub fn renew_dispatch_lease<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    dispatch_id: str,
+    worker_id: str,
+    fencing_token: u64,
+    lease_ms: u64,
+    now_ms: u64,
+) -> WorkflowDispatchRecord fails { kloks_blood.techne_contract.TechneError } {
+    let rec = match dstore.get_dispatch(dispatch_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "dispatch not found for renewal", false)
+    }
+    if rec.fencing_token != fencing_token {
+        fail kloks_blood.techne_contract.TechneError.new(.StaleFencingToken, "stale fencing token on lease renewal", false)
+    }
+    let holder_ok = match rec.assigned_worker_id {
+        .Some(w) => w == worker_id
+        .None => false
+    }
+    if !holder_ok {
+        fail kloks_blood.techne_contract.TechneError.new(.LeaseConflict, "worker does not own active lease", false)
+    }
+    rec.lease_expires_at_ms = .Some(now_ms + clamp_lease_duration_ms(lease_ms))
+    rec.status = .Running
+    rec.updated_at_ms = now_ms
+    dstore.save_dispatch(clone_dispatch_record(rec))?
+    rec
+}
+
+pub fn record_dispatch_receipt<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    receipt: kloks_blood.techne_contract.WorkflowReceipt,
+) -> WorkflowDispatchRecord fails { kloks_blood.techne_contract.TechneError } {
+    let rec = match dstore.get_dispatch(receipt.dispatch_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "dispatch not found for receipt", false)
+    }
+    if receipt.fencing_token < rec.fencing_token {
+        fail kloks_blood.techne_contract.TechneError.new(.StaleFencingToken, "rejected receipt with stale fencing token", false)
+    }
+    if kloks_blood.techne_contract.DispatchStatus.is_terminal(rec.status) {
+        fail kloks_blood.techne_contract.TechneError.new(.StaleReceipt, "rejected late receipt for terminal dispatch", false)
+    }
+    let red = kloks_blood.techne_contract.redact_kv_entries(receipt.outputs)
+    if kloks_blood.techne_contract.estimate_kv_bytes(red.entries) > kloks_blood.techne_contract.TECHNE_MAX_RECEIPT_BYTES {
+        fail kloks_blood.techne_contract.TechneError.new(.ResourceLimitExceeded, "receipt payload exceeds TECHNE_MAX_RECEIPT_BYTES", false)
+    }
+    let clean_receipt = kloks_blood.techne_contract.WorkflowReceipt {
+        receipt_id: receipt.receipt_id.clone()
+        run_id: receipt.run_id.clone()
+        chunk_id: receipt.chunk_id.clone()
+        dispatch_id: receipt.dispatch_id.clone()
+        worker_id: receipt.worker_id.clone()
+        fencing_token: receipt.fencing_token
+        attempt: receipt.attempt
+        status: receipt.status
+        outputs: red.entries
+        artifact_refs: kloks_blood.techne_contract.clone_artifact_refs(receipt.artifact_refs)
+        summary: kloks_blood.techne_contract.redact_techne_text(receipt.summary)
+        redacted: red.redacted || receipt.redacted
+        recorded_at_ms: receipt.recorded_at_ms
+    }
+    dstore.save_receipt(clean_receipt)?
+    rec.status = receipt.status
+    rec.updated_at_ms = receipt.recorded_at_ms
+    dstore.save_dispatch(clone_dispatch_record(rec))?
+    rec
+}

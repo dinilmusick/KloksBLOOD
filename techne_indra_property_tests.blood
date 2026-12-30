@@ -1,0 +1,63 @@
+namespace kloks_blood.techne_indra_property_tests
+
+// Property-Based Tests for Techne Indra Node & Indra Structured Output Validation.
+
+test "property: structured output validator accepts valid objects and rejects missing required fields" (seed: u64, mut random: std.Tape) {
+    let score = random.pick(1000u64)
+    let flag = (random.pick(2u64) == 1u64)
+    let fields: Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec> = Vec.new()
+    fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec { name: "decision", field_type: .String, required: true, description: "" })
+    fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec { name: "score", field_type: .Integer, required: true, description: "" })
+    fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec { name: "approved", field_type: .Boolean, required: true, description: "" })
+    let schema = kloks_blood.indra_contract.StructuredOutputSchema {
+        schema_name: "prop_schema"
+        fields: move fields
+        raw_json_schema: .None
+        strict: true
+    }
+    let valid_json = "{\"decision\":\"route_${score}\",\"score\":${score},\"approved\":${flag}}"
+    let parsed = kloks_blood.indra_contract.validate_structured_json_against_schema(valid_json, schema)?
+    assert parsed.find_field("score") == .Some("${score}")
+    assert parsed.find_field("decision") == .Some("route_${score}")
+
+    let missing_req = "{\"decision\":\"route_${score}\",\"approved\":${flag}}"
+    let err_res = try kloks_blood.indra_contract.validate_structured_json_against_schema(missing_req, schema)
+    assert err_res is .Err(kloks_blood.indra_contract.IndraError { code: .InvalidStructuredOutput, .. })
+}
+
+test "property: indra error translation never leaks api keys or tokens" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(999999u64)
+    let key = "sk-ant-prop${n}"
+    let raw_err = kloks_blood.indra_contract.IndraError.new(
+        .InvalidCredentials,
+        "upstream rejected ${key} with Authorization: Bearer ${key}",
+        .Some("anthropic"),
+        false,
+    )
+    let techne_err = kloks_blood.techne_indra.translate_indra_error_to_techne("n-indra", raw_err)
+    assert techne_err.code == .Unauthorized
+    assert !techne_err.retryable
+    assert !techne_err.message.contains(key)
+}
+
+test "property: structured schema field encoding round-trips deterministically" (seed: u64, mut random: std.Tape) {
+    let count = (random.pick(4u64)) + 1u64
+    let specs: Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec> = Vec.new()
+    for i in 0..count {
+        let req = (i % 2u64) == 0u64
+        specs.push(kloks_blood.indra_contract.StructuredOutputFieldSpec {
+            name: "f_${i}"
+            field_type: if req { .String } else { .Integer }
+            required: req
+            description: ""
+        })
+    }
+    let enc = kloks_blood.techne_indra.encode_structured_fields(specs)
+    let dec = kloks_blood.techne_indra.decode_structured_fields(enc)
+    assert dec.len() == specs.len()
+    for i in 0..specs.len() {
+        assert dec[i].name == specs[i].name
+        assert dec[i].field_type == specs[i].field_type
+        assert dec[i].required == specs[i].required
+    }
+}

@@ -53,12 +53,12 @@ pub fn PoseidonCluster.register_instance(
             fail kloks_blood.poseidon_contract.PoseidonError.new(
                 .InvalidRequest,
                 "Duplicate Poseidon instance_id in cluster",
-                .Some(inst.instance_id),
+                .Some(inst.instance_id.clone()),
                 false,
             )
         }
     }
-    cluster.instances.push(inst)
+    cluster.instances.push(inst.clone())
     ()
 }
 
@@ -93,7 +93,7 @@ pub fn PoseidonCluster.set_instance_health(
     fail kloks_blood.poseidon_contract.PoseidonError.new(
         .InstanceUnavailable,
         "Poseidon instance not registered in cluster",
-        .Some(instance_id),
+        .Some(instance_id.clone()),
         false,
     )
 }
@@ -114,13 +114,13 @@ pub fn PoseidonCluster.infer_on_instance(
 ) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
     for i in 0..cluster.instances.len() {
         if cluster.instances[i].instance_id == req.instance_id {
-            return cluster.instances[i].infer(req)
+            return cluster.instances[i].infer(req)?
         }
     }
     fail kloks_blood.poseidon_contract.PoseidonError.new(
         .InstanceUnavailable,
         "Target Poseidon instance not found",
-        .Some(req.instance_id),
+        .Some(req.instance_id.clone()),
         true,
     )
 }

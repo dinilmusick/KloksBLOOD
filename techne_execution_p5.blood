@@ -1,0 +1,131 @@
+namespace kloks_blood.techne_execution
+
+// Single-Node & Nested-Workflow Node Dispatch Helpers.
+
+fn clone_opt_cred(opt: Option<kloks_blood.techne_contract.CredentialGrantRef>) -> Option<kloks_blood.techne_contract.CredentialGrantRef> {
+    match opt {
+        .Some(c) => .Some(kloks_blood.techne_contract.CredentialGrantRef {
+            grant_id: c.grant_id.clone()
+            account_id: c.account_id.clone()
+            provider: c.provider.clone()
+            scopes: kloks_blood.techne_contract.clone_str_vec(c.scopes)
+        })
+        .None => .None
+    }
+}
+
+fn find_pinned_rev(
+    pinned: Vec<kloks_blood.techne_contract.PinnedChildRevision>,
+    wf_id: str,
+) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < pinned.len() {
+        if pinned[i].workflow_id == wf_id {
+            return .Some(pinned[i].revision)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+fn execute_nested_node<S: kloks_blood.techne_store.WorkflowStore, E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut store: S,
+    registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry,
+    mut executor: E,
+    mut run: kloks_blood.techne_contract.WorkflowRun,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    node_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    req: WorkflowExecuteRequest,
+    seq: u64,
+) -> kloks_blood.techne_contract.NodeRunSummary fails { kloks_blood.techne_contract.TechneError } {
+    let target_id = match node.target_workflow_id {
+        .Some(id) => id
+        .None => fail kloks_blood.techne_contract.TechneError.with_node(.InvalidDefinition, "nested workflow node missing target_workflow_id", node.node_id, false)
+    }
+    let mapped_in = apply_port_mappings(node_inputs, node.input_mappings, node.node_id)?
+    let child_run_id = "${run.run_id}:child:${node.node_id}:${seq}"
+    let child_req = WorkflowExecuteRequest {
+        run_id: child_run_id
+        workflow_id: target_id.clone()
+        owner_id: req.owner_id.clone()
+        inputs: mapped_in
+        confirmed: req.confirmed
+        now_ms: req.now_ms
+        credential_ref: clone_opt_cred(req.credential_ref)
+        parent_run_id: .Some(run.run_id.clone())
+        nesting_depth: req.nesting_depth + 1u64
+    }
+    let pinned_rev: Option<u64> = match node.pinned_revision {
+        .Some(r) => .Some(r)
+        .None => find_pinned_rev(run.pinned_children, target_id)
+    }
+    let child_run = execute_workflow_pinned(mut store, registry, mut executor, child_req, pinned_rev)?
+    run.child_run_ids.push(child_run.run_id.clone())
+    run.provenance.push(kloks_blood.techne_contract.WorkflowCallProvenance {
+        caller_workflow_id: run.workflow_id.clone()
+        caller_run_id: run.run_id.clone()
+        caller_node_id: node.node_id.clone()
+        callee_workflow_id: child_run.workflow_id.clone()
+        callee_revision: child_run.workflow_revision
+        depth: req.nesting_depth + 1u64
+    })
+    let mapped_out = apply_port_mappings(child_run.outputs, node.output_mappings, node.node_id)?
+    kloks_blood.techne_contract.NodeRunSummary {
+        node_id: node.node_id.clone()
+        category: node.category
+        kind: node.kind.clone()
+        operation: node.operation.clone()
+        status: .Succeeded
+        attempts: 1u64
+        started_at_ms: req.now_ms
+        finished_at_ms: req.now_ms
+        outputs: mapped_out
+        artifact_refs: Vec.new()
+        error_message: .None
+    }
+}
+
+pub fn execute_single_node<S: kloks_blood.techne_store.WorkflowStore, E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut store: S,
+    registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry,
+    mut executor: E,
+    mut run: kloks_blood.techne_contract.WorkflowRun,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    node_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    req: WorkflowExecuteRequest,
+    seq: u64,
+) -> kloks_blood.techne_contract.NodeRunSummary fails { kloks_blood.techne_contract.TechneError } {
+    if node.requires_confirmation && !req.confirmed {
+        fail kloks_blood.techne_contract.TechneError.with_node(.ConfirmationRequired, "node requires explicit confirmation", node.node_id, false)
+    }
+    if kloks_blood.techne_graph.is_workflow_invoke_kind(node.kind) {
+        return execute_nested_node(mut store, registry, mut executor, mut run, node, node_inputs, req, seq)?
+    }
+    let _desc = registry.resolve(node.category, node.kind, node.operation)?
+    let ctx = kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: run.run_id.clone()
+        workflow_id: run.workflow_id.clone()
+        owner_id: run.owner_id.clone()
+        node: kloks_blood.techne_contract.clone_workflow_node(node)
+        inputs: kloks_blood.techne_contract.clone_kv_vec(node_inputs)
+        confirmed: req.confirmed
+        cancelled: false
+        now_ms: req.now_ms
+        credential_ref: clone_opt_cred(req.credential_ref)
+        artifact_refs: Vec.new()
+    }
+    let (out, attempts) = execute_node_with_retry(mut executor, ctx)?
+    kloks_blood.techne_contract.NodeRunSummary {
+        node_id: node.node_id.clone()
+        category: node.category
+        kind: node.kind.clone()
+        operation: node.operation.clone()
+        status: .Succeeded
+        attempts: attempts
+        started_at_ms: req.now_ms
+        finished_at_ms: req.now_ms
+        outputs: out.outputs
+        artifact_refs: out.artifact_refs
+        error_message: .None
+    }
+}

@@ -1,0 +1,181 @@
+namespace kloks_blood.techne_graph
+
+// Techne Graph Part 2: Full Definition Validation, Secret Rejection, Fan-In
+// Merge Validation, Cycle Detection (kloks_blood.graph.Dag), and Wave Planning.
+
+priv fn push_diag(
+    mut errs: Vec<kloks_blood.techne_contract.WorkflowValidationDiagnostic>,
+    code: kloks_blood.techne_contract.TechneErrorCode,
+    node_id: Option<str>,
+    msg: str,
+) -> () {
+    errs.push(kloks_blood.techne_contract.WorkflowValidationDiagnostic {
+        code: code
+        node_id: kloks_blood.techne_contract.clone_opt_str(node_id)
+        message: msg.clone()
+    })
+}
+
+priv fn validate_node_secrets(
+    n: kloks_blood.techne_contract.WorkflowNode,
+    mut errs: Vec<kloks_blood.techne_contract.WorkflowValidationDiagnostic>,
+) -> () {
+    for j in 0..n.config.len() {
+        if kloks_blood.techne_contract.is_secret_config_key(n.config[j].key)
+            || kloks_blood.techne_contract.contains_embedded_secret_value(n.config[j].value) {
+            push_diag(
+                mut errs,
+                .SecretViolation,
+                .Some(n.node_id.clone()),
+                "Embedded credential detected in node '${n.node_id}' config key '${n.config[j].key}'",
+            )
+        }
+    }
+}
+
+priv fn validate_nodes_and_limits(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    mut errs: Vec<kloks_blood.techne_contract.WorkflowValidationDiagnostic>,
+) -> () {
+    if def.workflow_id.trim().len() == 0u64 {
+        push_diag(mut errs, .InvalidDefinition, .None, "workflow_id must not be empty")
+    }
+    if def.owner_id.trim().len() == 0u64 {
+        push_diag(mut errs, .InvalidDefinition, .None, "owner_id must not be empty")
+    }
+    if def.nodes.len() == 0u64 {
+        push_diag(mut errs, .InvalidDefinition, .None, "workflow must contain at least one node")
+    }
+    let max_n = if def.policy.max_nodes > 0u64 { def.policy.max_nodes } else { kloks_blood.techne_contract.TECHNE_MAX_NODES }
+    if def.nodes.len() > max_n {
+        push_diag(mut errs, .ResourceLimitExceeded, .None, "node count ${def.nodes.len()} exceeds limit ${max_n}")
+    }
+    let max_e = if def.policy.max_edges > 0u64 { def.policy.max_edges } else { kloks_blood.techne_contract.TECHNE_MAX_EDGES }
+    if def.edges.len() > max_e {
+        push_diag(mut errs, .ResourceLimitExceeded, .None, "edge count ${def.edges.len()} exceeds limit ${max_e}")
+    }
+    for i in 0..def.nodes.len() {
+        let n = def.nodes[i]
+        if n.node_id.len() == 0u64 {
+            push_diag(mut errs, .InvalidDefinition, .None, "node_id must not be empty")
+        }
+        for k in (i + 1u64)..def.nodes.len() {
+            if def.nodes[k].node_id == n.node_id {
+                push_diag(mut errs, .InvalidDefinition, .Some(n.node_id.clone()), "duplicate node_id '${n.node_id}'")
+            }
+        }
+        if n.retry_policy.max_attempts > kloks_blood.techne_contract.TECHNE_MAX_ALLOWED_ATTEMPTS {
+            push_diag(mut errs, .ResourceLimitExceeded, .Some(n.node_id.clone()), "retry max_attempts exceeds ${kloks_blood.techne_contract.TECHNE_MAX_ALLOWED_ATTEMPTS}")
+        }
+        validate_node_secrets(n, mut errs)
+    }
+}
+
+priv fn validate_edge_ports_and_fan_in(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    mut errs: Vec<kloks_blood.techne_contract.WorkflowValidationDiagnostic>,
+) -> () {
+    let max_fo = if def.policy.max_fan_out > 0u64 { def.policy.max_fan_out } else { kloks_blood.techne_contract.TECHNE_MAX_FAN_OUT }
+    for i in 0..def.edges.len() {
+        let e = def.edges[i]
+        let src_opt = find_node_index(def, e.source_node)
+        let dst_opt = find_node_index(def, e.target_node)
+        if src_opt is .None {
+            push_diag(mut errs, .MissingNodeOrEdge, .Some(e.source_node.clone()), "edge '${e.edge_id}' references missing source node '${e.source_node}'")
+            continue
+        }
+        if dst_opt is .None {
+            push_diag(mut errs, .MissingNodeOrEdge, .Some(e.target_node.clone()), "edge '${e.edge_id}' references missing target node '${e.target_node}'")
+            continue
+        }
+        let src_idx = match src_opt { .Some(v) => v, .None => 0u64 }
+        let dst_idx = match dst_opt { .Some(v) => v, .None => 0u64 }
+        let src_p = find_port_spec(def.nodes[src_idx].output_ports, e.source_port)
+        let dst_p = find_port_spec(def.nodes[dst_idx].input_ports, e.target_port)
+        if src_p is .Some(sp) && dst_p is .Some(dp) {
+            if !are_port_types_compatible(sp.value_type, dp.value_type) {
+                push_diag(mut errs, .IncompatiblePorts, .Some(e.target_node.clone()), "incompatible port types on edge '${e.edge_id}': ${sp.value_type} -> ${dp.value_type}")
+            }
+        }
+        for k in (i + 1u64)..def.edges.len() {
+            let other = def.edges[k]
+            if other.target_node == e.target_node && other.target_field == e.target_field {
+                if e.merge_strategy == .Reject || other.merge_strategy == .Reject {
+                    push_diag(mut errs, .InvalidDefinition, .Some(e.target_node.clone()), "fan-in collision on '${e.target_node}.${e.target_field}' without merge strategy")
+                }
+            }
+        }
+    }
+    for i in 0..def.nodes.len() {
+        let out_deg: u64 = 0u64
+        for j in 0..def.edges.len() {
+            if def.edges[j].source_node == def.nodes[i].node_id {
+                out_deg += 1u64
+            }
+        }
+        if out_deg > max_fo {
+            push_diag(mut errs, .ResourceLimitExceeded, .Some(def.nodes[i].node_id.clone()), "fan-out ${out_deg} exceeds limit ${max_fo}")
+        }
+    }
+}
+
+pub fn validate_workflow_definition(
+    raw: kloks_blood.techne_contract.WorkflowDefinition,
+) -> kloks_blood.techne_contract.WorkflowValidationResult {
+    let def = normalize_workflow_definition(raw)
+    let errs: Vec<kloks_blood.techne_contract.WorkflowValidationDiagnostic> = Vec.new()
+    let warnings: Vec<str> = Vec.new()
+    validate_nodes_and_limits(def, mut errs)
+    validate_edge_ports_and_fan_in(def, mut errs)
+    let topo: Vec<str> = Vec.new()
+    if errs.len() == 0u64 {
+        let dag = kloks_blood.graph.Dag.new()
+        for i in 0..def.nodes.len() {
+            let added = try {
+                kloks_blood.graph.Dag.add_node(mut dag, def.nodes[i].node_id.clone())?
+                true
+            } catch {
+                kloks_blood.graph.GraphError.DuplicateNode => false
+                kloks_blood.graph.GraphError.MissingNode => false
+                kloks_blood.graph.GraphError.CycleDetected => false
+            }
+            if !added {
+                push_diag(mut errs, .InvalidDefinition, .Some(def.nodes[i].node_id.clone()), "duplicate node in DAG")
+            }
+        }
+        let cycle_hit = false
+        for i in 0..def.edges.len() {
+            let ok = try {
+                kloks_blood.graph.Dag.add_edge(mut dag, def.edges[i].source_node.clone(), def.edges[i].target_node.clone())?
+                true
+            } catch {
+                kloks_blood.graph.GraphError.CycleDetected => false
+                kloks_blood.graph.GraphError.MissingNode => false
+                kloks_blood.graph.GraphError.DuplicateNode => false
+            }
+            if !ok {
+                cycle_hit = true
+                push_diag(mut errs, .GraphCycleDetected, .Some(def.edges[i].target_node.clone()), "cycle detected adding edge '${def.edges[i].source_node}' -> '${def.edges[i].target_node}'")
+            }
+        }
+        if !cycle_hit {
+            let sorted_opt: Option<Vec<str>> = try {
+                .Some(kloks_blood.graph.Dag.topological_sort(dag)?)
+            } catch {
+                kloks_blood.graph.GraphError.CycleDetected => .None
+                kloks_blood.graph.GraphError.MissingNode => .None
+                kloks_blood.graph.GraphError.DuplicateNode => .None
+            }
+            match sorted_opt {
+                .Some(s) => { topo = move s }
+                .None => { push_diag(mut errs, .GraphCycleDetected, .None, "Direct cycle detected during topological sort") }
+            }
+        }
+    }
+    kloks_blood.techne_contract.WorkflowValidationResult {
+        valid: errs.len() == 0u64
+        errors: move errs
+        warnings: move warnings
+        topological_order: move topo
+    }
+}

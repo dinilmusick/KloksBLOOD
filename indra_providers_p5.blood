@@ -1,0 +1,113 @@
+namespace kloks_blood.indra_providers
+
+// Indra Transport-Backed Cloud Inference (Part 5):
+// Response text extraction and HttpTransport execution with Pandora credentials.
+
+priv fn extract_json_string_field(body: str, key: str) -> Option<str> {
+    let needle = "\"${key}\":"
+    let idx_opt: Option<u64> = try body.find(needle)
+    if idx_opt is .Some(pos) {
+        let i = pos + needle.len()
+        while i < body.len() && (body.byte(i) == 32u8 || body.byte(i) == 9u8) { i += 1u64 }
+        if i < body.len() && body.byte(i) == 34u8 {
+            let out = ""
+            i += 1u64
+            let esc = false
+            while i < body.len() {
+                let b = body.byte(i)
+                if esc {
+                    if b == 110u8 { out.push("\n") } else if b == 116u8 { out.push("\t") } else { out.push_char(std.text.Char(b.to_u32())) }
+                    esc = false
+                } else if b == 92u8 {
+                    esc = true
+                } else if b == 34u8 {
+                    return .Some(out)
+                } else {
+                    out.push_char(std.text.Char(b.to_u32()))
+                }
+                i += 1u64
+            }
+        }
+    }
+    .None
+}
+
+pub fn extract_provider_output_text(
+    kind: kloks_blood.indra_contract.IndraProviderKind,
+    response_body: str,
+) -> str {
+    let trimmed = response_body.trim()
+    match kind {
+        .CloudGoogleGemini | .CloudAnthropic => {
+            if extract_json_string_field(trimmed, "text") is .Some(t) { return t }
+        }
+        _ => {
+            if extract_json_string_field(trimmed, "content") is .Some(c) { return c }
+        }
+    }
+    if extract_json_string_field(trimmed, "output_text") is .Some(o) { return o }
+    trimmed.clone()
+}
+
+pub fn execute_cloud_inference_with_transport<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut transport: T,
+    resolver: R,
+    provider: RegisteredProvider,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    opts: kloks_blood.indra_contract.IndraStructuredInferenceOptions,
+) -> CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
+    if opts.cancelled {
+        fail kloks_blood.indra_contract.IndraError.new(.Cancelled, "Inference request cancelled prior to transport dispatch", .Some(provider.provider_id.clone()), false)
+    }
+    let _diag = resolve_cloud_grant(resolver, provider, req.account_alias, req.now_ms)?
+    let alias = match req.account_alias {
+        .Some(a) => a.clone()
+        .None => resolver.list_account_aliases(provider.provider_id.clone())[0].clone()
+    }
+    let cred_ref = kloks_blood.provider_contract.PandoraCredentialRef {
+        provider_id: provider.provider_id.clone()
+        account_alias: alias
+        account_id: .None
+        requested_scopes: provider.required_scopes.clone()
+    }
+    let grant = match try resolver.resolve_grant(cred_ref, req.now_ms) {
+        .Ok(g) => g
+        .Err(err) => fail kloks_blood.indra_contract.IndraError.new(.InvalidCredentials, err.message, .Some(provider.provider_id.clone()), false)
+    }
+    let timeout_ms = match opts.timeout_ms { .Some(t) => t, .None => 30000u64 }
+    let http_req = build_cloud_inference_http_request(provider, grant, model, req, opts.structured_output_schema, timeout_ms)
+    let resp = match try transport.send(http_req) {
+        .Ok(r) => r
+        .Err(.Timeout) => fail kloks_blood.indra_contract.IndraError.new(.InferenceTimeout, "Cloud inference timed out", .Some(provider.provider_id.clone()), true)
+        .Err(_) => fail kloks_blood.indra_contract.IndraError.new(.ProviderOutage, "Cloud inference transport failure", .Some(provider.provider_id.clone()), true)
+    }
+    if resp.status_code == 401u64 || resp.status_code == 403u64 {
+        fail kloks_blood.indra_contract.IndraError.new(.InvalidCredentials, "Provider rejected scoped credential (${resp.status_code})", .Some(provider.provider_id.clone()), false)
+    }
+    if resp.status_code == 429u64 {
+        fail kloks_blood.indra_contract.IndraError.new(.RateLimited, "Provider rate limit exceeded (429)", .Some(provider.provider_id.clone()), true)
+    }
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+        let safe_err = kloks_blood.indra_contract.redact_indra_secrets(resp.body, .Some(grant.secret_value.clone()))
+        fail kloks_blood.indra_contract.IndraError.new(.ProviderOutage, "Provider HTTP ${resp.status_code}: ${safe_err}", .Some(provider.provider_id.clone()), resp.status_code >= 500u64)
+    }
+    let raw_out = extract_provider_output_text(provider.kind, resp.body)
+    let safe_out = kloks_blood.indra_contract.redact_indra_secrets(raw_out, .Some(grant.secret_value.clone()))
+    let prompt_toks = req.prompt.len() / 4u64 + 1u64
+    let comp_toks = safe_out.len() / 4u64 + 1u64
+    let cost = ((prompt_toks + comp_toks).to_f64() / 1000.0f64) * model.cost_per_1k_usd
+    let chunks: Vec<str> = Vec.new()
+    if req.stream { chunks.push(safe_out.clone()) }
+    CloudExecutionResult {
+        output_text: safe_out
+        stream_chunks: move chunks
+        prompt_tokens: prompt_toks
+        completion_tokens: comp_toks
+        latency_ms: resp.latency_ms
+        estimated_cost_usd: cost
+    }
+}

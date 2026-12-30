@@ -1,0 +1,167 @@
+namespace kloks_blood.techne_store
+
+// Techne Workflow Persistence Trait & In-Memory Reference Implementation.
+// Enforces optimistic revision conflict checks, immutable run snapshots,
+// append-only run history, bounded redacted checkpoints, and temporary expiry.
+
+pub trait WorkflowStore {
+    fn save_definition(
+        mut store: Self,
+        def: kloks_blood.techne_contract.WorkflowDefinition,
+        expected_revision: Option<u64>,
+    ) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError }
+
+    fn get_definition(
+        store: Self,
+        workflow_id: str,
+    ) -> Option<kloks_blood.techne_contract.WorkflowDefinition> fails { kloks_blood.techne_contract.TechneError }
+
+    fn get_definition_revision(
+        store: Self,
+        workflow_id: str,
+        revision: u64,
+    ) -> Option<kloks_blood.techne_contract.WorkflowDefinition> fails { kloks_blood.techne_contract.TechneError }
+
+    fn list_definitions_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.techne_contract.WorkflowDefinition> fails { kloks_blood.techne_contract.TechneError }
+
+    fn save_run(
+        mut store: Self,
+        run: kloks_blood.techne_contract.WorkflowRun,
+    ) -> () fails { kloks_blood.techne_contract.TechneError }
+
+    fn get_run(
+        store: Self,
+        run_id: str,
+    ) -> Option<kloks_blood.techne_contract.WorkflowRun> fails { kloks_blood.techne_contract.TechneError }
+
+    fn list_runs_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.techne_contract.WorkflowRun> fails { kloks_blood.techne_contract.TechneError }
+
+    fn append_history(
+        mut store: Self,
+        entry: kloks_blood.techne_contract.WorkflowHistoryEntry,
+    ) -> () fails { kloks_blood.techne_contract.TechneError }
+
+    fn list_history(
+        store: Self,
+        run_id: str,
+    ) -> Vec<kloks_blood.techne_contract.WorkflowHistoryEntry> fails { kloks_blood.techne_contract.TechneError }
+
+    fn save_checkpoint(
+        mut store: Self,
+        cp: kloks_blood.techne_contract.WorkflowCheckpoint,
+    ) -> () fails { kloks_blood.techne_contract.TechneError }
+
+    fn list_checkpoints(
+        store: Self,
+        run_id: str,
+    ) -> Vec<kloks_blood.techne_contract.WorkflowCheckpoint> fails { kloks_blood.techne_contract.TechneError }
+
+    fn cleanup_expired_temporary(
+        mut store: Self,
+        now_ms: u64,
+    ) -> u64 fails { kloks_blood.techne_contract.TechneError }
+}
+
+pub struct InMemoryWorkflowStore {
+    pub definitions: Vec<kloks_blood.techne_contract.WorkflowDefinition>
+    pub revision_archive: Vec<kloks_blood.techne_contract.WorkflowDefinition>
+    pub runs: Vec<kloks_blood.techne_contract.WorkflowRun>
+    pub history: Vec<kloks_blood.techne_contract.WorkflowHistoryEntry>
+    pub checkpoints: Vec<kloks_blood.techne_contract.WorkflowCheckpoint>
+    pub fail_reads: bool
+    pub fail_writes: bool
+}
+
+pub fn InMemoryWorkflowStore.new() -> InMemoryWorkflowStore {
+    InMemoryWorkflowStore {
+        definitions: Vec.new()
+        revision_archive: Vec.new()
+        runs: Vec.new()
+        history: Vec.new()
+        checkpoints: Vec.new()
+        fail_reads: false
+        fail_writes: false
+    }
+}
+
+pub fn clone_node_summaries(
+    items: Vec<kloks_blood.techne_contract.NodeRunSummary>,
+) -> Vec<kloks_blood.techne_contract.NodeRunSummary> {
+    let out: Vec<kloks_blood.techne_contract.NodeRunSummary> = Vec.new()
+    for i in 0..items.len() {
+        out.push(kloks_blood.techne_contract.NodeRunSummary {
+            node_id: items[i].node_id.clone()
+            category: items[i].category
+            kind: items[i].kind.clone()
+            operation: items[i].operation.clone()
+            status: items[i].status
+            attempts: items[i].attempts
+            started_at_ms: items[i].started_at_ms
+            finished_at_ms: items[i].finished_at_ms
+            outputs: kloks_blood.techne_contract.clone_kv_vec(items[i].outputs)
+            artifact_refs: kloks_blood.techne_contract.clone_artifact_refs(items[i].artifact_refs)
+            error_message: kloks_blood.techne_contract.clone_opt_str(items[i].error_message)
+        })
+    }
+    move out
+}
+
+pub fn clone_provenance(
+    items: Vec<kloks_blood.techne_contract.WorkflowCallProvenance>,
+) -> Vec<kloks_blood.techne_contract.WorkflowCallProvenance> {
+    let out: Vec<kloks_blood.techne_contract.WorkflowCallProvenance> = Vec.new()
+    for i in 0..items.len() {
+        out.push(kloks_blood.techne_contract.WorkflowCallProvenance {
+            caller_workflow_id: items[i].caller_workflow_id.clone()
+            caller_run_id: items[i].caller_run_id.clone()
+            caller_node_id: items[i].caller_node_id.clone()
+            callee_workflow_id: items[i].callee_workflow_id.clone()
+            callee_revision: items[i].callee_revision
+            depth: items[i].depth
+        })
+    }
+    move out
+}
+
+pub fn clone_pinned_children(
+    items: Vec<kloks_blood.techne_contract.PinnedChildRevision>,
+) -> Vec<kloks_blood.techne_contract.PinnedChildRevision> {
+    let out: Vec<kloks_blood.techne_contract.PinnedChildRevision> = Vec.new()
+    for i in 0..items.len() {
+        out.push(kloks_blood.techne_contract.PinnedChildRevision {
+            workflow_id: items[i].workflow_id.clone()
+            revision: items[i].revision
+        })
+    }
+    move out
+}
+
+pub fn clone_workflow_run(
+    r: kloks_blood.techne_contract.WorkflowRun,
+) -> kloks_blood.techne_contract.WorkflowRun {
+    kloks_blood.techne_contract.WorkflowRun {
+        run_id: r.run_id.clone()
+        workflow_id: r.workflow_id.clone()
+        workflow_revision: r.workflow_revision
+        owner_id: r.owner_id.clone()
+        status: r.status
+        definition_snapshot: kloks_blood.techne_contract.clone_workflow_definition(r.definition_snapshot)
+        pinned_children: clone_pinned_children(r.pinned_children)
+        inputs: kloks_blood.techne_contract.clone_kv_vec(r.inputs)
+        outputs: kloks_blood.techne_contract.clone_kv_vec(r.outputs)
+        node_summaries: clone_node_summaries(r.node_summaries)
+        provenance: clone_provenance(r.provenance)
+        child_run_ids: kloks_blood.techne_contract.clone_str_vec(r.child_run_ids)
+        parent_run_id: kloks_blood.techne_contract.clone_opt_str(r.parent_run_id)
+        failure_message: kloks_blood.techne_contract.clone_opt_str(r.failure_message)
+        started_at_ms: r.started_at_ms
+        updated_at_ms: r.updated_at_ms
+        finished_at_ms: r.finished_at_ms
+    }
+}

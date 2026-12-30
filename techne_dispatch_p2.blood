@@ -1,0 +1,152 @@
+namespace kloks_blood.techne_dispatch
+
+// Durable Dispatch & Outbox Store Trait + In-Memory Reference Store.
+
+pub trait WorkflowDispatchStore {
+    fn save_dispatch(mut store: Self, rec: WorkflowDispatchRecord) -> () fails { kloks_blood.techne_contract.TechneError }
+    fn get_dispatch(store: Self, dispatch_id: str) -> Option<WorkflowDispatchRecord> fails { kloks_blood.techne_contract.TechneError }
+    fn find_dispatch_by_logical_key(store: Self, logical_key: str) -> Option<WorkflowDispatchRecord> fails { kloks_blood.techne_contract.TechneError }
+    fn list_dispatches_for_run(store: Self, run_id: str) -> Vec<WorkflowDispatchRecord> fails { kloks_blood.techne_contract.TechneError }
+    fn append_outbox(mut store: Self, evt: WorkflowOutboxEvent) -> () fails { kloks_blood.techne_contract.TechneError }
+    fn list_outbox_for_run(store: Self, run_id: str) -> Vec<WorkflowOutboxEvent> fails { kloks_blood.techne_contract.TechneError }
+    fn save_receipt(mut store: Self, receipt: kloks_blood.techne_contract.WorkflowReceipt) -> () fails { kloks_blood.techne_contract.TechneError }
+    fn list_receipts_for_run(store: Self, run_id: str) -> Vec<kloks_blood.techne_contract.WorkflowReceipt> fails { kloks_blood.techne_contract.TechneError }
+}
+
+pub struct InMemoryWorkflowDispatchStore {
+    pub dispatches: Vec<WorkflowDispatchRecord>
+    pub outbox: Vec<WorkflowOutboxEvent>
+    pub receipts: Vec<kloks_blood.techne_contract.WorkflowReceipt>
+    pub fail_writes: bool
+}
+
+pub fn InMemoryWorkflowDispatchStore.new() -> InMemoryWorkflowDispatchStore {
+    InMemoryWorkflowDispatchStore {
+        dispatches: Vec.new()
+        outbox: Vec.new()
+        receipts: Vec.new()
+        fail_writes: false
+    }
+}
+
+pub fn clone_outbox_event(evt: WorkflowOutboxEvent) -> WorkflowOutboxEvent {
+    WorkflowOutboxEvent {
+        event_id: evt.event_id.clone()
+        run_id: evt.run_id.clone()
+        chunk_id: evt.chunk_id.clone()
+        dispatch_id: evt.dispatch_id.clone()
+        owner_id: evt.owner_id.clone()
+        kind: evt.kind
+        fencing_token: evt.fencing_token
+        attempt: evt.attempt
+        payload_summary: evt.payload_summary.clone()
+        created_at_ms: evt.created_at_ms
+    }
+}
+
+pub fn clone_receipt(r: kloks_blood.techne_contract.WorkflowReceipt) -> kloks_blood.techne_contract.WorkflowReceipt {
+    kloks_blood.techne_contract.WorkflowReceipt {
+        receipt_id: r.receipt_id.clone()
+        run_id: r.run_id.clone()
+        chunk_id: r.chunk_id.clone()
+        dispatch_id: r.dispatch_id.clone()
+        worker_id: r.worker_id.clone()
+        fencing_token: r.fencing_token
+        attempt: r.attempt
+        status: r.status
+        outputs: kloks_blood.techne_contract.clone_kv_vec(r.outputs)
+        artifact_refs: kloks_blood.techne_contract.clone_artifact_refs(r.artifact_refs)
+        summary: r.summary.clone()
+        redacted: r.redacted
+        recorded_at_ms: r.recorded_at_ms
+    }
+}
+
+impl WorkflowDispatchStore for InMemoryWorkflowDispatchStore {
+    fn save_dispatch(mut store: Self, rec: WorkflowDispatchRecord) -> () fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_writes {
+            fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "dispatch store write failure", true)
+        }
+        let i: u64 = 0u64
+        while i < store.dispatches.len() {
+            if store.dispatches[i].dispatch_id == rec.dispatch_id {
+                store.dispatches[i] = clone_dispatch_record(rec)
+                return
+            }
+            i = i + 1u64
+        }
+        store.dispatches.push(clone_dispatch_record(rec))
+    }
+
+    fn get_dispatch(store: Self, dispatch_id: str) -> Option<WorkflowDispatchRecord> fails { kloks_blood.techne_contract.TechneError } {
+        let i: u64 = 0u64
+        while i < store.dispatches.len() {
+            if store.dispatches[i].dispatch_id == dispatch_id {
+                return .Some(clone_dispatch_record(store.dispatches[i]))
+            }
+            i = i + 1u64
+        }
+        .None
+    }
+
+    fn find_dispatch_by_logical_key(store: Self, logical_key: str) -> Option<WorkflowDispatchRecord> fails { kloks_blood.techne_contract.TechneError } {
+        let i: u64 = 0u64
+        while i < store.dispatches.len() {
+            if store.dispatches[i].logical_idempotency_key == logical_key {
+                return .Some(clone_dispatch_record(store.dispatches[i]))
+            }
+            i = i + 1u64
+        }
+        .None
+    }
+
+    fn list_dispatches_for_run(store: Self, run_id: str) -> Vec<WorkflowDispatchRecord> fails { kloks_blood.techne_contract.TechneError } {
+        let out: Vec<WorkflowDispatchRecord> = Vec.new()
+        let i: u64 = 0u64
+        while i < store.dispatches.len() {
+            if store.dispatches[i].run_id == run_id {
+                out.push(clone_dispatch_record(store.dispatches[i]))
+            }
+            i = i + 1u64
+        }
+        out
+    }
+
+    fn append_outbox(mut store: Self, evt: WorkflowOutboxEvent) -> () fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_writes {
+            fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "outbox append failure", true)
+        }
+        store.outbox.push(clone_outbox_event(evt))
+    }
+
+    fn list_outbox_for_run(store: Self, run_id: str) -> Vec<WorkflowOutboxEvent> fails { kloks_blood.techne_contract.TechneError } {
+        let out: Vec<WorkflowOutboxEvent> = Vec.new()
+        let i: u64 = 0u64
+        while i < store.outbox.len() {
+            if store.outbox[i].run_id == run_id {
+                out.push(clone_outbox_event(store.outbox[i]))
+            }
+            i = i + 1u64
+        }
+        out
+    }
+
+    fn save_receipt(mut store: Self, receipt: kloks_blood.techne_contract.WorkflowReceipt) -> () fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_writes {
+            fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "receipt write failure", true)
+        }
+        store.receipts.push(clone_receipt(receipt))
+    }
+
+    fn list_receipts_for_run(store: Self, run_id: str) -> Vec<kloks_blood.techne_contract.WorkflowReceipt> fails { kloks_blood.techne_contract.TechneError } {
+        let out: Vec<kloks_blood.techne_contract.WorkflowReceipt> = Vec.new()
+        let i: u64 = 0u64
+        while i < store.receipts.len() {
+            if store.receipts[i].run_id == run_id {
+                out.push(clone_receipt(store.receipts[i]))
+            }
+            i = i + 1u64
+        }
+        out
+    }
+}

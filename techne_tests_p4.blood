@@ -1,0 +1,132 @@
+namespace kloks_blood.techne_tests
+
+// Techne Test Suite Part 4: Versioned Adapter Registry (Ferna, Hydra, Techne),
+// Pandora Credential Grant Verification, Mycelium Alpha Registration/Routing,
+// Caller Auth & Owner Isolation, and Supabase PostgREST Persistence Adapter.
+
+test "techne adapter registry resolves Ferna and Hydra and fails clearly on unknown ops" {
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    kloks_blood.techne_adapter_registry.register_default_kloks_adapters(mut reg)?
+
+    let ferna = reg.resolve(.Ferna, kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND, "build")?
+    assert ferna.contract_version == kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+    assert ferna.adapter_id == "ferna.furnace.v1"
+    let hydra = reg.resolve(.Hydra, "hydra_drive", "read_folder")?
+    assert hydra.adapter_id == "hydra.drive.v1"
+
+    let unknown_cat = try {
+        let _u = reg.resolve(.Agora, "agora.unknown", "run")?
+        false
+    } catch {
+        e => e.code == .UnsupportedAdapter
+    }
+    assert unknown_cat
+
+    let unknown_op = try {
+        let _u = reg.resolve(.Hydra, "hydra_drive", "unsupported_op")?
+        false
+    } catch {
+        e => e.code == .UnsupportedOperation
+    }
+    assert unknown_op
+}
+
+test "techne verifies Pandora scoped credential grant for node execution" {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("repo:read")
+    scopes.push("repo:write")
+    let grant = kloks_blood.pandora_contract.ScopedAccessGrant {
+        grant_id: "grant-1"
+        credential_id: "cred-1"
+        account_id: "acct-1"
+        account_alias: "primary"
+        provider_id: "github"
+        owner_id: "owner-1"
+        service_id: "techne.v1"
+        purpose: "workflow execution"
+        granted_scopes: scopes
+        status: .Active
+        issued_at_ms: 1000u64
+        expires_at_ms: 9000u64
+        revoked_at_ms: .None
+        idempotency_key: .None
+    }
+    let cref = kloks_blood.techne_adapter_registry.verify_pandora_grant_for_node(
+        grant,
+        "owner-1",
+        2000u64,
+    )?
+    assert cref.grant_id == "grant-1"
+    assert cref.provider == "github"
+
+    let owner_denied = try {
+        let _bad = kloks_blood.techne_adapter_registry.verify_pandora_grant_for_node(
+            grant,
+            "owner-other",
+            2000u64,
+        )?
+        false
+    } catch {
+        e => e.code == .OwnerMismatch
+    }
+    assert owner_denied
+}
+
+test "techne registers and routes through Mycelium Alpha" {
+    let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
+    kloks_blood.techne_mycelium.register_techne_with_mycelium(
+        mut alpha,
+        "pod-techne-1",
+        "inst-techne-1",
+        16u64,
+    )?
+    let route = kloks_blood.techne_mycelium.route_techne_request(mut alpha)?
+    assert route.service_type == kloks_blood.techne_mycelium.TECHNE_SERVICE_ID
+    assert route.instance_id == "inst-techne-1"
+    assert route.in_flight_after_route == 1u64
+    kloks_blood.techne_mycelium.release_techne_route(mut alpha, "inst-techne-1")?
+}
+
+test "techne service enforces caller authorization and owner isolation" {
+    let store = kloks_blood.techne_store.InMemoryWorkflowStore.new()
+    let dstore = kloks_blood.techne_dispatch.InMemoryWorkflowDispatchStore.new()
+    let exec = kloks_blood.techne_adapter_registry.BuiltinTechneExecutor.new()
+    let svc = kloks_blood.techne_service.TechneService.new(move store, move dstore, move exec, "real-token")?
+    let bad_caller = kloks_blood.techne_contract.TechneCallerAuth {
+        service_id: "unknown"
+        owner_id: "owner-1"
+        auth_token: "wrong-token"
+    }
+    let wf = make_base_workflow("wf-auth", "owner-1")
+    let denied = try {
+        let _s = kloks_blood.techne_service.TechneService.save_workflow(mut svc, bad_caller, wf, .None, 1000u64)?
+        false
+    } catch {
+        e => e.code == .Unauthorized
+    }
+    assert denied
+}
+
+test "techne Supabase PostgREST persistence adapter round-trips via MockHttpTransport" {
+    let wf = make_base_workflow("wf-sb", "owner-1")
+    let payload = std.json.encode(wf)
+    let rows: Vec<kloks_blood.techne_store.SupabaseTechneWorkflowRow> = Vec.new()
+    rows.push(kloks_blood.techne_store.SupabaseTechneWorkflowRow {
+        workflow_id: "wf-sb"
+        owner_id: "owner-1"
+        revision: 1u64
+        payload_json: payload
+    })
+    let resp_json = std.json.encode(rows)
+    let http = kloks_blood.provider_http.MockHttpTransport.new()
+    kloks_blood.provider_http.MockHttpTransport.enqueue_json(mut http, 201u64, "[]")
+    kloks_blood.provider_http.MockHttpTransport.enqueue_json(mut http, 200u64, resp_json)
+    let client = kloks_blood.techne_store.SupabaseTechnePersistenceClient.new(
+        "https://example.supabase.co",
+        "sb-service-key",
+        move http,
+    )
+    kloks_blood.techne_store.SupabaseTechnePersistenceClient.upsert_definition(mut client, wf)?
+    let fetched = kloks_blood.techne_store.SupabaseTechnePersistenceClient.fetch_definition(mut client, "wf-sb")?
+    assert fetched is .Some(_)
+}

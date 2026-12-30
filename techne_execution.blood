@@ -1,0 +1,190 @@
+namespace kloks_blood.techne_execution
+
+// Deterministic Workflow Execution Engine:
+// Node-to-node dataflow with explicit fan-in merge strategies,
+// typed port mapping, bounded redacted checkpoints, and run inspection.
+
+@derive(Show, std.Json)
+pub struct WorkflowExecuteRequest {
+    pub run_id: str
+    pub workflow_id: str
+    pub owner_id: str
+    pub inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>
+    pub confirmed: bool
+    pub now_ms: u64
+    pub credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>
+    pub parent_run_id: Option<str>
+    pub nesting_depth: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowInspectionView {
+    pub run_id: str
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub status: kloks_blood.techne_contract.WorkflowRunStatus
+    pub completed_node_count: u64
+    pub failed_node_id: Option<str>
+    pub checkpoint_count: u64
+    pub history_count: u64
+    pub child_run_ids: Vec<str>
+    pub failure_message: Option<str>
+}
+
+pub fn merge_fan_in_value(
+    existing: Option<str>,
+    incoming: str,
+    strategy: kloks_blood.techne_contract.FanInMergeStrategy,
+    node_id: str,
+) -> str fails { kloks_blood.techne_contract.TechneError } {
+    match existing {
+        .None => incoming.clone()
+        .Some(prev) => match strategy {
+            .Reject => fail kloks_blood.techne_contract.TechneError.with_node(
+                .InvalidDefinition,
+                "fan-in collision on target field with Reject strategy",
+                node_id,
+                false,
+            )
+            .MergeLastWins => incoming.clone()
+            .MergeFirstWins => prev.clone()
+            .CollectList => "${prev},${incoming}" 
+        }
+    }
+}
+
+pub fn set_or_merge_kv(
+    mut entries: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    key: str,
+    value: str,
+    strategy: kloks_blood.techne_contract.FanInMergeStrategy,
+    node_id: str,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].key == key {
+            let prev_val = entries[i].value.clone()
+            let merged = merge_fan_in_value(.Some(prev_val), value, strategy, node_id)?
+            entries[i] = kloks_blood.techne_contract.KeyValueEntry {
+                key: key.clone()
+                value: merged
+            }
+            return
+        }
+        i = i + 1u64
+    }
+    entries.push(kloks_blood.techne_contract.KeyValueEntry {
+        key: key.clone()
+        value: value.clone()
+    })
+}
+
+pub fn build_node_inputs(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    run_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    completed_outputs: Vec<kloks_blood.techne_contract.NodeRunSummary>,
+) -> Vec<kloks_blood.techne_contract.KeyValueEntry> fails { kloks_blood.techne_contract.TechneError } {
+    let resolved = kloks_blood.techne_contract.clone_kv_vec(run_inputs)
+    let e: u64 = 0u64
+    while e < def.edges.len() {
+        let edge = def.edges[e]
+        if edge.target_node == node.node_id {
+            let s: u64 = 0u64
+            while s < completed_outputs.len() {
+                if completed_outputs[s].node_id == edge.source_node {
+                    if kloks_blood.techne_contract.find_kv_value(
+                        completed_outputs[s].outputs,
+                        edge.source_port,
+                    ) is .Some(val) {
+                        let target_key = if edge.target_field.len() > 0 {
+                            edge.target_field
+                        } else {
+                            edge.target_port
+                        }
+                        set_or_merge_kv(mut resolved, target_key, val, edge.merge_strategy, node.node_id)?
+                    }
+                }
+                s = s + 1u64
+            }
+        }
+        e = e + 1u64
+    }
+    let p: u64 = 0u64
+    while p < node.input_ports.len() {
+        let port = node.input_ports[p]
+        let existing = kloks_blood.techne_contract.find_kv_value(resolved, port.name)
+        match existing {
+            .Some(v) => {
+                if !kloks_blood.techne_graph.value_matches_port_type(v, port.value_type) {
+                    fail kloks_blood.techne_contract.TechneError.with_node(
+                        .IncompatiblePorts,
+                        "runtime input value does not match declared port type",
+                        node.node_id,
+                        false,
+                    )
+                }
+            }
+            .None => match port.default_value {
+                .Some(dv) => resolved.push(kloks_blood.techne_contract.KeyValueEntry {
+                    key: port.name.clone()
+                    value: dv.clone()
+                })
+                .None => {
+                    if port.required {
+                        fail kloks_blood.techne_contract.TechneError.with_node(
+                            .InvalidDefinition,
+                            "missing required node input port",
+                            node.node_id,
+                            false,
+                        )
+                    }
+                }
+            }
+        }
+        p = p + 1u64
+    }
+    resolved
+}
+
+pub fn apply_port_mappings(
+    source_entries: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    mappings: Vec<kloks_blood.techne_contract.PortMapping>,
+    node_id: str,
+) -> Vec<kloks_blood.techne_contract.KeyValueEntry> fails { kloks_blood.techne_contract.TechneError } {
+    if mappings.len() == 0 {
+        return kloks_blood.techne_contract.clone_kv_vec(source_entries)
+    }
+    let out: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    let i: u64 = 0u64
+    while i < mappings.len() {
+        let m = mappings[i]
+        let val_opt = kloks_blood.techne_contract.find_kv_value(source_entries, m.source_field)
+        let chosen = match val_opt {
+            .Some(v) => v.clone()
+            .None => match m.default_value {
+                .Some(dv) => dv.clone()
+                .None => fail kloks_blood.techne_contract.TechneError.with_node(
+                    .IncompatiblePorts,
+                    "mapped port missing value and default",
+                    node_id,
+                    false,
+                )
+            }
+        }
+        if !kloks_blood.techne_graph.value_matches_port_type(chosen, m.expected_type) {
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .IncompatiblePorts,
+                "mapped port value failed type check",
+                node_id,
+                false,
+            )
+        }
+        out.push(kloks_blood.techne_contract.KeyValueEntry {
+            key: m.target_field.clone()
+            value: chosen
+        })
+        i = i + 1u64
+    }
+    out
+}

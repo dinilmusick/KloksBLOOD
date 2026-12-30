@@ -1,0 +1,197 @@
+namespace kloks_blood.techne_indra
+
+// First-Class Techne Indra Workflow Node (Part 3):
+// Indra -> Techne error translation, defense-in-depth structured output
+// validation, typed output port propagation, and IndraAwareTechneExecutor.
+
+pub fn translate_indra_error_to_techne(
+    node_id: str,
+    err: kloks_blood.indra_contract.IndraError,
+) -> kloks_blood.techne_contract.TechneError {
+    let safe_msg = kloks_blood.techne_contract.redact_techne_text(
+        kloks_blood.indra_contract.redact_indra_secrets(err.detail, .None),
+    )
+    match err.code {
+        .InvalidStructuredOutput => kloks_blood.techne_contract.TechneError.with_node(
+            .InvalidStructuredOutput,
+            node_id,
+            "Indra structured output validation failed: ${safe_msg}",
+            false,
+        )
+        .Cancelled => kloks_blood.techne_contract.TechneError.with_node(
+            .RunCancelled,
+            node_id,
+            "Indra inference cancelled: ${safe_msg}",
+            false,
+        )
+        .InvalidCredentials | .GrantExpired | .MissingScope => kloks_blood.techne_contract.TechneError.with_node(
+            .Unauthorized,
+            node_id,
+            "Indra credential authorization failed: ${safe_msg}",
+            false,
+        )
+        .InferenceTimeout | .ProviderOutage | .RateLimited => kloks_blood.techne_contract.TechneError.with_node(
+            .ExecutionFailed,
+            node_id,
+            "Indra provider execution error: ${safe_msg}",
+            true,
+        )
+        _ => kloks_blood.techne_contract.TechneError.with_node(
+            .ExecutionFailed,
+            node_id,
+            "Indra inference failed: ${safe_msg}",
+            err.retryable,
+        )
+    }
+}
+
+priv fn format_bounded_ranking_summary(
+    ranking: Vec<kloks_blood.indra_contract.ScoreBreakdown>,
+) -> str {
+    let limit = if ranking.len() < 3u64 { ranking.len() } else { 3u64 }
+    let out = ""
+    for i in 0..limit {
+        let r = ranking[i]
+        if i > 0u64 { out.push(";") }
+        out.push("${r.provider_id}/${r.model_id}")
+    }
+    out
+}
+
+pub fn build_indra_node_output_entries(
+    node_id: str,
+    res: kloks_blood.indra_service.IndraStructuredInferenceResult,
+    schema_opt: Option<kloks_blood.indra_contract.StructuredOutputSchema>,
+    artifact_refs: Vec<kloks_blood.techne_contract.HydraArtifactRef>,
+) -> kloks_blood.techne_adapter_registry.AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError } {
+    // Defense-in-depth: validate structured output at the Techne boundary before
+    // allowing downstream workflow nodes to consume it.
+    let validated_opt: Option<kloks_blood.indra_contract.ValidatedStructuredOutput> = match schema_opt {
+        .Some(schema) => match try kloks_blood.indra_contract.validate_structured_json_against_schema(
+            res.response.output_text,
+            schema,
+        ) {
+            .Ok(v) => .Some(v)
+            .Err(err) => fail translate_indra_error_to_techne(node_id, err)
+        }
+        .None => res.structured_output.clone()
+    }
+    let raw_out: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "output_text", value: res.response.output_text.clone() })
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "model_id", value: res.response.model_id.clone() })
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "provider_id", value: res.response.provider_id.clone() })
+    if res.response.instance_id is .Some(inst) {
+        raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "instance_id", value: inst.clone() })
+    }
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "request_id", value: res.response.request_id.clone() })
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "execution_status", value: res.response.observability.execution_status.clone() })
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "ranking_summary", value: format_bounded_ranking_summary(res.response.ranking) })
+    let obs = res.response.observability
+    raw_out.push(kloks_blood.techne_contract.KeyValueEntry {
+        key: "observability_summary"
+        value: "status=${obs.execution_status};rank=${obs.rank_position};latency_ms=${obs.observed_latency_ms};tokens=${obs.prompt_tokens}+${obs.completion_tokens};fallback=${obs.gravity_decision.fallback_used}"
+    })
+    match validated_opt {
+        .Some(vo) => {
+            raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "structured_output", value: vo.raw_json.clone() })
+            raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "result", value: vo.raw_json.clone() })
+            for i in 0..vo.fields.len() {
+                let f = vo.fields[i]
+                raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: f.name.clone(), value: f.value.clone() })
+                raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "structured.${f.name}", value: f.value.clone() })
+            }
+        }
+        .None => {
+            raw_out.push(kloks_blood.techne_contract.KeyValueEntry { key: "result", value: res.response.output_text.clone() })
+        }
+    }
+    let red = kloks_blood.techne_contract.redact_kv_entries(raw_out)
+    kloks_blood.techne_adapter_registry.AdapterExecutionOutput {
+        status: "succeeded"
+        outputs: move red.entries
+        artifact_refs: kloks_blood.techne_contract.clone_artifact_refs(artifact_refs)
+        summary: "Indra executed ${res.response.provider_id}/${res.response.model_id} (${obs.execution_status})"
+        redacted: red.redacted
+    }
+}
+
+/// Techne WorkflowNodeExecutor that delegates `indra` nodes directly to
+/// kloks_blood.indra_service.IndraService and forwards all other nodes
+/// (Ferna, Hydra, branch, capability_endpoint, etc.) to the inner executor.
+pub struct IndraAwareTechneExecutor<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    Inner: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+> {
+    pub indra: kloks_blood.indra_service.IndraService
+    pub resolver: R
+    pub transport: T
+    pub inner: Inner
+}
+
+pub fn IndraAwareTechneExecutor.new<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    Inner: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    move indra: kloks_blood.indra_service.IndraService,
+    move resolver: R,
+    move transport: T,
+    move inner: Inner,
+) -> IndraAwareTechneExecutor<R, T, Inner> {
+    IndraAwareTechneExecutor {
+        indra: move indra
+        resolver: move resolver
+        transport: move transport
+        inner: move inner
+    }
+}
+
+impl<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    Inner: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+> kloks_blood.techne_adapter_registry.WorkflowNodeExecutor for IndraAwareTechneExecutor<R, T, Inner> {
+    fn execute_node(
+        mut exec: Self,
+        ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    ) -> kloks_blood.techne_adapter_registry.AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError } {
+        let norm_kind = kloks_blood.techne_graph.normalize_node_kind(ctx.node.kind)
+        if norm_kind != TECHNE_INDRA_NODE_KIND {
+            return exec.inner.execute_node(ctx)?
+        }
+        if ctx.cancelled {
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .RunCancelled,
+                ctx.node.node_id,
+                "Execution cancelled before running Indra node '${ctx.node.node_id}'",
+                false,
+            )
+        }
+        if ctx.node.requires_confirmation && !ctx.confirmed {
+            fail kloks_blood.techne_contract.TechneError.with_node(
+                .ConfirmationRequired,
+                ctx.node.node_id,
+                "Indra node '${ctx.node.node_id}' requires explicit confirmation",
+                false,
+            )
+        }
+        let spec = resolve_indra_node_input(ctx)?
+        let (indra_req, indra_opts) = build_indra_inference_request(ctx, spec)
+        let res = match try exec.indra.infer_structured_with_transport(
+            mut exec.transport,
+            exec.resolver,
+            indra_req,
+            indra_opts,
+        ) {
+            .Ok(r) => r
+            .Err(err) => fail translate_indra_error_to_techne(ctx.node.node_id, err)
+        }
+        build_indra_node_output_entries(
+            ctx.node.node_id,
+            res,
+            spec.structured_output_schema,
+            ctx.artifact_refs,
+        )?
+    }
+}

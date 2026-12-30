@@ -35,3 +35,9 @@ Indra is KloksBLOOD's unified AI intelligence and inference-orchestration servic
 
 6. **Privacy-Safe Observability** (`indra_contract_p3.blood`, `indra_service_p2.blood`)
    - Records `IndraObservabilityRecord` with request ID, selected model/provider/instance, rank position, rationale, Gravity routing summary, latency, token usage, and estimated cost — never raw prompt text or credentials.
+
+7. **Structured Output Schema & Transport-Backed Cloud Inference** (`indra_contract_p4.blood`, `indra_contract_p5.blood`, `indra_providers_p4.blood`, `indra_providers_p5.blood`, `indra_service_p3.blood`)
+   - Extends `IndraErrorCode` with `InvalidStructuredOutput`, `InferenceTimeout`, and `Cancelled`.
+   - Adds concrete `StructuredOutputSchema` / `StructuredOutputFieldSpec` / `ValidatedStructuredOutput` contracts and a deterministic JSON object schema validator (`validate_structured_json_against_schema`) supporting strict mode, required fields, and typed field validation (`String`, `Integer`, `Number`, `Boolean`, `Object`, `Array`, `Any`).
+   - Adds `IndraService.infer_structured_with_transport<R: PandoraCredentialResolver, T: HttpTransport>` which builds real provider HTTP payloads (embedding concrete JSON Schema parameters for Gemini, OpenAI/Groq/OpenRouter, and Anthropic) over an injectable `provider_http.HttpTransport` without adding host `needs {}` effects.
+   - Note: `IndraService.infer` (the original non-transport method) and `PoseidonInstance.infer` remain synthetic/local-stub paths unless wired to a host `HttpTransport` runtime; live provider API calls are verified through `MockHttpTransport` in CI and require host-runtime sockets and live Pandora credentials at runtime.

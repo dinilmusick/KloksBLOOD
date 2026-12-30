@@ -141,12 +141,13 @@ pub fn score_model_suitability(
     let lat_eff = clamp_unit(1.0f64 - (model.avg_latency_ms.to_f64() / 10000.0f64))
     let cost_eff = clamp_unit(1.0f64 - (model.cost_per_1k_usd / 0.05f64))
     let suit = clamp_unit(quality * ev_weight * fresh_mult - deficit)
-    let rationale = "evidence=" + model.intelligence.evidence_level.label() + ";freshness=" + freshness
+    let ev_label = model.intelligence.evidence_level.label()
+    let rationale = "evidence=${ev_label};freshness=${freshness}"
     kloks_blood.indra_contract.ScoreBreakdown {
         candidate_key: model.candidate_key()
-        model_id: model.model_id
-        provider_id: model.provider_id
-        instance_id: model.instance_id
+        model_id: model.model_id.clone()
+        provider_id: model.provider_id.clone()
+        instance_id: model.instance_id.clone()
         suitability_score: suit
         deficit_penalty: deficit
         latency_efficiency: lat_eff

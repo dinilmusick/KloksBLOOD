@@ -33,6 +33,9 @@ pub enum IndraErrorCode {
     ProviderOutage
     RateLimited
     RoutingFailed
+    InvalidStructuredOutput
+    InferenceTimeout
+    Cancelled
     InternalError
 }
 
@@ -52,8 +55,8 @@ pub fn IndraError.new(
 ) -> IndraError {
     IndraError {
         code: code
-        detail: detail
-        provider_hint: provider_hint
+        detail: detail.clone()
+        provider_hint: provider_hint.clone()
         retryable: retryable
     }
 }

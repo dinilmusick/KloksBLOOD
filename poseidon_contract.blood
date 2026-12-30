@@ -39,8 +39,8 @@ pub fn PoseidonError.new(
 ) -> PoseidonError {
     PoseidonError {
         code: code
-        message: message
-        instance_id: instance_id
+        message: message.clone()
+        instance_id: instance_id.clone()
         retryable: retryable
     }
 }

@@ -1,0 +1,109 @@
+namespace kloks_blood.techne_execution
+
+// Core Synchronous & Nested Workflow Execution Loop.
+// Persists immutable definition snapshot & pinned child revisions before
+// stepping through deterministic topological order.
+
+fn has_completed_node(
+    summaries: Vec<kloks_blood.techne_contract.NodeRunSummary>,
+    node_id: str,
+) -> bool {
+    let i: u64 = 0u64
+    while i < summaries.len() {
+        if summaries[i].node_id == node_id && summaries[i].status == .Succeeded {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn record_step_failure<S: kloks_blood.techne_store.WorkflowStore>(
+    mut store: S,
+    mut run: kloks_blood.techne_contract.WorkflowRun,
+    node: kloks_blood.techne_contract.WorkflowNode,
+    err: kloks_blood.techne_contract.TechneError,
+    now_ms: u64,
+    seq: u64,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    let red_msg = kloks_blood.techne_contract.redact_techne_text(err.message)
+    run.node_summaries.push(kloks_blood.techne_contract.NodeRunSummary {
+        node_id: node.node_id.clone()
+        category: node.category
+        kind: node.kind.clone()
+        operation: node.operation.clone()
+        status: .Failed
+        attempts: 1u64
+        started_at_ms: now_ms
+        finished_at_ms: now_ms
+        outputs: Vec.new()
+        artifact_refs: Vec.new()
+        error_message: .Some(red_msg.clone())
+    })
+    run.status = .Failed
+    run.failure_message = .Some(red_msg.clone())
+    run.updated_at_ms = now_ms
+    run.finished_at_ms = .Some(now_ms)
+    record_history_event(mut store, run, "node_failed", .Some(node.node_id.clone()), red_msg, now_ms, seq)?
+    store.save_run(kloks_blood.techne_store.clone_workflow_run(run))?
+}
+
+pub fn run_topological_steps<S: kloks_blood.techne_store.WorkflowStore, E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut store: S,
+    registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry,
+    mut executor: E,
+    move run: kloks_blood.techne_contract.WorkflowRun,
+    topo: Vec<str>,
+    req: WorkflowExecuteRequest,
+) -> kloks_blood.techne_contract.WorkflowRun fails { kloks_blood.techne_contract.TechneError } {
+    let seq: u64 = 1u64
+    let i: u64 = 0u64
+    while i < topo.len() {
+        let node_id = topo[i]
+        if has_completed_node(run.node_summaries, node_id) {
+            i = i + 1u64
+            continue
+        }
+        let idx = match kloks_blood.techne_graph.find_node_index(run.definition_snapshot, node_id) {
+            .Some(k) => k
+            .None => fail kloks_blood.techne_contract.TechneError.with_node(.MissingNodeOrEdge, "node missing from snapshot", node_id, false)
+        }
+        let node = kloks_blood.techne_contract.clone_workflow_node(run.definition_snapshot.nodes[idx])
+        let node_inputs = build_node_inputs(run.definition_snapshot, node, run.inputs, run.node_summaries)?
+        let step_err: Option<kloks_blood.techne_contract.TechneError> = .None
+        let summary_opt: Option<kloks_blood.techne_contract.NodeRunSummary> = try {
+            .Some(execute_single_node(mut store, registry, mut executor, mut run, node, node_inputs, req, seq)?)
+        } catch {
+            e => {
+                step_err = .Some(e)
+                .None
+            }
+        }
+        match summary_opt {
+            .Some(summary) => {
+                run.outputs = kloks_blood.techne_contract.clone_kv_vec(summary.outputs)
+                run.node_summaries.push(summary)
+                run.updated_at_ms = req.now_ms
+                save_bounded_checkpoint(mut store, run, node_id, req.now_ms, seq)?
+                record_history_event(mut store, run, "node_completed", .Some(node_id.clone()), "node succeeded", req.now_ms, seq)?
+                store.save_run(kloks_blood.techne_store.clone_workflow_run(run))?
+            }
+            .None => {
+                let err = match step_err {
+                    .Some(e) => e
+                    .None => kloks_blood.techne_contract.TechneError.with_node(.ExecutionFailed, "node failed", node_id, false)
+                }
+                record_step_failure(mut store, mut run, node, err, req.now_ms, seq)?
+                fail err
+            }
+        }
+        seq = seq + 1u64
+        i = i + 1u64
+    }
+    run.status = .Completed
+    run.updated_at_ms = req.now_ms
+    run.finished_at_ms = .Some(req.now_ms)
+    record_history_event(mut store, run, "run_completed", .None, "workflow completed", req.now_ms, seq)?
+    store.save_run(kloks_blood.techne_store.clone_workflow_run(run))?
+    run
+}

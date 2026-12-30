@@ -1,0 +1,173 @@
+namespace kloks_blood.techne_contract
+
+// Techne Contract Part 4: Deep-Clone Helpers and Redaction/Bounding Utilities.
+
+pub fn clone_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(v) => .Some(v.clone())
+        .None => .None
+    }
+}
+
+pub fn clone_kv_vec(items: Vec<KeyValueEntry>) -> Vec<KeyValueEntry> {
+    let out: Vec<KeyValueEntry> = Vec.new()
+    for i in 0..items.len() {
+        out.push(KeyValueEntry {
+            key: items[i].key.clone()
+            value: items[i].value.clone()
+        })
+    }
+    move out
+}
+
+pub fn clone_str_vec(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..items.len() {
+        out.push(items[i].clone())
+    }
+    move out
+}
+
+pub fn clone_port_specs(items: Vec<TypedPortSpec>) -> Vec<TypedPortSpec> {
+    let out: Vec<TypedPortSpec> = Vec.new()
+    for i in 0..items.len() {
+        out.push(TypedPortSpec {
+            name: items[i].name.clone()
+            value_type: items[i].value_type
+            required: items[i].required
+            default_value: clone_opt_str(items[i].default_value)
+        })
+    }
+    move out
+}
+
+pub fn clone_port_mappings(items: Vec<PortMapping>) -> Vec<PortMapping> {
+    let out: Vec<PortMapping> = Vec.new()
+    for i in 0..items.len() {
+        out.push(PortMapping {
+            source_field: items[i].source_field.clone()
+            target_field: items[i].target_field.clone()
+            expected_type: items[i].expected_type
+            default_value: clone_opt_str(items[i].default_value)
+        })
+    }
+    move out
+}
+
+pub fn clone_workflow_node(n: WorkflowNode) -> WorkflowNode {
+    WorkflowNode {
+        node_id: n.node_id.clone()
+        category: n.category
+        kind: n.kind.clone()
+        operation: n.operation.clone()
+        config: clone_kv_vec(n.config)
+        input_ports: clone_port_specs(n.input_ports)
+        output_ports: clone_port_specs(n.output_ports)
+        target_workflow_id: clone_opt_str(n.target_workflow_id)
+        pinned_revision: n.pinned_revision
+        input_mappings: clone_port_mappings(n.input_mappings)
+        output_mappings: clone_port_mappings(n.output_mappings)
+        timeout_ms: n.timeout_ms
+        retry_policy: n.retry_policy
+        requires_confirmation: n.requires_confirmation
+        placement_mode: n.placement_mode
+    }
+}
+
+pub fn clone_workflow_edge(e: WorkflowEdge) -> WorkflowEdge {
+    WorkflowEdge {
+        edge_id: e.edge_id.clone()
+        source_node: e.source_node.clone()
+        source_port: e.source_port.clone()
+        target_node: e.target_node.clone()
+        target_port: e.target_port.clone()
+        target_field: e.target_field.clone()
+        merge_strategy: e.merge_strategy
+    }
+}
+
+pub fn clone_workflow_definition(def: WorkflowDefinition) -> WorkflowDefinition {
+    let nodes: Vec<WorkflowNode> = Vec.new()
+    for i in 0..def.nodes.len() {
+        nodes.push(clone_workflow_node(def.nodes[i]))
+    }
+    let edges: Vec<WorkflowEdge> = Vec.new()
+    for i in 0..def.edges.len() {
+        edges.push(clone_workflow_edge(def.edges[i]))
+    }
+    WorkflowDefinition {
+        contract_version: def.contract_version.clone()
+        workflow_id: def.workflow_id.clone()
+        owner_id: def.owner_id.clone()
+        name: def.name.clone()
+        description: def.description.clone()
+        kind: def.kind
+        scope: def.scope
+        status: def.status
+        revision: def.revision
+        tags: clone_str_vec(def.tags)
+        inputs: clone_port_specs(def.inputs)
+        outputs: clone_port_specs(def.outputs)
+        nodes: move nodes
+        edges: move edges
+        policy: def.policy
+        created_at_ms: def.created_at_ms
+        updated_at_ms: def.updated_at_ms
+        expires_at_ms: def.expires_at_ms
+    }
+}
+
+pub fn clone_artifact_refs(items: Vec<HydraArtifactRef>) -> Vec<HydraArtifactRef> {
+    let out: Vec<HydraArtifactRef> = Vec.new()
+    for i in 0..items.len() {
+        out.push(HydraArtifactRef {
+            folder_id: items[i].folder_id.clone()
+            asset_id: items[i].asset_id.clone()
+            checksum: items[i].checksum.clone()
+            size_bytes: items[i].size_bytes
+        })
+    }
+    move out
+}
+
+pub struct RedactionResult {
+    pub entries: Vec<KeyValueEntry>
+    pub redacted: bool
+}
+
+pub fn redact_kv_entries(entries: Vec<KeyValueEntry>) -> RedactionResult {
+    let out: Vec<KeyValueEntry> = Vec.new()
+    let did_redact = false
+    for i in 0..entries.len() {
+        let k = entries[i].key.clone()
+        let v = entries[i].value.clone()
+        if is_secret_config_key(k) || contains_embedded_secret_value(v) {
+            did_redact = true
+            out.push(KeyValueEntry { key: move k, value: "[REDACTED]" })
+        } else {
+            let cleaned = redact_techne_text(v)
+            if cleaned != entries[i].value {
+                did_redact = true
+            }
+            out.push(KeyValueEntry { key: move k, value: move cleaned })
+        }
+    }
+    RedactionResult { entries: move out, redacted: did_redact }
+}
+
+pub fn estimate_kv_bytes(entries: Vec<KeyValueEntry>) -> u64 {
+    let total: u64 = 2u64
+    for i in 0..entries.len() {
+        total += entries[i].key.len() + entries[i].value.len() + 6u64
+    }
+    total
+}
+
+pub fn find_kv_value(entries: Vec<KeyValueEntry>, key: str) -> Option<str> {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].value.clone())
+        }
+    }
+    .None
+}

@@ -40,7 +40,7 @@ pub fn PoseidonInstance.delegate_offline_job(
     if !kloks_blood.poseidon_contract.is_valid_karma_offline_op(job.job_operation) {
         fail kloks_blood.poseidon_contract.PoseidonError.new(.InvalidRequest, "Only offline model conversion, quantization, or export jobs may delegate to Karma", .Some(inst.instance_id.clone()), false)
     }
-    inst.karma_jobs.push(job)
+    inst.karma_jobs.push(job.clone())
     ()
 }
 
@@ -50,13 +50,13 @@ priv fn validate_model_capabilities(
     req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
 ) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
     if req.stream && !caps.supports_streaming {
-        fail kloks_blood.poseidon_contract.PoseidonError.new(.CapabilityUnsupported, "Local model does not support streaming", .Some(instance_id), false)
+        fail kloks_blood.poseidon_contract.PoseidonError.new(.CapabilityUnsupported, "Local model does not support streaming", .Some(instance_id.clone()), false)
     }
     if req.require_tool_calling && !caps.supports_tool_calling {
-        fail kloks_blood.poseidon_contract.PoseidonError.new(.CapabilityUnsupported, "Local model does not support tool calling", .Some(instance_id), false)
+        fail kloks_blood.poseidon_contract.PoseidonError.new(.CapabilityUnsupported, "Local model does not support tool calling", .Some(instance_id.clone()), false)
     }
     if req.require_structured_output && !caps.supports_structured_output {
-        fail kloks_blood.poseidon_contract.PoseidonError.new(.CapabilityUnsupported, "Local model does not support structured output", .Some(instance_id), false)
+        fail kloks_blood.poseidon_contract.PoseidonError.new(.CapabilityUnsupported, "Local model does not support structured output", .Some(instance_id.clone()), false)
     }
     ()
 }
@@ -69,7 +69,7 @@ priv fn build_local_chunks(
     if stream {
         chunks.push(kloks_blood.poseidon_contract.PoseidonStreamChunk {
             chunk_index: 0u64
-            delta_text: output_text
+            delta_text: output_text.clone()
             is_final: true
         })
     }
@@ -107,13 +107,13 @@ pub fn PoseidonInstance.infer(
             fail kloks_blood.poseidon_contract.PoseidonError.new(.ModelNotLoaded, "Requested local model is not loaded", .Some(inst.instance_id.clone()), true)
         }
         validate_model_capabilities(inst.instance_id.clone(), inst.models[idx].capabilities, req)?
-        let out = "poseidon[" + inst.instance_id + "/" + inst.models[idx].model_id + "]: completed"
+        let out = "poseidon[${inst.instance_id}/${inst.models[idx].model_id}]: completed"
         let chunks = build_local_chunks(req.stream, out.clone())
         let comp_tokens = if req.max_tokens < 64u64 { req.max_tokens } else { 64u64 }
         let lat = kloks_blood.poseidon_runtime.estimate_local_latency_ms(comp_tokens, inst.models[idx].avg_tokens_per_sec, inst.utilization.queue_depth)
         inst.request_audit_ids.push(req.request_id.clone())
         return kloks_blood.poseidon_contract.PoseidonInferenceResponse {
-            request_id: req.request_id
+            request_id: req.request_id.clone()
             instance_id: inst.instance_id.clone()
             model_id: inst.models[idx].model_id.clone()
             runtime: inst.runtime

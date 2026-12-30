@@ -103,8 +103,8 @@ pub fn PoseidonAuthPolicy.token_protected(
 ) -> PoseidonAuthPolicy {
     PoseidonAuthPolicy {
         require_token: true
-        expected_token_digest: token_digest
-        allowed_callers: move allowed_callers
+        expected_token_digest: token_digest.clone()
+        allowed_callers: allowed_callers.clone()
         allow_unauthenticated_local: false
     }
 }
@@ -130,11 +130,11 @@ pub fn PoseidonKarmaJobSpec.new(
     hydra_output_uri: Option<str>,
 ) -> PoseidonKarmaJobSpec {
     PoseidonKarmaJobSpec {
-        karma_job_id: karma_job_id
-        job_operation: job_operation
-        source_model_id: source_model_id
-        target_quantization: target_quantization
-        hydra_output_uri: hydra_output_uri
+        karma_job_id: karma_job_id.clone()
+        job_operation: job_operation.clone()
+        source_model_id: source_model_id.clone()
+        target_quantization: target_quantization.clone()
+        hydra_output_uri: hydra_output_uri.clone()
         karma_contract_version: kloks_blood.karma_contract.KARMA_ENGINE_CONTRACT_VERSION
     }
 }

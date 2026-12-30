@@ -28,13 +28,13 @@ pub fn make_cloud_provider(
     scope: str,
 ) -> RegisteredProvider {
     let scopes: Vec<str> = Vec.new()
-    scopes.push(scope)
+    scopes.push(scope.clone())
     RegisteredProvider {
-        provider_id: provider_id
-        display_name: display_name
+        provider_id: provider_id.clone()
+        display_name: display_name.clone()
         kind: kind
         role: role
-        endpoint_url: endpoint_url
+        endpoint_url: endpoint_url.clone()
         requires_pandora_auth: true
         required_scopes: move scopes
         healthy: true
@@ -83,11 +83,11 @@ pub fn IndraProviderRegistry.register_provider(
 ) -> () {
     for i in 0..reg.providers.len() {
         if reg.providers[i].provider_id == provider.provider_id {
-            reg.providers[i] = provider
+            reg.providers[i] = provider.clone()
             return ()
         }
     }
-    reg.providers.push(provider)
+    reg.providers.push(provider.clone())
     ()
 }
 
@@ -125,7 +125,7 @@ pub fn IndraProviderRegistry.register_cloud_model(
     mut reg: IndraProviderRegistry,
     model: kloks_blood.indra_contract.IndraModelRecord,
 ) -> () {
-    reg.cloud_models.push(model)
+    reg.cloud_models.push(model.clone())
     ()
 }
 

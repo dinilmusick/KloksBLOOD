@@ -56,7 +56,7 @@ priv fn translate_poseidon_model(
         model_id: m.model_id.clone()
         provider_id: "poseidon"
         provider_kind: .LocalPoseidon
-        instance_id: .Some(instance_id)
+        instance_id: .Some(instance_id.clone())
         model_family: m.model_family.clone()
         category: infer_poseidon_category(m.capabilities)
         role: .Dual
@@ -88,7 +88,7 @@ pub fn translate_poseidon_snapshot(
     for i in 0..snap.models.len() {
         out.push(translate_poseidon_model(
             snap.models[i],
-            snap.instance.instance_id.clone(),
+            snap.instance.instance_id,
             inst_healthy,
             snap.instance.utilization.queue_depth,
             now_ms,

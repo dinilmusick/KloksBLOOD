@@ -1,0 +1,183 @@
+namespace kloks_blood.techne_contract
+
+// Techne Workflow Service (techne.v1) — Canonical Versioned Contracts, Enums,
+// Limits, Error Types, and Secret Detection/Redaction Helpers.
+
+pub const TECHNE_CONTRACT_VERSION: str = "techne.v1"
+pub const TECHNE_DISTRIBUTED_PROTOCOL: str = "techne-workflow-execution-v1"
+pub const TECHNE_ADAPTER_CONTRACT_VERSION: u64 = 1u64
+
+pub const TECHNE_MAX_NODES: u64 = 64u64
+pub const TECHNE_MAX_EDGES: u64 = 128u64
+pub const TECHNE_MAX_FAN_OUT: u64 = 16u64
+pub const TECHNE_MAX_TOTAL_EXECUTION_NODES: u64 = 256u64
+pub const TECHNE_DEFAULT_MAX_NESTING_DEPTH: u64 = 4u64
+pub const TECHNE_HARD_MAX_NESTING_DEPTH: u64 = 8u64
+pub const TECHNE_DEFAULT_NODE_TIMEOUT_MS: u64 = 30000u64
+pub const TECHNE_DEFAULT_RUN_TIMEOUT_MS: u64 = 120000u64
+pub const TECHNE_TEMPORARY_RETENTION_MS: u64 = 86400000u64
+pub const TECHNE_MAX_CHECKPOINT_BYTES: u64 = 16384u64
+pub const TECHNE_MAX_ENVELOPE_INPUT_BYTES: u64 = 32768u64
+pub const TECHNE_MAX_RECEIPT_BYTES: u64 = 49152u64
+pub const TECHNE_DEFAULT_LEASE_MS: u64 = 60000u64
+pub const TECHNE_MIN_LEASE_MS: u64 = 10000u64
+pub const TECHNE_MAX_LEASE_MS: u64 = 900000u64
+pub const TECHNE_DEFAULT_MAX_ATTEMPTS: u64 = 2u64
+pub const TECHNE_MAX_ALLOWED_ATTEMPTS: u64 = 5u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TechneErrorCode {
+    InvalidDefinition
+    GraphCycleDetected
+    TransitiveCycleDetected
+    IncompatiblePorts
+    MissingNodeOrEdge
+    UnsupportedAdapter
+    UnsupportedOperation
+    SecretViolation
+    ResourceLimitExceeded
+    Unauthorized
+    OwnerMismatch
+    NotFound
+    RevisionConflict
+    WorkflowExpired
+    InvalidLifecycleTransition
+    RunCancelled
+    ExecutionFailed
+    InvalidStructuredOutput
+    NonIdempotentRetryBlocked
+    ConfirmationRequired
+    LeaseConflict
+    StaleFencingToken
+    StaleReceipt
+    PersistenceFailure
+    DispatchFailed
+}
+
+@derive(Show, std.Json)
+pub struct TechneError {
+    pub code: TechneErrorCode
+    pub message: str
+    pub node_id: Option<str>
+    pub retryable: bool
+}
+
+pub fn TechneError.new(code: TechneErrorCode, message: str, retryable: bool) -> TechneError {
+    TechneError {
+        code: code
+        message: redact_techne_text(message)
+        node_id: .None
+        retryable: retryable
+    }
+}
+
+pub fn TechneError.with_node(
+    code: TechneErrorCode,
+    node_id: str,
+    message: str,
+    retryable: bool,
+) -> TechneError {
+    TechneError {
+        code: code
+        message: redact_techne_text(message)
+        node_id: .Some(node_id.clone())
+        retryable: retryable
+    }
+}
+
+pub fn redact_techne_text(raw: str) -> str {
+    kloks_blood.karma_contract.redact_sensitive_text(raw)
+}
+
+pub fn is_secret_config_key(key: str) -> bool {
+    let lower = key.trim().lower()
+    if lower == "secret_ref" || lower == "credential_ref" || lower == "auth_ref" || lower == "grant_id" {
+        return false
+    }
+    kloks_blood.ferna_contract.is_forbidden_secret_key(key)
+}
+
+pub fn contains_embedded_secret_value(value: str) -> bool {
+    kloks_blood.ferna_contract.contains_embedded_secret(value)
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WorkflowKind {
+    Temporary
+    Saved
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WorkflowScopeKind {
+    Temporary
+    Reusable
+    GoalInstance
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WorkflowStatus {
+    Draft
+    Active
+    Deprecated
+    Expired
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WorkflowRunStatus {
+    Queued
+    Running
+    Completed
+    Failed
+    Blocked
+    Cancelled
+    Expired
+}
+
+pub fn WorkflowRunStatus.is_terminal(s: WorkflowRunStatus) -> bool {
+    match s {
+        .Completed | .Failed | .Cancelled | .Expired => true
+        _ => false
+    }
+}
+
+pub fn WorkflowRunStatus.can_transition_to(from: WorkflowRunStatus, to: WorkflowRunStatus) -> bool {
+    match from {
+        .Queued => to == .Running || to == .Cancelled || to == .Expired || to == .Failed
+        .Running => to == .Completed || to == .Failed || to == .Blocked || to == .Cancelled
+        .Blocked => to == .Running || to == .Cancelled || to == .Failed || to == .Expired
+        _ => false
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum NodeExecutionStatus {
+    Pending
+    Running
+    Succeeded
+    Failed
+    Skipped
+    Cancelled
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ModuleCategory {
+    Techne
+    Neura
+    Hydra
+    Ferna
+    Terra
+    Agora
+    Indra
+}
+
+pub fn ModuleCategory.canonical_name(c: ModuleCategory) -> str {
+    match c {
+        .Techne => "techne"
+        .Neura => "neura"
+        .Hydra => "hydra"
+        .Ferna => "ferna"
+        .Terra => "terra"
+        .Agora => "agora"
+        .Indra => "indra"
+    }
+}

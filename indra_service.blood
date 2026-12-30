@@ -44,7 +44,7 @@ pub fn IndraService.register_poseidon_instance(
     mut svc: IndraService,
     inst: kloks_blood.poseidon_service.PoseidonInstance,
 ) -> () fails { kloks_blood.poseidon_contract.PoseidonError } {
-    svc.poseidon_cluster.register_instance(inst)
+    svc.poseidon_cluster.register_instance(inst)?
 }
 
 /// Discovers the unified model catalogue across all cloud providers

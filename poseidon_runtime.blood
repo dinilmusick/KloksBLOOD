@@ -137,7 +137,7 @@ pub fn validate_hardware_fit(
         fail kloks_blood.poseidon_contract.PoseidonError.new(
             .InsufficientMemory,
             "Insufficient free system RAM to load local model",
-            .Some(instance_id),
+            .Some(instance_id.clone()),
             true,
         )
     }
@@ -145,7 +145,7 @@ pub fn validate_hardware_fit(
         fail kloks_blood.poseidon_contract.PoseidonError.new(
             .InsufficientVram,
             "Insufficient free GPU VRAM to load local model",
-            .Some(instance_id),
+            .Some(instance_id.clone()),
             true,
         )
     }

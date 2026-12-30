@@ -1,0 +1,197 @@
+namespace kloks_blood.techne_execution
+
+// Workflow Execute Entrypoint, Resume from Checkpoint, Rerun, and Cancellation
+// with Nested Child Run Propagation.
+
+pub fn execute_workflow_pinned<S: kloks_blood.techne_store.WorkflowStore, E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut store: S,
+    registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry,
+    mut executor: E,
+    req: WorkflowExecuteRequest,
+    pinned_rev: Option<u64>,
+) -> kloks_blood.techne_contract.WorkflowRun fails { kloks_blood.techne_contract.TechneError } {
+    let found = match pinned_rev {
+        .Some(rev) => store.get_definition_revision(req.workflow_id, rev)?
+        .None => store.get_definition(req.workflow_id)?
+    }
+    let def = match found {
+        .Some(d) => d
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "workflow definition not found", false)
+    }
+    if def.owner_id != req.owner_id && def.scope != .Reusable {
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "workflow belongs to another owner", false)
+    }
+    if kloks_blood.techne_contract.WorkflowDefinition.is_expired(def, req.now_ms) {
+        fail kloks_blood.techne_contract.TechneError.new(.WorkflowExpired, "temporary workflow expired", false)
+    }
+    let validation = kloks_blood.techne_graph.validate_workflow_definition(def)
+    if !validation.valid {
+        let msg = if validation.errors.len() > 0 { validation.errors[0].message } else { "workflow validation failed" }
+        let code: kloks_blood.techne_contract.TechneErrorCode = if validation.errors.len() > 0u64 { validation.errors[0].code } else { .InvalidDefinition }
+        fail kloks_blood.techne_contract.TechneError.new(code, msg, false)
+    }
+    let nested = kloks_blood.techne_composition.resolve_and_validate_nested(store, def, req.owner_id, req.now_ms)?
+    let run = kloks_blood.techne_contract.WorkflowRun {
+        run_id: req.run_id.clone()
+        workflow_id: def.workflow_id.clone()
+        workflow_revision: def.revision
+        owner_id: req.owner_id.clone()
+        status: .Running
+        definition_snapshot: kloks_blood.techne_contract.clone_workflow_definition(def)
+        pinned_children: nested.pinned_children
+        inputs: kloks_blood.techne_contract.clone_kv_vec(req.inputs)
+        outputs: Vec.new()
+        node_summaries: Vec.new()
+        provenance: Vec.new()
+        child_run_ids: Vec.new()
+        parent_run_id: kloks_blood.techne_contract.clone_opt_str(req.parent_run_id)
+        failure_message: .None
+        started_at_ms: req.now_ms
+        updated_at_ms: req.now_ms
+        finished_at_ms: .None
+    }
+    store.save_run(kloks_blood.techne_store.clone_workflow_run(run))?
+    record_history_event(mut store, run, "run_started", .None, "workflow execution started", req.now_ms, 0u64)?
+    run_topological_steps(mut store, registry, mut executor, move run, validation.topological_order, req)?
+}
+
+pub fn resume_workflow_run<S: kloks_blood.techne_store.WorkflowStore, E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut store: S,
+    registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry,
+    mut executor: E,
+    run_id: str,
+    owner_id: str,
+    confirmed: bool,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowRun fails { kloks_blood.techne_contract.TechneError } {
+    let run = match store.get_run(run_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "run not found for resume", false)
+    }
+    if run.owner_id != owner_id {
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "run belongs to another owner", false)
+    }
+    if run.status == .Completed || run.status == .Cancelled {
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidLifecycleTransition, "cannot resume terminal completed or cancelled run", false)
+    }
+    let validation = kloks_blood.techne_graph.validate_workflow_definition(run.definition_snapshot)
+    if !validation.valid {
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "run snapshot failed validation", false)
+    }
+    let cloned_all = kloks_blood.techne_store.clone_node_summaries(run.node_summaries)
+    let kept_summaries: Vec<kloks_blood.techne_contract.NodeRunSummary> = Vec.new()
+    let i: u64 = 0u64
+    while i < cloned_all.len() {
+        if cloned_all[i].status == .Succeeded {
+            let s = cloned_all[i]
+            kept_summaries.push(kloks_blood.techne_contract.NodeRunSummary {
+                node_id: s.node_id.clone()
+                category: s.category
+                kind: s.kind.clone()
+                operation: s.operation.clone()
+                status: s.status
+                attempts: s.attempts
+                started_at_ms: s.started_at_ms
+                finished_at_ms: s.finished_at_ms
+                outputs: kloks_blood.techne_contract.clone_kv_vec(s.outputs)
+                artifact_refs: kloks_blood.techne_contract.clone_artifact_refs(s.artifact_refs)
+                error_message: kloks_blood.techne_contract.clone_opt_str(s.error_message)
+            })
+        }
+        i = i + 1u64
+    }
+    run.node_summaries = kept_summaries
+    run.status = .Running
+    run.failure_message = .None
+    run.finished_at_ms = .None
+    run.updated_at_ms = now_ms
+    store.save_run(kloks_blood.techne_store.clone_workflow_run(run))?
+    record_history_event(mut store, run, "run_resumed", .None, "resuming from last checkpoint", now_ms, 900u64)?
+    let req = WorkflowExecuteRequest {
+        run_id: run.run_id.clone()
+        workflow_id: run.workflow_id.clone()
+        owner_id: owner_id.clone()
+        inputs: kloks_blood.techne_contract.clone_kv_vec(run.inputs)
+        confirmed: confirmed
+        now_ms: now_ms
+        credential_ref: .None
+        parent_run_id: kloks_blood.techne_contract.clone_opt_str(run.parent_run_id)
+        nesting_depth: 0u64
+    }
+    run_topological_steps(mut store, registry, mut executor, move run, validation.topological_order, req)?
+}
+
+pub fn rerun_workflow_run<S: kloks_blood.techne_store.WorkflowStore, E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor>(
+    mut store: S,
+    registry: kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry,
+    mut executor: E,
+    prior_run_id: str,
+    new_run_id: str,
+    owner_id: str,
+    confirmed: bool,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowRun fails { kloks_blood.techne_contract.TechneError } {
+    let prior = match store.get_run(prior_run_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "prior run not found for rerun", false)
+    }
+    if prior.owner_id != owner_id {
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "prior run belongs to another owner", false)
+    }
+    let req = WorkflowExecuteRequest {
+        run_id: new_run_id.clone()
+        workflow_id: prior.workflow_id.clone()
+        owner_id: owner_id.clone()
+        inputs: kloks_blood.techne_contract.clone_kv_vec(prior.inputs)
+        confirmed: confirmed
+        now_ms: now_ms
+        credential_ref: .None
+        parent_run_id: .None
+        nesting_depth: 0u64
+    }
+    execute_workflow_pinned(mut store, registry, mut executor, req, .Some(prior.workflow_revision))?
+}
+
+pub fn cancel_workflow_run<S: kloks_blood.techne_store.WorkflowStore>(
+    mut store: S,
+    run_id: str,
+    owner_id: str,
+    reason: str,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowRun fails { kloks_blood.techne_contract.TechneError } {
+    let run = match store.get_run(run_id)? {
+        .Some(r) => r
+        .None => fail kloks_blood.techne_contract.TechneError.new(.NotFound, "run not found for cancellation", false)
+    }
+    if run.owner_id != owner_id {
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "run belongs to another owner", false)
+    }
+    if run.status == .Cancelled {
+        return run
+    }
+    if !kloks_blood.techne_contract.WorkflowRunStatus.can_transition_to(run.status, .Cancelled) {
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidLifecycleTransition, "cannot cancel completed or failed run", false)
+    }
+    run.status = .Cancelled
+    run.failure_message = .Some(kloks_blood.techne_contract.redact_techne_text(reason))
+    run.updated_at_ms = now_ms
+    run.finished_at_ms = .Some(now_ms)
+    store.save_run(kloks_blood.techne_store.clone_workflow_run(run))?
+    record_history_event(mut store, run, "run_cancelled", .None, reason, now_ms, 950u64)?
+    let i: u64 = 0u64
+    while i < run.child_run_ids.len() {
+        let _child = try {
+            cancel_workflow_run(mut store, run.child_run_ids[i], owner_id, "parent run cancelled", now_ms)?
+        } catch {
+            e => {
+                if e.code == .NotFound || e.code == .InvalidLifecycleTransition {
+                    kloks_blood.techne_store.clone_workflow_run(run)
+                } else {
+                    fail e
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    run
+}

@@ -1,0 +1,52 @@
+namespace kloks_blood.techne_property_tests
+
+// Techne Property-Based Test Suite (`std.Tape` with shrinking across seeds).
+
+test "property: techne lease clamping stays within min and max bounds" (seed: u64, mut random: std.Tape) {
+    let raw = random.pick(2000000u64)
+    let clamped = kloks_blood.techne_dispatch.clamp_lease_duration_ms(raw)
+    assert clamped >= kloks_blood.techne_contract.TECHNE_MIN_LEASE_MS
+    assert clamped <= kloks_blood.techne_contract.TECHNE_MAX_LEASE_MS
+}
+
+test "property: techne idempotency keys are deterministic and distinct across attempts" (seed: u64, mut random: std.Tape) {
+    let run_num = random.pick(10000u64)
+    let chunk_num = random.pick(100u64)
+    let attempt = random.pick(50u64) + 1u64
+    let run_id = "run-${run_num}"
+    let chunk_id = "chunk-${chunk_num}"
+    let l1 = kloks_blood.techne_dispatch.make_logical_idempotency_key(run_id, chunk_id)
+    let l2 = kloks_blood.techne_dispatch.make_logical_idempotency_key(run_id, chunk_id)
+    assert l1 == l2
+    let a1 = kloks_blood.techne_dispatch.make_attempt_idempotency_key(run_id, chunk_id, attempt)
+    let a2 = kloks_blood.techne_dispatch.make_attempt_idempotency_key(run_id, chunk_id, attempt + 1u64)
+    assert a1 != a2
+}
+
+test "property: techne fan-in merge strategies honor last-writer, first-writer, and collect-list" (seed: u64, mut random: std.Tape) {
+    let a = "v${random.pick(1000u64)}"
+    let b = "v${random.pick(1000u64)}"
+    let last_w = kloks_blood.techne_execution.merge_fan_in_value(.Some(a.clone()), b, .MergeLastWins, "n1")?
+    assert last_w == b
+    let first_w = kloks_blood.techne_execution.merge_fan_in_value(.Some(a.clone()), b, .MergeFirstWins, "n1")?
+    assert first_w == a
+    let collected = kloks_blood.techne_execution.merge_fan_in_value(.Some(a.clone()), b, .CollectList, "n1")?
+    assert collected == "${a},${b}"
+}
+
+test "property: techne secret redaction scrubs bearer tokens and secret keys" (seed: u64, mut random: std.Tape) {
+    let suffix = random.pick(999999u64)
+    let entries: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    entries.push(kloks_blood.techne_contract.KeyValueEntry {
+        key: "api_key"
+        value: "sk-live-${suffix}"
+    })
+    entries.push(kloks_blood.techne_contract.KeyValueEntry {
+        key: "safe_note"
+        value: "value-${suffix}"
+    })
+    let red = kloks_blood.techne_contract.redact_kv_entries(entries)
+    assert red.redacted
+    assert red.entries[0].value == "[REDACTED]"
+    assert red.entries[1].value == "value-${suffix}"
+}

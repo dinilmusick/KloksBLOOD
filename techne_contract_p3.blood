@@ -1,0 +1,163 @@
+namespace kloks_blood.techne_contract
+
+// Techne Contract Part 3: WorkflowDefinition, Validation Results, Runs,
+// Checkpoints, Receipts, Provenance, History, and External Service References.
+
+@derive(Show, std.Json)
+pub struct WorkflowDefinition {
+    pub contract_version: str
+    pub workflow_id: str
+    pub owner_id: str
+    pub name: str
+    pub description: str
+    pub kind: WorkflowKind
+    pub scope: WorkflowScopeKind
+    pub status: WorkflowStatus
+    pub revision: u64
+    pub tags: Vec<str>
+    pub inputs: Vec<TypedPortSpec>
+    pub outputs: Vec<TypedPortSpec>
+    pub nodes: Vec<WorkflowNode>
+    pub edges: Vec<WorkflowEdge>
+    pub policy: WorkflowPolicy
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub expires_at_ms: Option<u64>
+}
+
+pub fn WorkflowDefinition.is_expired(def: WorkflowDefinition, now_ms: u64) -> bool {
+    if def.kind != .Temporary {
+        return false
+    }
+    match def.expires_at_ms {
+        .Some(exp) => now_ms >= exp
+        .None => false
+    }
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowValidationDiagnostic {
+    pub code: TechneErrorCode
+    pub node_id: Option<str>
+    pub message: str
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowValidationResult {
+    pub valid: bool
+    pub errors: Vec<WorkflowValidationDiagnostic>
+    pub warnings: Vec<str>
+    pub topological_order: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct CredentialGrantRef {
+    pub grant_id: str
+    pub account_id: str
+    pub provider: str
+    pub scopes: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct HydraArtifactRef {
+    pub folder_id: str
+    pub asset_id: str
+    pub checksum: str
+    pub size_bytes: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowCallProvenance {
+    pub caller_workflow_id: str
+    pub caller_run_id: str
+    pub caller_node_id: str
+    pub callee_workflow_id: str
+    pub callee_revision: u64
+    pub depth: u64
+}
+
+@derive(Show, std.Json)
+pub struct PinnedChildRevision {
+    pub workflow_id: str
+    pub revision: u64
+}
+
+@derive(Show, std.Json)
+pub struct NodeRunSummary {
+    pub node_id: str
+    pub category: ModuleCategory
+    pub kind: str
+    pub operation: str
+    pub status: NodeExecutionStatus
+    pub attempts: u64
+    pub started_at_ms: u64
+    pub finished_at_ms: u64
+    pub outputs: Vec<KeyValueEntry>
+    pub artifact_refs: Vec<HydraArtifactRef>
+    pub error_message: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowCheckpoint {
+    pub checkpoint_id: str
+    pub run_id: str
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub owner_id: str
+    pub last_completed_node_id: str
+    pub completed_nodes: Vec<str>
+    pub state_entries: Vec<KeyValueEntry>
+    pub redacted: bool
+    pub payload_bytes: u64
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowReceipt {
+    pub receipt_id: str
+    pub run_id: str
+    pub chunk_id: str
+    pub dispatch_id: str
+    pub worker_id: str
+    pub fencing_token: u64
+    pub attempt: u64
+    pub status: DispatchStatus
+    pub outputs: Vec<KeyValueEntry>
+    pub artifact_refs: Vec<HydraArtifactRef>
+    pub summary: str
+    pub redacted: bool
+    pub recorded_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowRun {
+    pub run_id: str
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub owner_id: str
+    pub status: WorkflowRunStatus
+    pub definition_snapshot: WorkflowDefinition
+    pub pinned_children: Vec<PinnedChildRevision>
+    pub inputs: Vec<KeyValueEntry>
+    pub outputs: Vec<KeyValueEntry>
+    pub node_summaries: Vec<NodeRunSummary>
+    pub provenance: Vec<WorkflowCallProvenance>
+    pub child_run_ids: Vec<str>
+    pub parent_run_id: Option<str>
+    pub failure_message: Option<str>
+    pub started_at_ms: u64
+    pub updated_at_ms: u64
+    pub finished_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowHistoryEntry {
+    pub entry_id: str
+    pub run_id: str
+    pub workflow_id: str
+    pub owner_id: str
+    pub event_type: str
+    pub node_id: Option<str>
+    pub detail: str
+    pub timestamp_ms: u64
+}
