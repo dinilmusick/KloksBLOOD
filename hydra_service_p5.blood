@@ -112,12 +112,12 @@ pub fn HydraService.select_storage_resource<
     for c in eligible {
         if c.candidate_id == winner.id {
             return HydraStorageSelectionResult {
-                selected_candidate_id: c.candidate_id
-                provider_family: c.provider_family
-                account_id: c.account_id
-                account_alias: c.account_alias
-                resource_id: c.resource_id
-                namespace_ref: c.namespace_ref
+                selected_candidate_id: c.candidate_id.clone()
+                provider_family: c.provider_family.clone()
+                account_id: c.account_id.clone()
+                account_alias: c.account_alias.clone()
+                resource_id: c.resource_id.clone()
+                namespace_ref: c.namespace_ref.clone()
                 gravity_score: winner.score
                 eligible_count: eligible.len()
                 reason: "Selected via kloks_blood.gravity storage profile"
