@@ -1,0 +1,181 @@
+namespace kloks_blood.christos_service
+
+// Christos Brain Service Facade (`christos.v1`) Part 1:
+// Service Construction, Caller Auth/Policy, Owner/Session Isolation,
+// and Brain / Working Brain Lifecycle.
+
+@derive(Show, std.Json)
+pub struct CreateBrainRequest {
+    pub brain_id: str
+    pub name: str
+    pub description: str
+    pub kind: kloks_blood.christos_contract.BrainKind
+    pub color: str
+    pub tags: Vec<str>
+    pub expires_at_ms: Option<u64>
+    pub now_ms: u64
+}
+
+pub struct ChristosService<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+> {
+    pub store: S
+    pub techne_port: T
+    pub policies: Vec<kloks_blood.christos_contract.ChristosCallerPolicy>
+    pub expected_service_token: str
+}
+
+pub fn ChristosService.new<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    move store: S,
+    move techne_port: T,
+    expected_service_token: str,
+) -> ChristosService<S, T> {
+    ChristosService {
+        store: store
+        techne_port: techne_port
+        policies: Vec.new()
+        expected_service_token: expected_service_token.clone()
+    }
+}
+
+pub fn ChristosService.add_caller_policy<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    policy: kloks_blood.christos_contract.ChristosCallerPolicy,
+) -> () {
+    svc.policies.push(kloks_blood.christos_contract.ChristosCallerPolicy {
+        service_id: policy.service_id.clone()
+        allowed_owners: kloks_blood.techne_contract.clone_str_vec(policy.allowed_owners)
+        allow_write: policy.allow_write
+        allow_workflow_invoke: policy.allow_workflow_invoke
+    })
+}
+
+pub fn ChristosService.authorize<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    require_write: bool,
+    require_workflow: bool,
+) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    if caller.auth_token.len() == 0u64 || caller.auth_token != svc.expected_service_token {
+        fail kloks_blood.christos_contract.ChristosError.new(.Unauthorized, "invalid christos service token", false)
+    }
+    if caller.owner_id.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.Unauthorized, "caller owner_id must not be empty", false)
+    }
+    let i: u64 = 0u64
+    while i < svc.policies.len() {
+        let p = svc.policies[i]
+        if p.service_id == caller.service_id {
+            if require_write && !p.allow_write {
+                fail kloks_blood.christos_contract.ChristosError.new(.Unauthorized, "caller lacks write permission", false)
+            }
+            if require_workflow && !p.allow_workflow_invoke {
+                fail kloks_blood.christos_contract.ChristosError.new(.Unauthorized, "caller lacks workflow invoke permission", false)
+            }
+            if p.allowed_owners.len() == 0u64 || kloks_blood.christos_contract.contains_str(p.allowed_owners, caller.owner_id) {
+                return ()
+            }
+            fail kloks_blood.christos_contract.ChristosError.new(.OwnerMismatch, "caller not authorized for owner_id", false)
+        }
+        i = i + 1u64
+    }
+    fail kloks_blood.christos_contract.ChristosError.new(.Unauthorized, "unknown christos caller service_id", false)
+}
+
+pub fn ChristosService.load_owned_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    brain_id: str,
+    now_ms: u64,
+    allow_inactive: bool,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    let brain = match svc.store.get_brain(brain_id)? {
+        .Some(b) => b
+        .None => fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, brain_id, "brain not found", false)
+    }
+    if brain.owner_id != caller.owner_id {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.OwnerMismatch, brain_id, "brain belongs to another owner", false)
+    }
+    if !allow_inactive {
+        if brain.status == .Archived {
+            fail kloks_blood.christos_contract.ChristosError.with_entity(.BrainArchived, brain_id, "brain is archived", false)
+        }
+        if brain.status == .Expired {
+            fail kloks_blood.christos_contract.ChristosError.with_entity(.BrainExpired, brain_id, "brain is expired", false)
+        }
+        match brain.expires_at_ms {
+            .Some(exp) => {
+                if now_ms >= exp {
+                    fail kloks_blood.christos_contract.ChristosError.with_entity(.BrainExpired, brain_id, "working brain has expired", false)
+                }
+            }
+            .None => ()
+        }
+    }
+    move brain
+}
+
+pub fn ChristosService.create_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    req: CreateBrainRequest,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let bid = req.brain_id.trim()
+    if bid.len() == 0u64 || req.name.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.InvalidInput, "brain_id and name must not be empty", false)
+    }
+    if svc.store.get_brain(bid)? is .Some {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.AlreadyExists, bid, "brain_id already exists", false)
+    }
+    let scope = match req.kind {
+        .Working => "${kloks_blood.christos_contract.WORKING_BRAIN_SCOPE_PREFIX}${bid}"
+        _ => "brain:${bid}"
+    }
+    let norm_tags: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < req.tags.len() {
+        let s = kloks_blood.christos_semantic.normalize_semantic_slug(req.tags[i])
+        if s.len() > 0u64 && !kloks_blood.christos_contract.contains_str(norm_tags, s) { norm_tags.push(s) }
+        i = i + 1u64
+    }
+    let brain = kloks_blood.christos_contract.BrainDefinition {
+        schema_version: kloks_blood.christos_contract.BRAIN_DEFINITION_VERSION
+        brain_id: bid.clone()
+        owner_id: caller.owner_id.clone()
+        name: req.name.trim().clone()
+        description: req.description.trim().clone()
+        kind: req.kind
+        status: .Active
+        scope_key: scope
+        color: if req.color.trim().len() > 0u64 { req.color.trim().clone() } else { "#E04819" }
+        tags: norm_tags
+        mounts: Vec.new()
+        masks: Vec.new()
+        graph: kloks_blood.christos_contract.BrainGraphSlice.empty()
+        distortion: kloks_blood.christos_contract.SparseDistortionDelta.empty()
+        provenance: ["created:${bid}"]
+        revision: 1u64
+        created_at_ms: req.now_ms
+        updated_at_ms: req.now_ms
+        archived_at_ms: .None
+        expires_at_ms: req.expires_at_ms
+    }
+    svc.store.save_brain(brain, .Some(0u64))?
+}
