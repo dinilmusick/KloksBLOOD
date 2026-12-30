@@ -1,0 +1,161 @@
+namespace kloks_blood.christos_service
+
+// Christos Brain Service Part 4: Consolidation (Dry-Run & Commit),
+// Non-Mutating Clone, and Multi-Brain Merge with Full Provenance.
+
+priv fn merge_graph_into(
+    mut target: kloks_blood.christos_contract.BrainDefinition,
+    src: kloks_blood.christos_contract.BrainDefinition,
+) -> (u64, u64, u64) {
+    let added_nodes: u64 = 0u64
+    let added_edges: u64 = 0u64
+    let merged_tags: u64 = 0u64
+    let ni: u64 = 0u64
+    while ni < src.graph.nodes.len() {
+        let n = src.graph.nodes[ni]
+        if kloks_blood.christos_graph.find_node_index(target.graph, n.node_id) is .None {
+            target.graph.nodes.push(kloks_blood.christos_contract.clone_graph_node(n))
+            added_nodes = added_nodes + 1u64
+        }
+        ni = ni + 1u64
+    }
+    let ei: u64 = 0u64
+    while ei < src.graph.edges.len() {
+        let e = src.graph.edges[ei]
+        if kloks_blood.christos_graph.find_edge_index(target.graph, e.edge_id) is .None {
+            let ok_endpoints = kloks_blood.christos_graph.find_node_index(target.graph, e.source_node_id) is .Some
+                && kloks_blood.christos_graph.find_node_index(target.graph, e.target_node_id) is .Some
+            if ok_endpoints && !kloks_blood.christos_graph.has_path_between(target.graph, e.target_node_id, e.source_node_id) {
+                target.graph.edges.push(kloks_blood.christos_contract.BrainGraphEdge {
+                    edge_id: e.edge_id.clone(), source_node_id: e.source_node_id.clone(),
+                    target_node_id: e.target_node_id.clone(), relation: e.relation.clone(), weight: e.weight,
+                })
+                added_edges = added_edges + 1u64
+            }
+        }
+        ei = ei + 1u64
+    }
+    let ti: u64 = 0u64
+    while ti < src.tags.len() {
+        if !kloks_blood.christos_contract.contains_str(target.tags, src.tags[ti]) {
+            target.tags.push(src.tags[ti].clone())
+            merged_tags = merged_tags + 1u64
+        }
+        ti = ti + 1u64
+    }
+    (added_nodes, added_edges, merged_tags)
+}
+
+pub fn ChristosService.consolidate_working_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    working_brain_id: str,
+    target_long_term_brain_id: str,
+    dry_run: bool,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.ConsolidationPlan fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, !dry_run, false)?
+    let wb = ChristosService.load_owned_brain(svc, caller, working_brain_id, now_ms, false)?
+    if wb.kind != .Working {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidInput, working_brain_id, "consolidation source must be a Working Brain", false)
+    }
+    let target = ChristosService.load_owned_brain(svc, caller, target_long_term_brain_id, now_ms, false)?
+    if target.kind != .LongTerm {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidInput, target_long_term_brain_id, "consolidation target must be a LongTerm Brain", false)
+    }
+    let expected_rev = target.revision
+    let counts = merge_graph_into(mut target, wb)
+    target.provenance.push("consolidated_from:${wb.brain_id}")
+    let prov = kloks_blood.techne_contract.clone_str_vec(target.provenance)
+    if !dry_run {
+        target.revision = expected_rev + 1u64
+        target.updated_at_ms = now_ms
+        let _ = svc.store.save_brain(target, .Some(expected_rev))?
+    }
+    kloks_blood.christos_contract.ConsolidationPlan {
+        source_working_brain_id: wb.brain_id.clone()
+        target_long_term_brain_id: target_long_term_brain_id.clone()
+        dry_run: dry_run
+        added_node_count: counts.0
+        added_edge_count: counts.1
+        merged_tag_count: counts.2
+        provenance_chain: prov
+    }
+}
+
+pub fn ChristosService.clone_brain_with_provenance<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    source_brain_id: str,
+    new_brain_id: str,
+    new_name: str,
+    new_kind: kloks_blood.christos_contract.BrainKind,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let src = ChristosService.load_owned_brain(svc, caller, source_brain_id, now_ms, false)?
+    if svc.store.get_brain(new_brain_id)? is .Some {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.AlreadyExists, new_brain_id, "target clone brain_id already exists", false)
+    }
+    let copy = kloks_blood.christos_contract.clone_brain(src)
+    copy.brain_id = new_brain_id.clone()
+    copy.name = if new_name.trim().len() > 0u64 { new_name.trim().clone() } else { "${src.name} (Clone)" }
+    copy.kind = new_kind
+    copy.scope_key = match new_kind {
+        .Working => "${kloks_blood.christos_contract.WORKING_BRAIN_SCOPE_PREFIX}${new_brain_id}"
+        _ => "brain:${new_brain_id}"
+    }
+    copy.revision = 1u64
+    copy.created_at_ms = now_ms
+    copy.updated_at_ms = now_ms
+    copy.provenance.push("cloned_from:${source_brain_id}")
+    svc.store.save_brain(copy, .Some(0u64))?
+}
+
+pub fn ChristosService.merge_brains<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    source_brain_ids: Vec<str>,
+    target_brain_id: str,
+    target_name: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainMergeSummary fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    if source_brain_ids.len() < 2u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.InvalidInput, "merge_brains requires at least 2 source brains", false)
+    }
+    let merged = ChristosService.create_brain(mut svc, caller, CreateBrainRequest {
+        brain_id: target_brain_id.clone(), name: target_name.clone(),
+        description: "Merged brain", kind: .LongTerm, color: "#E04819",
+        tags: Vec.new(), expires_at_ms: .None, now_ms: now_ms,
+    })?
+    let expected_rev = merged.revision
+    let i: u64 = 0u64
+    while i < source_brain_ids.len() {
+        let src = ChristosService.load_owned_brain(svc, caller, source_brain_ids[i], now_ms, false)?
+        let _ = merge_graph_into(mut merged, src)
+        merged.provenance.push("merged_from:${src.brain_id}")
+        i = i + 1u64
+    }
+    merged.revision = expected_rev + 1u64
+    merged.updated_at_ms = now_ms
+    let saved = svc.store.save_brain(merged, .Some(expected_rev))?
+    kloks_blood.christos_contract.BrainMergeSummary {
+        target_brain_id: saved.brain_id.clone()
+        source_brain_ids: kloks_blood.techne_contract.clone_str_vec(source_brain_ids)
+        node_count: saved.graph.nodes.len()
+        edge_count: saved.graph.edges.len()
+        mount_count: saved.mounts.len()
+        mask_count: saved.masks.len()
+        provenance: kloks_blood.techne_contract.clone_str_vec(saved.provenance)
+    }
+}
