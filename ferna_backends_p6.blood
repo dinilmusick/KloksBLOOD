@@ -1,0 +1,169 @@
+namespace kloks_blood.ferna_backends
+
+fn map_provider_err(
+    provider: str,
+    pe: kloks_blood.provider_contract.ProviderError,
+) -> kloks_blood.ferna_contract.FernaError {
+    let code = match pe.kind {
+        .AuthInvalid => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .PermissionDenied => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .AuthExpired => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        .CredentialRevoked => kloks_blood.ferna_contract.FernaErrorCode.PandoraAuthFailed
+        _ => kloks_blood.ferna_contract.FernaErrorCode.ProviderFailed
+    }
+    kloks_blood.ferna_contract.FernaError.from_service(
+        code,
+        provider,
+        pe.message,
+        pe.retryable,
+    )
+}
+
+// Production-ready Repository Gateway using PandoraService + GitHubService + GitLabService.
+// Never stores permanent credentials and never duplicates GitHub/GitLab API clients.
+pub struct KloksProviderRepoGateway<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+> {
+    pub pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>
+    pub transport: T
+    pub ferna_service_id: str
+    pub ferna_pandora_token: str
+    pub grant_seq: u64
+}
+
+pub fn KloksProviderRepoGateway.new<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+>(
+    move pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>,
+    move transport: T,
+    ferna_service_id: str,
+    ferna_pandora_token: str,
+) -> KloksProviderRepoGateway<T, PS, PK, PC> {
+    KloksProviderRepoGateway<T, PS, PK, PC> {
+        pandora: move pandora
+        transport: move transport
+        ferna_service_id: ferna_service_id.clone()
+        ferna_pandora_token: ferna_pandora_token.clone()
+        grant_seq: 1u64
+    }
+}
+
+fn acquire_repo_grant<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+>(
+    mut gw: KloksProviderRepoGateway<T, PS, PK, PC>,
+    owner_id: str,
+    provider_id: str,
+    account_alias: str,
+    scope: str,
+    purpose: str,
+    now_ms: u64,
+) -> (str, kloks_blood.pandora_service.PandoraSingleGrantResolver) fails { kloks_blood.ferna_contract.FernaError } {
+    let seq = gw.grant_seq
+    gw.grant_seq = gw.grant_seq + 1u64
+    let scopes: Vec<str> = Vec.new()
+    scopes.push(scope.clone())
+    let req = kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: gw.ferna_service_id.clone()
+            owner_id: owner_id.clone()
+            auth_token: gw.ferna_pandora_token.clone()
+        }
+        provider_id: provider_id.clone()
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(account_alias)
+        purpose: "ferna.repo:${purpose}"
+        required_scopes: move scopes
+        requested_ttl_ms: 60000u64
+        idempotency_key: .Some("ferna-grant-${seq}")
+    }
+    let access = try {
+        gw.pandora.request_account_access(req, now_ms)?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id.clone()
+        .None => fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            "Pandora did not issue a scoped grant",
+            false,
+        )
+    }
+    let resolver = try {
+        gw.pandora.resolver_for_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: gw.ferna_service_id.clone()
+                owner_id: owner_id.clone()
+                auth_token: gw.ferna_pandora_token.clone()
+            },
+            grant_id.clone(),
+            now_ms,
+        )?
+    } catch {
+        pe => fail map_pandora_err(pe)
+    }
+    (move grant_id, move resolver)
+}
+
+fn revoke_repo_grant<
+    T: kloks_blood.provider_http.HttpTransport + std.Storable,
+    PS: kloks_blood.pandora_storage.PandoraStore + std.Storable,
+    PK: kloks_blood.pandora_storage.KeyManagementService + std.Storable,
+    PC: kloks_blood.pandora_storage.VaultCipher + std.Storable,
+>(
+    mut gw: KloksProviderRepoGateway<T, PS, PK, PC>,
+    owner_id: str,
+    grant_id: str,
+    now_ms: u64,
+) -> () {
+    let _ = try {
+        let _ = gw.pandora.revoke_grant(owner_id, grant_id, now_ms)?
+        true
+    } catch {
+        kloks_blood.pandora_contract.PandoraError { .. } => false
+    }
+}
+
+// Transport helpers removed (direct HttpTransport ownership used by Pandora helpers).
+
+// Deterministic Mock Repository Gateway (also supports simulated Pandora auth failures
+// and exercises GitHub, GitLab, and future External provider routing).
+pub struct MockRepoGateway {
+    pub fail_auth: bool
+    pub auth_error_message: str
+    pub github_calls: u64
+    pub gitlab_calls: u64
+    pub next_pr_number: u64
+    pub branch_names: Vec<str>
+    pub files: Vec<kloks_blood.ferna_contract.RepoFileSnapshot>
+}
+
+pub fn MockRepoGateway.new() -> MockRepoGateway {
+    let branches: Vec<str> = Vec.new()
+    branches.push("main")
+    let files: Vec<kloks_blood.ferna_contract.RepoFileSnapshot> = Vec.new()
+    files.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+        path: "package.blood"
+        sha: "sha-pkg-001"
+        content: "Package { name: \"demo\" version: \"0.1.0\" }"
+    })
+    MockRepoGateway {
+        fail_auth: false
+        auth_error_message: "Pandora grant expired or revoked"
+        github_calls: 0u64
+        gitlab_calls: 0u64
+        next_pr_number: 1u64
+        branch_names: move branches
+        files: move files
+    }
+}

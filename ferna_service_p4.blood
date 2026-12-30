@@ -1,0 +1,173 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.update_project_config<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.UpdateProjectConfigRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.ProjectRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    kloks_blood.ferna_contract.validate_env_vars_clean(req.config_updates)?
+    kloks_blood.ferna_contract.validate_env_vars_clean(req.metadata_updates)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    match req.description {
+        .Some(d) => { proj.description = d.clone() }
+        .None => {}
+    }
+    match req.stack_profile {
+        .Some(sp) => { proj.stack_profile = sp.clone() }
+        .None => {}
+    }
+    proj.config = upsert_config_entries(proj.config, req.config_updates)
+    proj.metadata = upsert_config_entries(proj.metadata, req.metadata_updates)
+    proj.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, kloks_blood.ferna_storage.clone_project(proj))?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(proj.project_id.clone()),
+        req.auth.service_id,
+        "project.update_config",
+        "ok",
+        "Updated project configuration",
+        now_ms,
+    )?
+    proj
+}
+
+pub fn FernaService.identify_project_stack<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+) -> kloks_blood.ferna_contract.ProjectStackInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let proj = require_owned_project(svc, project_id, auth.owner_id)?
+    let (lang, fw, profile, signals) = detect_stack_from_files(proj.files)
+    kloks_blood.ferna_contract.ProjectStackInfo {
+        project_id: proj.project_id.clone()
+        language: if signals.len() > 0u64 { lang } else { proj.language }
+        framework: if signals.len() > 0u64 { fw } else { proj.framework }
+        stack_profile: if signals.len() > 0u64 { profile } else { proj.stack_profile.clone() }
+        detected_signals: move signals
+    }
+}
+
+pub fn FernaService.inspect_project_structure<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+) -> kloks_blood.ferna_contract.ProjectStructureSummary fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let proj = require_owned_project(svc, project_id, auth.owner_id)?
+    let paths: Vec<str> = Vec.new()
+    let total_bytes = 0u64
+    for i in 0u64..proj.files.len() {
+        paths.push(proj.files[i].path.clone())
+        total_bytes = total_bytes + proj.files[i].size_bytes
+    }
+    kloks_blood.ferna_contract.ProjectStructureSummary {
+        project_id: proj.project_id.clone()
+        root_path: proj.root_path.clone()
+        file_count: proj.files.len()
+        total_bytes: total_bytes
+        file_paths: move paths
+        dependency_count: proj.dependencies.len()
+    }
+}
+
+pub fn FernaService.manage_dependency<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.ManageDependencyRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.ProjectRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    if req.dependency.name.len() == 0u64 {
+        fail kloks_blood.ferna_contract.FernaError.new(.InvalidRequest, "Dependency name is required", false)
+    }
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let next: Vec<kloks_blood.ferna_contract.ProjectDependency> = Vec.new()
+    let replaced = false
+    for i in 0u64..proj.dependencies.len() {
+        let cur = proj.dependencies[i]
+        if cur.name == req.dependency.name {
+            match req.action {
+                .AddOrUpdate => {
+                    next.push(kloks_blood.ferna_storage.clone_dependency(req.dependency))
+                    replaced = true
+                }
+                .Remove => {
+                    replaced = true
+                }
+            }
+        } else {
+            next.push(kloks_blood.ferna_storage.clone_dependency(cur))
+        }
+    }
+    match req.action {
+        .AddOrUpdate => {
+            if !replaced {
+                next.push(kloks_blood.ferna_storage.clone_dependency(req.dependency))
+            }
+        }
+        .Remove => {}
+    }
+    proj.dependencies = move next
+    proj.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, kloks_blood.ferna_storage.clone_project(proj))?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(proj.project_id.clone()),
+        req.auth.service_id,
+        "project.manage_dependency",
+        "ok",
+        "Updated dependency ${req.dependency.name}",
+        now_ms,
+    )?
+    proj
+}
+
+// ---------------------------------------------------------------------------
+// B. Repository Management Operations (via Pandora + Provider Services)
+// ---------------------------------------------------------------------------
+
+pub fn FernaService.discover_repositories<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.DiscoverRepositoriesRequest,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.DiscoveredRepository> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    kloks_blood.ferna_backends.FernaRepoGateway.discover_repos(
+        mut svc.repo_gateway,
+        req.auth.owner_id,
+        req.provider,
+        req.account_alias,
+        req.page,
+        req.per_page,
+        now_ms,
+    )?
+}

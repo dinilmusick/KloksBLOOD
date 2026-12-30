@@ -1,0 +1,176 @@
+namespace kloks_blood.ferna_storage
+
+pub fn InMemoryFernaStore.new() -> InMemoryFernaStore {
+    InMemoryFernaStore {
+        projects: Vec.new()
+        repositories: Vec.new()
+        environments: Vec.new()
+        changesets: Vec.new()
+        tasks: Vec.new()
+        diagnostics: Vec.new()
+        artifacts: Vec.new()
+        audit_logs: Vec.new()
+        fail_reads: false
+        fail_writes: false
+    }
+}
+
+pub fn InMemoryFernaStore.export_snapshot_json(
+    store: InMemoryFernaStore,
+) -> str fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let ps: Vec<kloks_blood.ferna_contract.ProjectRecord> = Vec.new()
+    for i in 0u64..store.projects.len() {
+        ps.push(clone_project(store.projects[i]))
+    }
+    let rs: Vec<kloks_blood.ferna_contract.RepositoryRef> = Vec.new()
+    for i in 0u64..store.repositories.len() {
+        rs.push(clone_repository(store.repositories[i]))
+    }
+    let es: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> = Vec.new()
+    for i in 0u64..store.environments.len() {
+        es.push(clone_environment(store.environments[i]))
+    }
+    let cs: Vec<kloks_blood.ferna_contract.ChangesetRecord> = Vec.new()
+    for i in 0u64..store.changesets.len() {
+        cs.push(clone_changeset(store.changesets[i]))
+    }
+    let ts: Vec<kloks_blood.ferna_contract.FernaTaskRecord> = Vec.new()
+    for i in 0u64..store.tasks.len() {
+        ts.push(clone_task(store.tasks[i]))
+    }
+    let ds: Vec<kloks_blood.ferna_contract.DiagnosticRecord> = Vec.new()
+    for i in 0u64..store.diagnostics.len() {
+        ds.push(clone_diagnostic(store.diagnostics[i]))
+    }
+    let arts: Vec<kloks_blood.ferna_contract.PackageArtifactRecord> = Vec.new()
+    for i in 0u64..store.artifacts.len() {
+        arts.push(clone_artifact(store.artifacts[i]))
+    }
+    let auds: Vec<kloks_blood.ferna_contract.FernaAuditEntry> = Vec.new()
+    for i in 0u64..store.audit_logs.len() {
+        auds.push(clone_audit(store.audit_logs[i]))
+    }
+    std.json.encode(FernaStoreSnapshot {
+        projects: move ps
+        repositories: move rs
+        environments: move es
+        changesets: move cs
+        tasks: move ts
+        diagnostics: move ds
+        artifacts: move arts
+        audit_logs: move auds
+    })
+}
+
+pub fn InMemoryFernaStore.from_snapshot_json(
+    raw_json: str,
+) -> InMemoryFernaStore fails { kloks_blood.ferna_contract.FernaError } {
+    let snap = try {
+        std.json.decode<FernaStoreSnapshot>(raw_json)?
+    } catch {
+        _ => fail kloks_blood.ferna_contract.FernaError.new(
+            .StorageError,
+            "Failed to decode Ferna store snapshot JSON",
+            false,
+        )
+    }
+    InMemoryFernaStore {
+        projects: move snap.projects
+        repositories: move snap.repositories
+        environments: move snap.environments
+        changesets: move snap.changesets
+        tasks: move snap.tasks
+        diagnostics: move snap.diagnostics
+        artifacts: move snap.artifacts
+        audit_logs: move snap.audit_logs
+        fail_reads: false
+        fail_writes: false
+    }
+}
+
+priv fn mem_ferna_store_save_project(
+    mut store: InMemoryFernaStore,
+    project: kloks_blood.ferna_contract.ProjectRecord,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    let next: Vec<kloks_blood.ferna_contract.ProjectRecord> = Vec.new()
+    let replaced = false
+    for i in 0u64..store.projects.len() {
+        if store.projects[i].project_id == project.project_id {
+            next.push(clone_project(project))
+            replaced = true
+        } else {
+            next.push(clone_project(store.projects[i]))
+        }
+    }
+    if !replaced {
+        next.push(clone_project(project))
+    }
+    store.projects = move next
+}
+
+priv fn mem_ferna_store_get_project(
+    store: InMemoryFernaStore,
+    project_id: str,
+) -> Option<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.projects.len() {
+        if store.projects[i].project_id == project_id {
+            return .Some(clone_project(store.projects[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_ferna_store_list_projects_by_owner(
+    store: InMemoryFernaStore,
+    owner_id: str,
+) -> Vec<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.ProjectRecord> = Vec.new()
+    for i in 0u64..store.projects.len() {
+        if store.projects[i].owner_id == owner_id {
+            out.push(clone_project(store.projects[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_count_projects(store: InMemoryFernaStore) -> u64 fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    store.projects.len()
+}
+
+priv fn mem_ferna_store_save_repository(
+    mut store: InMemoryFernaStore,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    let next: Vec<kloks_blood.ferna_contract.RepositoryRef> = Vec.new()
+    let replaced = false
+    for i in 0u64..store.repositories.len() {
+        if store.repositories[i].repo_id == repo.repo_id {
+            next.push(clone_repository(repo))
+            replaced = true
+        } else {
+            next.push(clone_repository(store.repositories[i]))
+        }
+    }
+    if !replaced {
+        next.push(clone_repository(repo))
+    }
+    store.repositories = move next
+}

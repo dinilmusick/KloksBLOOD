@@ -1,0 +1,158 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.create_remote_repository<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.CreateRemoteRepositoryRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DiscoveredRepository fails { kloks_blood.ferna_contract.FernaError } {
+    let pol = authorize_caller(svc, req.auth)?
+    if !pol.allow_repo_creation {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .PolicyViolation,
+            "Caller is not authorized to create remote repositories",
+            false,
+        )
+    }
+    let _proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    let created = kloks_blood.ferna_backends.FernaRepoGateway.create_remote_repo(
+        mut svc.repo_gateway,
+        req.auth.owner_id.clone(),
+        req,
+        now_ms,
+    )?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(req.project_id.clone()),
+        req.auth.service_id,
+        "repo.create_remote",
+        "ok",
+        "Created remote repository ${created.full_name}",
+        now_ms,
+    )?
+    created
+}
+
+pub fn FernaService.attach_repository<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.AttachRepositoryRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.RepositoryRef fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    if req.account_alias.len() == 0u64 || req.repo_owner.len() == 0u64 || req.repo_name.len() == 0u64 {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .InvalidRequest,
+            "account_alias, repo_owner, and repo_name are required",
+            false,
+        )
+    }
+    let branch = match req.branch {
+        .Some(b) => b.clone()
+        .None => "main"
+    }
+    let clone_url = match req.provider {
+        .GitHub => "https://github.com/${req.repo_owner}/${req.repo_name}.git"
+        .GitLab => "https://gitlab.com/${req.repo_owner}/${req.repo_name}.git"
+        .External => "https://git.external/${req.repo_owner}/${req.repo_name}.git"
+    }
+    let repo_id = next_id(mut svc, "repo")
+    let repo = kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: repo_id.clone()
+        project_id: proj.project_id.clone()
+        owner_id: req.auth.owner_id.clone()
+        provider: req.provider
+        account_alias: req.account_alias.clone()
+        repo_owner: req.repo_owner.clone()
+        repo_name: req.repo_name.clone()
+        project_path_or_id: if req.project_path_or_id.len() == 0u64 {
+            "${req.repo_owner}/${req.repo_name}"
+        } else {
+            req.project_path_or_id.clone()
+        }
+        clone_url: move clone_url
+        default_branch: branch.clone()
+        checked_out_branch: move branch
+        last_commit_sha: .None
+        synced_at_ms: now_ms
+    }
+    kloks_blood.ferna_storage.FernaStore.save_repository(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_repository(repo),
+    )?
+    proj.attached_repo_id = .Some(repo_id)
+    proj.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, proj)?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(req.project_id.clone()),
+        req.auth.service_id,
+        "repo.attach",
+        "ok",
+        "Attached ${repo.repo_owner}/${repo.repo_name}",
+        now_ms,
+    )?
+    repo
+}
+
+fn require_attached_repo<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    project_id: str,
+    owner_id: str,
+) -> kloks_blood.ferna_contract.RepositoryRef fails { kloks_blood.ferna_contract.FernaError } {
+    let proj = require_owned_project(svc, project_id, owner_id)?
+    let repo_id = match proj.attached_repo_id {
+        .Some(rid) => rid
+        .None => fail kloks_blood.ferna_contract.FernaError.new(
+            .RepositoryNotAttached,
+            "Project ${project_id} has no attached repository",
+            false,
+        )
+    }
+    let found = kloks_blood.ferna_storage.FernaStore.get_repository(svc.store, repo_id)?
+    match found {
+        .Some(r) => {
+            if r.owner_id != owner_id {
+                fail kloks_blood.ferna_contract.FernaError.new(.OwnerAccessDenied, "Repository owner mismatch", false)
+            }
+            r
+        }
+        .None => fail kloks_blood.ferna_contract.FernaError.new(
+            .RepositoryNotAttached,
+            "Attached repository record not found",
+            false,
+        )
+    }
+}
+
+pub fn FernaService.list_branches<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    kloks_blood.ferna_backends.FernaRepoGateway.list_branches(mut svc.repo_gateway, repo, now_ms)?
+}

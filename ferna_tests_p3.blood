@@ -1,0 +1,173 @@
+namespace kloks_blood.ferna_tests
+
+test "ferna uses real PandoraService and GitHubService plus GitLabService provider services" {
+    let pandora = kloks_blood.pandora_service.PandoraService.new(
+        kloks_blood.pandora_storage.MemoryPandoraStore.new(),
+        kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+            "ferna-kms-key",
+            "ferna-test-master-key-material-32bytes!",
+            100u64,
+        ),
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher.new(),
+    )
+
+    let ferna_scopes: Vec<str> = Vec.new()
+    ferna_scopes.push("repo")
+    ferna_scopes.push("read_repository")
+    let ferna_provs: Vec<str> = Vec.new()
+    ferna_provs.push("github")
+    ferna_provs.push("gitlab")
+    let ferna_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    ferna_cats.push(.SourceControl)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "ferna-svc"
+            display_name: "Ferna Service"
+            owner_id: "owner-alice"
+            auth_token: "ferna-pandora-secret"
+            allowed_providers: move ferna_provs
+            allowed_categories: move ferna_cats
+            allowed_scopes: move ferna_scopes
+            max_grant_ttl_ms: 300000u64
+        },
+        100u64,
+    )?
+
+    // Register GitHub account & credential
+    let gh_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    gh_cats.push(.SourceControl)
+    let gh_acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: "owner-alice"
+            provider_id: "github"
+            alias: "DINILMUSICK"
+            label: "DINILMUSICK GitHub"
+            categories: move gh_cats
+            auth_scheme: .BearerToken
+            header_name: "Authorization"
+            capability_refs: ["github.list_branches"]
+            metadata: Vec.new()
+            organization: .Some("DINILMUSICK")
+        },
+        110u64,
+    )?
+    let gh_scopes: Vec<str> = Vec.new()
+    gh_scopes.push("repo")
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: gh_acc.account_id.clone()
+            secret_value: "ghp_mockValidToken0000000000000000"
+            secondary_secret: .None
+            scopes: move gh_scopes
+            expires_at_ms: .Some(9999999u64)
+        },
+        120u64,
+    )?
+
+    // Register GitLab account & credential
+    let gl_cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    gl_cats.push(.SourceControl)
+    let gl_acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: "owner-alice"
+            provider_id: "gitlab"
+            alias: "TODADJP"
+            label: "TODADJP GitLab"
+            categories: move gl_cats
+            auth_scheme: .PrivateTokenHeader
+            header_name: "PRIVATE-TOKEN"
+            capability_refs: ["gitlab.list_branches"]
+            metadata: Vec.new()
+            organization: .Some("TODADJP")
+        },
+        130u64,
+    )?
+    let gl_scopes: Vec<str> = Vec.new()
+    gl_scopes.push("read_repository")
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: gl_acc.account_id.clone()
+            secret_value: "glpat-mockValidToken00000000000"
+            secondary_secret: .None
+            scopes: move gl_scopes
+            expires_at_ms: .Some(9999999u64)
+        },
+        140u64,
+    )?
+
+    let p_auth = kloks_blood.pandora_contract.ServiceAuthContext {
+        service_id: "ferna-svc"
+        owner_id: "owner-alice"
+        auth_token: "ferna-pandora-secret"
+    }
+
+    // Call real GitHubService via Pandora grant
+    let gh_http = kloks_blood.provider_http.MockHttpTransport.new()
+    gh_http.enqueue_response(
+        200u64,
+        Vec.new(),
+        "[{\"name\":\"main\",\"commit\":{\"sha\":\"abc123\",\"url\":\"https://api.github.com/c/abc123\"},\"protected\":true}]"
+    )
+    let gh_repo = kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: "repo-gh-1"
+        project_id: "proj-1"
+        owner_id: "owner-alice"
+        provider: .GitHub
+        account_alias: "DINILMUSICK"
+        repo_owner: "DINILMUSICK"
+        repo_name: "KloksBLOOD"
+        project_path_or_id: "DINILMUSICK/KloksBLOOD"
+        clone_url: "https://github.com/DINILMUSICK/KloksBLOOD.git"
+        default_branch: "main"
+        checked_out_branch: "main"
+        last_commit_sha: .None
+        synced_at_ms: 150u64
+    }
+    let gh_branches = kloks_blood.ferna_backends.list_github_branches_via_pandora(
+        mut pandora,
+        move gh_http,
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: p_auth.service_id.clone()
+            owner_id: p_auth.owner_id.clone()
+            auth_token: p_auth.auth_token.clone()
+        },
+        gh_repo,
+        200u64,
+    )?
+    assert gh_branches.len() == 1u64
+    assert gh_branches[0u64].name == "main"
+
+    // Call real GitLabService via Pandora grant
+    let gl_http = kloks_blood.provider_http.MockHttpTransport.new()
+    gl_http.enqueue_response(
+        200u64,
+        Vec.new(),
+        "[{\"name\":\"main\",\"protected\":true,\"default\":true,\"commit\":{\"id\":\"def456\",\"title\":\"init\"}}]"
+    )
+    let gl_repo = kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: "repo-gl-1"
+        project_id: "proj-1"
+        owner_id: "owner-alice"
+        provider: .GitLab
+        account_alias: "TODADJP"
+        repo_owner: "TODADJP"
+        repo_name: "KloksBLOOD"
+        project_path_or_id: "TODADJP/KloksBLOOD"
+        clone_url: "https://gitlab.com/TODADJP/KloksBLOOD.git"
+        default_branch: "main"
+        checked_out_branch: "main"
+        last_commit_sha: .None
+        synced_at_ms: 210u64
+    }
+    let gl_branches = kloks_blood.ferna_backends.list_gitlab_branches_via_pandora(
+        mut pandora,
+        move gl_http,
+        p_auth,
+        gl_repo,
+        220u64,
+    )?
+    assert gl_branches.len() == 1u64
+    assert gl_branches[0u64].commit_sha == "def456"
+}

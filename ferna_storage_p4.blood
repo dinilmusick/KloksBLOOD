@@ -1,0 +1,168 @@
+namespace kloks_blood.ferna_storage
+
+// ---------------------------------------------------------------------------
+// 2. Durable Store Trait
+// ---------------------------------------------------------------------------
+
+pub trait FernaStore {
+    fn save_project(
+        mut store: Self,
+        project: kloks_blood.ferna_contract.ProjectRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_project(
+        store: Self,
+        project_id: str,
+    ) -> Option<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_projects_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.ProjectRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn count_projects(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_repository(
+        mut store: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_repository(
+        store: Self,
+        repo_id: str,
+    ) -> Option<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_repositories_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_environment(
+        mut store: Self,
+        env: kloks_blood.ferna_contract.DevelopmentEnvironment,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_environment(
+        store: Self,
+        env_id: str,
+    ) -> Option<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_environments_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_environments_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn count_environments(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_changeset(
+        mut store: Self,
+        cs: kloks_blood.ferna_contract.ChangesetRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_changeset(
+        store: Self,
+        changeset_id: str,
+    ) -> Option<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_changesets_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_task(
+        mut store: Self,
+        task: kloks_blood.ferna_contract.FernaTaskRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_task(
+        store: Self,
+        task_id: str,
+    ) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn find_task_by_idempotency(
+        store: Self,
+        owner_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_tasks_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_tasks_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn count_tasks(store: Self) -> u64 fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_diagnostic(
+        mut store: Self,
+        diag: kloks_blood.ferna_contract.DiagnosticRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_diagnostics_by_task(
+        store: Self,
+        task_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.DiagnosticRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn save_artifact(
+        mut store: Self,
+        artifact: kloks_blood.ferna_contract.PackageArtifactRecord,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn get_artifact(
+        store: Self,
+        artifact_id: str,
+    ) -> Option<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_artifacts_by_project(
+        store: Self,
+        project_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.PackageArtifactRecord> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn append_audit(
+        mut store: Self,
+        entry: kloks_blood.ferna_contract.FernaAuditEntry,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_audit_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.ferna_contract.FernaAuditEntry> fails { kloks_blood.ferna_contract.FernaError }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Serializable Snapshot & Deterministic In-Memory Store
+// ---------------------------------------------------------------------------
+
+@derive(Show, std.Json)
+pub struct FernaStoreSnapshot {
+    pub projects: Vec<kloks_blood.ferna_contract.ProjectRecord>
+    pub repositories: Vec<kloks_blood.ferna_contract.RepositoryRef>
+    pub environments: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment>
+    pub changesets: Vec<kloks_blood.ferna_contract.ChangesetRecord>
+    pub tasks: Vec<kloks_blood.ferna_contract.FernaTaskRecord>
+    pub diagnostics: Vec<kloks_blood.ferna_contract.DiagnosticRecord>
+    pub artifacts: Vec<kloks_blood.ferna_contract.PackageArtifactRecord>
+    pub audit_logs: Vec<kloks_blood.ferna_contract.FernaAuditEntry>
+}
+
+pub struct InMemoryFernaStore {
+    pub projects: Vec<kloks_blood.ferna_contract.ProjectRecord>
+    pub repositories: Vec<kloks_blood.ferna_contract.RepositoryRef>
+    pub environments: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment>
+    pub changesets: Vec<kloks_blood.ferna_contract.ChangesetRecord>
+    pub tasks: Vec<kloks_blood.ferna_contract.FernaTaskRecord>
+    pub diagnostics: Vec<kloks_blood.ferna_contract.DiagnosticRecord>
+    pub artifacts: Vec<kloks_blood.ferna_contract.PackageArtifactRecord>
+    pub audit_logs: Vec<kloks_blood.ferna_contract.FernaAuditEntry>
+    pub fail_reads: bool
+    pub fail_writes: bool
+}

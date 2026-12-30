@@ -1,0 +1,163 @@
+namespace kloks_blood.ferna_backends
+
+priv fn mock_repo_discover_repos(
+    mut gw: MockRepoGateway,
+    owner_id: str,
+    provider: kloks_blood.ferna_contract.RepoProviderKind,
+    account_alias: str,
+    page: u64,
+    per_page: u64,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.DiscoveredRepository> fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = owner_id
+    let _ = page
+    let _ = per_page
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    let out: Vec<kloks_blood.ferna_contract.DiscoveredRepository> = Vec.new()
+    match provider {
+        .GitHub => {
+            gw.github_calls = gw.github_calls + 1u64
+            out.push(kloks_blood.ferna_contract.DiscoveredRepository {
+                provider: .GitHub
+                remote_id: "gh-repo-1"
+                full_name: "${account_alias}/kloks-demo"
+                clone_url: "https://github.com/${account_alias}/kloks-demo.git"
+                default_branch: "main"
+                is_private: false
+            })
+        }
+        .GitLab => {
+            gw.gitlab_calls = gw.gitlab_calls + 1u64
+            out.push(kloks_blood.ferna_contract.DiscoveredRepository {
+                provider: .GitLab
+                remote_id: "gl-proj-42"
+                full_name: "${account_alias}/kloks-mirror"
+                clone_url: "https://gitlab.com/${account_alias}/kloks-mirror.git"
+                default_branch: "main"
+                is_private: true
+            })
+        }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(
+            .UnsupportedBackend,
+            "External repository provider adapter is not configured",
+            false,
+        )
+    }
+    out
+}
+
+priv fn mock_repo_create_remote_repo(
+    mut gw: MockRepoGateway,
+    owner_id: str,
+    req: kloks_blood.ferna_contract.CreateRemoteRepositoryRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DiscoveredRepository fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = owner_id
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match req.provider {
+        .GitHub => {
+            gw.github_calls = gw.github_calls + 1u64
+            kloks_blood.ferna_contract.DiscoveredRepository {
+                provider: .GitHub
+                remote_id: "gh-created-${req.name}"
+                full_name: "${req.account_alias}/${req.name}"
+                clone_url: "https://github.com/${req.account_alias}/${req.name}.git"
+                default_branch: "main"
+                is_private: req.is_private
+            }
+        }
+        .GitLab => {
+            gw.gitlab_calls = gw.gitlab_calls + 1u64
+            kloks_blood.ferna_contract.DiscoveredRepository {
+                provider: .GitLab
+                remote_id: "gl-created-${req.name}"
+                full_name: "${req.account_alias}/${req.name}"
+                clone_url: "https://gitlab.com/${req.account_alias}/${req.name}.git"
+                default_branch: "main"
+                is_private: req.is_private
+            }
+        }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(
+            .UnsupportedBackend,
+            "External repository provider adapter is not configured",
+            false,
+        )
+    }
+}
+
+priv fn mock_repo_list_branches(
+    mut gw: MockRepoGateway,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match repo.provider {
+        .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+        .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+    }
+    let out: Vec<kloks_blood.ferna_contract.BranchInfo> = Vec.new()
+    for i in 0u64..gw.branch_names.len() {
+        let b = gw.branch_names[i]
+        out.push(kloks_blood.ferna_contract.BranchInfo {
+            name: b.clone()
+            commit_sha: "abc1234567890def"
+            is_protected: b == "main"
+        })
+    }
+    out
+}
+
+priv fn mock_repo_create_branch(
+    mut gw: MockRepoGateway,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    branch_name: str,
+    from_ref: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.BranchInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = from_ref
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match repo.provider {
+        .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+        .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+    }
+    gw.branch_names.push(branch_name.clone())
+    kloks_blood.ferna_contract.BranchInfo {
+        name: branch_name.clone()
+        commit_sha: "def9876543210abc"
+        is_protected: false
+    }
+}

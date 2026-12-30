@@ -1,0 +1,182 @@
+namespace kloks_blood.ferna_service
+
+// ---------------------------------------------------------------------------
+// Techne Workflow Capability Boundary (No Competing Workflow Engine)
+// ---------------------------------------------------------------------------
+
+pub fn FernaService.execute_workflow_node<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    input: kloks_blood.ferna_contract.FernaWorkflowNodeInput,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaWorkflowNodeOutput fails { kloks_blood.ferna_contract.FernaError } {
+    let val = kloks_blood.ferna_contract.validate_ferna_workflow_input(input)
+    if !val.valid {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .PolicyViolation,
+            if val.errors.len() > 0u64 { val.errors[0u64] } else { "Invalid Ferna workflow node" },
+            false,
+        )
+    }
+
+    match input.operation {
+        .Inspect => {
+            let proj = FernaService.get_project(svc, input.auth, input.project_id)?
+            kloks_blood.ferna_contract.FernaWorkflowNodeOutput {
+                node_kind: kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND
+                module_category: kloks_blood.ferna_contract.FERNA_MODULE_CATEGORY
+                node_id: input.node_id.clone()
+                operation: .Inspect
+                project_id: proj.project_id.clone()
+                task_id: .None
+                karma_execution_id: .None
+                status: "ok"
+                artifact_refs: Vec.new()
+                repo_ref: kloks_blood.ferna_storage.clone_opt_str(proj.attached_repo_id)
+                summary: "Project ${proj.name} (${proj.stack_profile}, ${proj.files.len()} files)"
+            }
+        }
+        .AttachRepo => {
+            let provider = match input.repo_provider {
+                .Some(p) => p
+                .None => kloks_blood.ferna_contract.RepoProviderKind.GitHub
+            }
+            let repo = FernaService.attach_repository(
+                mut svc,
+                kloks_blood.ferna_contract.AttachRepositoryRequest {
+                    auth: kloks_blood.ferna_contract.FernaCallerAuth {
+                        service_id: input.auth.service_id.clone()
+                        owner_id: input.auth.owner_id.clone()
+                        auth_token: input.auth.auth_token.clone()
+                    }
+                    project_id: input.project_id.clone()
+                    provider: provider
+                    account_alias: match input.account_alias { .Some(a) => a.clone(), .None => "" }
+                    repo_owner: match input.repo_owner { .Some(o) => o.clone(), .None => "" }
+                    repo_name: match input.repo_name { .Some(n) => n.clone(), .None => "" }
+                    project_path_or_id: ""
+                    branch: kloks_blood.ferna_storage.clone_opt_str(input.repo_branch)
+                },
+                now_ms,
+            )?
+            kloks_blood.ferna_contract.FernaWorkflowNodeOutput {
+                node_kind: kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND
+                module_category: kloks_blood.ferna_contract.FERNA_MODULE_CATEGORY
+                node_id: input.node_id.clone()
+                operation: .AttachRepo
+                project_id: input.project_id.clone()
+                task_id: .None
+                karma_execution_id: .None
+                status: "ok"
+                artifact_refs: Vec.new()
+                repo_ref: .Some(repo.clone_url.clone())
+                summary: "Attached ${repo.clone_url} (${repo.checked_out_branch})"
+            }
+        }
+        .Package => {
+            let art = FernaService.package_project(
+                mut svc,
+                kloks_blood.ferna_contract.PackageProjectRequest {
+                    auth: kloks_blood.ferna_contract.FernaCallerAuth {
+                        service_id: input.auth.service_id.clone()
+                        owner_id: input.auth.owner_id.clone()
+                        auth_token: input.auth.auth_token.clone()
+                    }
+                    project_id: input.project_id.clone()
+                    idempotency_key: .None
+                    env_id: kloks_blood.ferna_storage.clone_opt_str(input.env_id)
+                    version: match input.version { .Some(v) => v.clone(), .None => "0.1.0" }
+                    format: "tar.gz"
+                    entrypoint: match input.entrypoint { .Some(ep) => ep.clone(), .None => "package" }
+                    timeout_ms: 60000u64
+                },
+                now_ms,
+            )?
+            let refs: Vec<str> = Vec.new()
+            refs.push(art.hydra_storage_ref.clone())
+            kloks_blood.ferna_contract.FernaWorkflowNodeOutput {
+                node_kind: kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND
+                module_category: kloks_blood.ferna_contract.FERNA_MODULE_CATEGORY
+                node_id: input.node_id.clone()
+                operation: .Package
+                project_id: input.project_id.clone()
+                task_id: .Some(art.task_id)
+                karma_execution_id: .Some(art.karma_execution_id)
+                status: "succeeded"
+                artifact_refs: move refs
+                repo_ref: .None
+                summary: "Packaged ${art.name}"
+            }
+        }
+        .Debug => {
+            let tid = match input.target_task_id {
+                .Some(id) => id.clone()
+                .None => ""
+            }
+            let report = FernaService.inspect_diagnostics(svc, input.auth, tid)?
+            kloks_blood.ferna_contract.FernaWorkflowNodeOutput {
+                node_kind: kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND
+                module_category: kloks_blood.ferna_contract.FERNA_MODULE_CATEGORY
+                node_id: input.node_id.clone()
+                operation: .Debug
+                project_id: input.project_id.clone()
+                task_id: .Some(report.task_id)
+                karma_execution_id: .Some(report.karma_execution_id)
+                status: "ok"
+                artifact_refs: Vec.new()
+                repo_ref: .None
+                summary: "Diagnostics: ${report.error_count} error(s), ${report.warning_count} warning(s)"
+            }
+        }
+        _ => {
+            let dev_op = match input.operation {
+                .Build => kloks_blood.ferna_contract.DevOperationKind.Build
+                .Test => kloks_blood.ferna_contract.DevOperationKind.Test
+                .Lint => kloks_blood.ferna_contract.DevOperationKind.Lint
+                .ExecScript => kloks_blood.ferna_contract.DevOperationKind.RunScript
+                _ => kloks_blood.ferna_contract.DevOperationKind.Build
+            }
+            let t = FernaService.execute_dev_task(
+                mut svc,
+                kloks_blood.ferna_contract.DevTaskRequest {
+                    auth: kloks_blood.ferna_contract.FernaCallerAuth {
+                        service_id: input.auth.service_id.clone()
+                        owner_id: input.auth.owner_id.clone()
+                        auth_token: input.auth.auth_token.clone()
+                    }
+                    project_id: input.project_id.clone()
+                    idempotency_key: .None
+                    operation: dev_op
+                    env_id: kloks_blood.ferna_storage.clone_opt_str(input.env_id)
+                    entrypoint: match input.entrypoint { .Some(ep) => ep.clone(), .None => "run" }
+                    runtime: .None
+                    script_content: kloks_blood.ferna_storage.clone_opt_str(input.script_content)
+                    env_vars: kloks_blood.ferna_storage.clone_config_vec(input.env_vars)
+                    secret_refs: Vec.new()
+                    timeout_ms: 60000u64
+                    max_retries: 1u64
+                    prior_task_id: .None
+                    changeset_id: .None
+                },
+                now_ms,
+            )?
+            kloks_blood.ferna_contract.FernaWorkflowNodeOutput {
+                node_kind: kloks_blood.ferna_contract.FERNA_WORKFLOW_NODE_KIND
+                module_category: kloks_blood.ferna_contract.FERNA_MODULE_CATEGORY
+                node_id: input.node_id.clone()
+                operation: input.operation
+                project_id: input.project_id.clone()
+                task_id: .Some(t.task_id)
+                karma_execution_id: kloks_blood.ferna_storage.clone_opt_str(t.karma_execution_id)
+                status: if t.state == .Succeeded { "succeeded" } else { "failed" }
+                artifact_refs: t.output_refs
+                repo_ref: kloks_blood.ferna_storage.clone_opt_str(t.repo_id)
+                summary: t.progress_message
+            }
+        }
+    }
+}

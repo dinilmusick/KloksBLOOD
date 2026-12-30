@@ -1,0 +1,146 @@
+namespace kloks_blood.ferna_storage
+
+pub fn clone_file_entry(
+    f: kloks_blood.ferna_contract.ProjectFileEntry,
+) -> kloks_blood.ferna_contract.ProjectFileEntry {
+    kloks_blood.ferna_contract.ProjectFileEntry {
+        path: f.path.clone()
+        sha256_hex: f.sha256_hex.clone()
+        size_bytes: f.size_bytes
+        content: f.content.clone()
+    }
+}
+
+pub fn clone_file_vec(
+    xs: Vec<kloks_blood.ferna_contract.ProjectFileEntry>,
+) -> Vec<kloks_blood.ferna_contract.ProjectFileEntry> {
+    let out: Vec<kloks_blood.ferna_contract.ProjectFileEntry> = Vec.new()
+    for i in 0u64..xs.len() {
+        out.push(clone_file_entry(xs[i]))
+    }
+    out
+}
+
+pub fn clone_project(
+    p: kloks_blood.ferna_contract.ProjectRecord,
+) -> kloks_blood.ferna_contract.ProjectRecord {
+    kloks_blood.ferna_contract.ProjectRecord {
+        project_id: p.project_id.clone()
+        owner_id: p.owner_id.clone()
+        name: p.name.clone()
+        description: p.description.clone()
+        root_path: p.root_path.clone()
+        stack_profile: p.stack_profile.clone()
+        language: p.language
+        framework: p.framework
+        config: clone_config_vec(p.config)
+        metadata: clone_config_vec(p.metadata)
+        dependencies: clone_dependency_vec(p.dependencies)
+        attached_repo_id: clone_opt_str(p.attached_repo_id)
+        active_env_id: clone_opt_str(p.active_env_id)
+        files: clone_file_vec(p.files)
+        created_at_ms: p.created_at_ms
+        updated_at_ms: p.updated_at_ms
+    }
+}
+
+pub fn clone_repository(
+    r: kloks_blood.ferna_contract.RepositoryRef,
+) -> kloks_blood.ferna_contract.RepositoryRef {
+    kloks_blood.ferna_contract.RepositoryRef {
+        repo_id: r.repo_id.clone()
+        project_id: r.project_id.clone()
+        owner_id: r.owner_id.clone()
+        provider: r.provider
+        account_alias: r.account_alias.clone()
+        repo_owner: r.repo_owner.clone()
+        repo_name: r.repo_name.clone()
+        project_path_or_id: r.project_path_or_id.clone()
+        clone_url: r.clone_url.clone()
+        default_branch: r.default_branch.clone()
+        checked_out_branch: r.checked_out_branch.clone()
+        last_commit_sha: clone_opt_str(r.last_commit_sha)
+        synced_at_ms: r.synced_at_ms
+    }
+}
+
+pub fn clone_toolchain(
+    t: kloks_blood.ferna_contract.ToolchainSpec,
+) -> kloks_blood.ferna_contract.ToolchainSpec {
+    kloks_blood.ferna_contract.ToolchainSpec {
+        runtime: t.runtime.clone()
+        version: t.version.clone()
+        packages: clone_str_vec(t.packages)
+    }
+}
+
+pub fn clone_opt_terra(
+    t: Option<kloks_blood.ferna_contract.TerraBoundaryRef>,
+) -> Option<kloks_blood.ferna_contract.TerraBoundaryRef> {
+    match t {
+        .Some(v) => .Some(kloks_blood.ferna_contract.TerraBoundaryRef {
+            requires_terra_lifecycle: v.requires_terra_lifecycle
+            burrow_id: clone_opt_str(v.burrow_id)
+            deployment_profile: v.deployment_profile.clone()
+            handoff_reason: v.handoff_reason.clone()
+        })
+        .None => .None
+    }
+}
+
+pub fn clone_environment(
+    e: kloks_blood.ferna_contract.DevelopmentEnvironment,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment {
+    kloks_blood.ferna_contract.DevelopmentEnvironment {
+        env_id: e.env_id.clone()
+        project_id: e.project_id.clone()
+        owner_id: e.owner_id.clone()
+        name: e.name.clone()
+        backend: e.backend
+        persistence_mode: e.persistence_mode
+        stack_profile: e.stack_profile.clone()
+        toolchain: clone_toolchain(e.toolchain)
+        attached_repo_id: clone_opt_str(e.attached_repo_id)
+        checked_out_branch: clone_opt_str(e.checked_out_branch)
+        state: e.state
+        backend_instance_id: e.backend_instance_id.clone()
+        workspace_path: e.workspace_path.clone()
+        terra_boundary: clone_opt_terra(e.terra_boundary)
+        created_at_ms: e.created_at_ms
+        updated_at_ms: e.updated_at_ms
+    }
+}
+
+pub fn clone_file_change(
+    c: kloks_blood.ferna_contract.FileChange,
+) -> kloks_blood.ferna_contract.FileChange {
+    kloks_blood.ferna_contract.FileChange {
+        path: c.path.clone()
+        kind: c.kind
+        base_sha256: clone_opt_str(c.base_sha256)
+        new_sha256: clone_opt_str(c.new_sha256)
+        new_content: clone_opt_str(c.new_content)
+        diff_summary: c.diff_summary.clone()
+    }
+}
+
+pub fn clone_changeset(
+    cs: kloks_blood.ferna_contract.ChangesetRecord,
+) -> kloks_blood.ferna_contract.ChangesetRecord {
+    let chs: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    for i in 0u64..cs.changes.len() {
+        chs.push(clone_file_change(cs.changes[i]))
+    }
+    kloks_blood.ferna_contract.ChangesetRecord {
+        changeset_id: cs.changeset_id.clone()
+        project_id: cs.project_id.clone()
+        owner_id: cs.owner_id.clone()
+        task_id: clone_opt_str(cs.task_id)
+        operation_kind: cs.operation_kind
+        summary: cs.summary.clone()
+        status: cs.status
+        changes: move chs
+        created_at_ms: cs.created_at_ms
+        applied_at_ms: cs.applied_at_ms
+    }
+}

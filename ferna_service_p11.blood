@@ -1,0 +1,162 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.apply_changeset<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    changeset_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.ChangesetRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let cs = FernaService.inspect_changeset(svc, auth, changeset_id)?
+    if cs.status != .Proposed {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .InvalidTransition,
+            "Only Proposed changesets can be applied",
+            false,
+        )
+    }
+    let proj = require_owned_project(svc, cs.project_id, auth.owner_id)?
+
+    // Conflict detection pass: never silently overwrite unrelated project changes
+    for i in 0u64..cs.changes.len() {
+        let ch = cs.changes[i]
+        let cur = find_project_file(proj.files, ch.path)
+        match ch.kind {
+            .Create => {
+                if cur is .Some(_) {
+                    cs.status = .Conflict
+                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .ChangesetConflict,
+                        "Cannot create ${ch.path}: file already exists",
+                        false,
+                    )
+                }
+            }
+            .Modify => {
+                match cur {
+                    .None => {
+                        cs.status = .Conflict
+                        kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
+                        fail kloks_blood.ferna_contract.FernaError.new(
+                            .ChangesetConflict,
+                            "Cannot modify ${ch.path}: file does not exist",
+                            false,
+                        )
+                    }
+                    .Some(ef) => {
+                        match ch.base_sha256 {
+                            .Some(expected_base) => {
+                                if ef.sha256_hex != expected_base {
+                                    cs.status = .Conflict
+                                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
+                                    fail kloks_blood.ferna_contract.FernaError.new(
+                                        .ChangesetConflict,
+                                        "Conflict on ${ch.path}: file modified since changeset was proposed",
+                                        false,
+                                    )
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+            }
+            .Delete => {
+                match cur {
+                    .None => {
+                        cs.status = .Conflict
+                        kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
+                        fail kloks_blood.ferna_contract.FernaError.new(
+                            .ChangesetConflict,
+                            "Cannot delete ${ch.path}: file does not exist",
+                            false,
+                        )
+                    }
+                    .Some(ef) => {
+                        match ch.base_sha256 {
+                            .Some(expected_base) => {
+                                if ef.sha256_hex != expected_base {
+                                    cs.status = .Conflict
+                                    kloks_blood.ferna_storage.FernaStore.save_changeset(mut svc.store, cs)?
+                                    fail kloks_blood.ferna_contract.FernaError.new(
+                                        .ChangesetConflict,
+                                        "Conflict on delete ${ch.path}: file modified since changeset was proposed",
+                                        false,
+                                    )
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Apply all file changes atomically to project state
+    for i in 0u64..cs.changes.len() {
+        let ch = cs.changes[i]
+        let next_files: Vec<kloks_blood.ferna_contract.ProjectFileEntry> = Vec.new()
+        for j in 0u64..proj.files.len() {
+            if proj.files[j].path != ch.path {
+                next_files.push(kloks_blood.ferna_storage.clone_file_entry(proj.files[j]))
+            }
+        }
+        match ch.kind {
+            .Create => {
+                let body = match ch.new_content {
+                    .Some(b) => b.clone()
+                    .None => ""
+                }
+                let sha = kloks_blood.ferna_contract.compute_digest_hex64(body)
+                next_files.push(kloks_blood.ferna_contract.ProjectFileEntry {
+                    path: ch.path.clone()
+                    sha256_hex: move sha
+                    size_bytes: body.len()
+                    content: move body
+                })
+            }
+            .Modify => {
+                let body = match ch.new_content {
+                    .Some(b) => b.clone()
+                    .None => ""
+                }
+                let sha = kloks_blood.ferna_contract.compute_digest_hex64(body)
+                next_files.push(kloks_blood.ferna_contract.ProjectFileEntry {
+                    path: ch.path.clone()
+                    sha256_hex: move sha
+                    size_bytes: body.len()
+                    content: move body
+                })
+            }
+            .Delete => {}
+        }
+        proj.files = move next_files
+    }
+
+    proj.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, proj)?
+    cs.status = .Applied
+    cs.applied_at_ms = .Some(now_ms)
+    kloks_blood.ferna_storage.FernaStore.save_changeset(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_changeset(cs),
+    )?
+    record_audit(
+        mut svc,
+        auth.owner_id,
+        .Some(cs.project_id.clone()),
+        auth.service_id,
+        "coding.apply_changeset",
+        "ok",
+        "Applied changeset ${cs.changeset_id}",
+        now_ms,
+    )?
+    cs
+}

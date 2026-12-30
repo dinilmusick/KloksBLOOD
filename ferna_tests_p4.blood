@@ -1,0 +1,154 @@
+namespace kloks_blood.ferna_tests
+
+// ---------------------------------------------------------------------------
+// 3. Development Environment (Furnace) Lifecycle & Terra Boundary
+// ---------------------------------------------------------------------------
+
+test "ferna environment lifecycle and persistent terra boundary handoff" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("env-proj"), 3000u64)?
+    let _repo = svc.attach_repository(
+        kloks_blood.ferna_contract.AttachRepositoryRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            provider: .GitHub
+            account_alias: "DINILMUSICK"
+            repo_owner: "DINILMUSICK"
+            repo_name: "KloksBLOOD"
+            project_path_or_id: "DINILMUSICK/KloksBLOOD"
+            branch: .Some("main")
+        },
+        3010u64,
+    )?
+
+    // Ephemeral Daytona environment
+    let env = svc.create_environment(
+        kloks_blood.ferna_contract.CreateEnvironmentRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            name: "dev-daytona"
+            backend: .Daytona
+            persistence_mode: .Ephemeral
+            stack_profile: .Some("blood")
+            toolchain: kloks_blood.ferna_contract.ToolchainSpec {
+                runtime: "blood"
+                version: "0.0.26"
+                packages: Vec.new()
+            }
+            workspace_path: .None
+        },
+        3020u64,
+    )?
+    assert env.state == .Provisioning
+    assert env.terra_boundary is .None
+
+    let ready = svc.initialize_environment(alice_auth(), env.env_id.clone(), 3030u64)?
+    assert ready.state == .Ready
+
+    let with_repo = svc.attach_repo_to_environment(alice_auth(), env.env_id.clone(), 3040u64)?
+    assert with_repo.attached_repo_id is .Some(_)
+
+    let reset = svc.reset_environment(alice_auth(), env.env_id.clone(), 3050u64)?
+    assert reset.state == .Ready
+
+    let term = svc.terminate_environment(alice_auth(), env.env_id.clone(), 3060u64)?
+    assert term.state == .Terminated
+
+    // Persistent environment establishes clean Terra boundary handoff
+    let persist_env = svc.create_environment(
+        kloks_blood.ferna_contract.CreateEnvironmentRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            name: "persistent-furnace"
+            backend: .PersistentTerra
+            persistence_mode: .Persistent
+            stack_profile: .Some("blood")
+            toolchain: kloks_blood.ferna_contract.ToolchainSpec {
+                runtime: "blood"
+                version: "0.0.26"
+                packages: Vec.new()
+            }
+            workspace_path: .None
+        },
+        3070u64,
+    )?
+    match persist_env.terra_boundary {
+        .Some(tb) => assert tb.requires_terra_lifecycle
+        .None => assert false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Coding Operations, Changesets & Conflict Protection
+// ---------------------------------------------------------------------------
+
+test "ferna changeset propose apply conflict detection and code analysis" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("code-proj"), 4000u64)?
+
+    // Static code analysis detects TODO marker
+    let report = svc.analyze_code(alice_auth(), proj.project_id.clone())?
+    assert report.files_scanned == 2u64
+    assert report.findings.len() == 1u64
+
+    // Propose two changesets against the same base file SHA
+    let ch1: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    ch1.push(kloks_blood.ferna_contract.FileChange {
+        path: "src/main.blood"
+        kind: .Modify
+        base_sha256: .None
+        new_sha256: .None
+        new_content: .Some("namespace sample.main\npub fn hello() -> str { \"hello v2\" }\n")
+        diff_summary: "Update greeting to v2"
+    })
+    let cs1 = svc.propose_changeset(
+        kloks_blood.ferna_contract.ProposeChangesetRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            operation_kind: .ModifyCode
+            summary: "Update greeting"
+            changes: move ch1
+        },
+        4010u64,
+    )?
+
+    let ch2: Vec<kloks_blood.ferna_contract.FileChange> = Vec.new()
+    ch2.push(kloks_blood.ferna_contract.FileChange {
+        path: "src/main.blood"
+        kind: .Modify
+        base_sha256: .None
+        new_sha256: .None
+        new_content: .Some("namespace sample.main\npub fn hello() -> str { \"stale overwrite\" }\n")
+        diff_summary: "Stale edit"
+    })
+    let cs2 = svc.propose_changeset(
+        kloks_blood.ferna_contract.ProposeChangesetRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            operation_kind: .ModifyCode
+            summary: "Stale edit"
+            changes: move ch2
+        },
+        4020u64,
+    )?
+
+    // Applying cs1 succeeds
+    let applied = svc.apply_changeset(alice_auth(), cs1.changeset_id.clone(), 4030u64)?
+    assert applied.status == .Applied
+
+    // Applying stale cs2 MUST fail with ChangesetConflict (never silently overwrite!)
+    let conflict_code = try {
+        let _ = svc.apply_changeset(alice_auth(), cs2.changeset_id.clone(), 4040u64)?
+        kloks_blood.ferna_contract.FernaErrorCode.InvalidRequest
+    } catch {
+        e => e.code
+    }
+    assert conflict_code == .ChangesetConflict
+}
+
+// ---------------------------------------------------------------------------
+// 5. Real KarmaEngine Delegation Verification
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct StubExternalAdapter {}

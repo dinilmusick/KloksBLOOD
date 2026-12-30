@@ -1,0 +1,163 @@
+namespace kloks_blood.ferna_storage
+
+priv fn mem_ferna_store_get_repository(
+    store: InMemoryFernaStore,
+    repo_id: str,
+) -> Option<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.repositories.len() {
+        if store.repositories[i].repo_id == repo_id {
+            return .Some(clone_repository(store.repositories[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_ferna_store_list_repositories_by_project(
+    store: InMemoryFernaStore,
+    project_id: str,
+) -> Vec<kloks_blood.ferna_contract.RepositoryRef> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.RepositoryRef> = Vec.new()
+    for i in 0u64..store.repositories.len() {
+        if store.repositories[i].project_id == project_id {
+            out.push(clone_repository(store.repositories[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_save_environment(
+    mut store: InMemoryFernaStore,
+    env: kloks_blood.ferna_contract.DevelopmentEnvironment,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    let next: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> = Vec.new()
+    let replaced = false
+    for i in 0u64..store.environments.len() {
+        if store.environments[i].env_id == env.env_id {
+            next.push(clone_environment(env))
+            replaced = true
+        } else {
+            next.push(clone_environment(store.environments[i]))
+        }
+    }
+    if !replaced {
+        next.push(clone_environment(env))
+    }
+    store.environments = move next
+}
+
+priv fn mem_ferna_store_get_environment(
+    store: InMemoryFernaStore,
+    env_id: str,
+) -> Option<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.environments.len() {
+        if store.environments[i].env_id == env_id {
+            return .Some(clone_environment(store.environments[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_ferna_store_list_environments_by_owner(
+    store: InMemoryFernaStore,
+    owner_id: str,
+) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> = Vec.new()
+    for i in 0u64..store.environments.len() {
+        if store.environments[i].owner_id == owner_id {
+            out.push(clone_environment(store.environments[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_list_environments_by_project(
+    store: InMemoryFernaStore,
+    project_id: str,
+) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> = Vec.new()
+    for i in 0u64..store.environments.len() {
+        if store.environments[i].project_id == project_id {
+            out.push(clone_environment(store.environments[i]))
+        }
+    }
+    out
+}
+
+priv fn mem_ferna_store_count_environments(store: InMemoryFernaStore) -> u64 fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    store.environments.len()
+}
+
+priv fn mem_ferna_store_save_changeset(
+    mut store: InMemoryFernaStore,
+    cs: kloks_blood.ferna_contract.ChangesetRecord,
+) -> () fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_writes {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected write failure", true)
+    }
+    let next: Vec<kloks_blood.ferna_contract.ChangesetRecord> = Vec.new()
+    let replaced = false
+    for i in 0u64..store.changesets.len() {
+        if store.changesets[i].changeset_id == cs.changeset_id {
+            next.push(clone_changeset(cs))
+            replaced = true
+        } else {
+            next.push(clone_changeset(store.changesets[i]))
+        }
+    }
+    if !replaced {
+        next.push(clone_changeset(cs))
+    }
+    store.changesets = move next
+}
+
+priv fn mem_ferna_store_get_changeset(
+    store: InMemoryFernaStore,
+    changeset_id: str,
+) -> Option<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    for i in 0u64..store.changesets.len() {
+        if store.changesets[i].changeset_id == changeset_id {
+            return .Some(clone_changeset(store.changesets[i]))
+        }
+    }
+    .None
+}
+
+priv fn mem_ferna_store_list_changesets_by_project(
+    store: InMemoryFernaStore,
+    project_id: str,
+) -> Vec<kloks_blood.ferna_contract.ChangesetRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    if store.fail_reads {
+        fail kloks_blood.ferna_contract.FernaError.new(.StorageError, "Injected read failure", true)
+    }
+    let out: Vec<kloks_blood.ferna_contract.ChangesetRecord> = Vec.new()
+    for i in 0u64..store.changesets.len() {
+        if store.changesets[i].project_id == project_id {
+            out.push(clone_changeset(store.changesets[i]))
+        }
+    }
+    out
+}

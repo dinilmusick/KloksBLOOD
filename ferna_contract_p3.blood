@@ -1,0 +1,173 @@
+namespace kloks_blood.ferna_contract
+
+@derive(Show, std.Json)
+pub struct ProjectStackInfo {
+    pub project_id: str
+    pub language: ProjectLanguage
+    pub framework: ProjectFramework
+    pub stack_profile: str
+    pub detected_signals: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct ProjectStructureSummary {
+    pub project_id: str
+    pub root_path: str
+    pub file_count: u64
+    pub total_bytes: u64
+    pub file_paths: Vec<str>
+    pub dependency_count: u64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DependencyAction {
+    AddOrUpdate
+    Remove
+}
+
+@derive(Show, std.Json)
+pub struct ManageDependencyRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub action: DependencyAction
+    pub dependency: ProjectDependency
+}
+
+// ---------------------------------------------------------------------------
+// 5. B — Repository Management Contracts (via Pandora + Provider Services)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum RepoProviderKind {
+    GitHub
+    GitLab
+    External
+}
+
+pub fn RepoProviderKind.canonical_id(kind: RepoProviderKind) -> str {
+    match kind {
+        .GitHub => "github"
+        .GitLab => "gitlab"
+        .External => "external"
+    }
+}
+
+@derive(Show, std.Json)
+pub struct RepositoryRef {
+    pub repo_id: str
+    pub project_id: str
+    pub owner_id: str
+    pub provider: RepoProviderKind
+    pub account_alias: str
+    pub repo_owner: str
+    pub repo_name: str
+    pub project_path_or_id: str
+    pub clone_url: str
+    pub default_branch: str
+    pub checked_out_branch: str
+    pub last_commit_sha: Option<str>
+    pub synced_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct DiscoverRepositoriesRequest {
+    pub auth: FernaCallerAuth
+    pub provider: RepoProviderKind
+    pub account_alias: str
+    pub page: u64
+    pub per_page: u64
+}
+
+@derive(Show, std.Json)
+pub struct DiscoveredRepository {
+    pub provider: RepoProviderKind
+    pub remote_id: str
+    pub full_name: str
+    pub clone_url: str
+    pub default_branch: str
+    pub is_private: bool
+}
+
+@derive(Show, std.Json)
+pub struct CreateRemoteRepositoryRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub provider: RepoProviderKind
+    pub account_alias: str
+    pub name: str
+    pub description: str
+    pub is_private: bool
+}
+
+@derive(Show, std.Json)
+pub struct AttachRepositoryRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub provider: RepoProviderKind
+    pub account_alias: str
+    pub repo_owner: str
+    pub repo_name: str
+    pub project_path_or_id: str
+    pub branch: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct BranchInfo {
+    pub name: str
+    pub commit_sha: str
+    pub is_protected: bool
+}
+
+@derive(Show, std.Json)
+pub struct CommitInfo {
+    pub sha: str
+    pub message: str
+    pub author: str
+    pub url: str
+}
+
+@derive(Show, std.Json)
+pub struct PullRequestInfo {
+    pub number: u64
+    pub title: str
+    pub state: str
+    pub head_branch: str
+    pub base_branch: str
+    pub url: str
+}
+
+@derive(Show, std.Json)
+pub struct CreatePullRequestRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub title: str
+    pub body: str
+    pub head_branch: str
+    pub base_branch: str
+}
+
+@derive(Show, std.Json)
+pub struct RepoFileReadRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub file_path: str
+    pub git_ref: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct RepoFileWriteRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub file_path: str
+    pub content: str
+    pub commit_message: str
+    pub branch: Option<str>
+    pub expected_sha: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct RepoFileSnapshot {
+    pub path: str
+    pub sha: str
+    pub content: str
+}

@@ -1,0 +1,173 @@
+namespace kloks_blood.ferna_contract
+
+@derive(Show, std.Json)
+pub struct RepoSyncResult {
+    pub repo_id: str
+    pub project_id: str
+    pub branch: str
+    pub head_commit_sha: Option<str>
+    pub branch_count: u64
+    pub synced_at_ms: u64
+}
+
+// ---------------------------------------------------------------------------
+// 6. C — Development Environments (Furnace) Contracts
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum EnvironmentBackendKind {
+    AtaxRemote
+    Daytona
+    E2B
+    PersistentTerra
+    Custom
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum EnvironmentPersistenceMode {
+    Ephemeral
+    Persistent
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum EnvironmentState {
+    Provisioning
+    Initializing
+    Ready
+    Busy
+    Degraded
+    Resetting
+    Paused
+    Terminated
+    Failed
+}
+
+@derive(Show, std.Json)
+pub struct TerraBoundaryRef {
+    pub requires_terra_lifecycle: bool
+    pub burrow_id: Option<str>
+    pub deployment_profile: str
+    pub handoff_reason: str
+}
+
+@derive(Show, std.Json)
+pub struct ToolchainSpec {
+    pub runtime: str
+    pub version: str
+    pub packages: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct DevelopmentEnvironment {
+    pub env_id: str
+    pub project_id: str
+    pub owner_id: str
+    pub name: str
+    pub backend: EnvironmentBackendKind
+    pub persistence_mode: EnvironmentPersistenceMode
+    pub stack_profile: str
+    pub toolchain: ToolchainSpec
+    pub attached_repo_id: Option<str>
+    pub checked_out_branch: Option<str>
+    pub state: EnvironmentState
+    pub backend_instance_id: str
+    pub workspace_path: str
+    pub terra_boundary: Option<TerraBoundaryRef>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct CreateEnvironmentRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub name: str
+    pub backend: EnvironmentBackendKind
+    pub persistence_mode: EnvironmentPersistenceMode
+    pub stack_profile: Option<str>
+    pub toolchain: ToolchainSpec
+    pub workspace_path: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct ConfigureEnvironmentRequest {
+    pub auth: FernaCallerAuth
+    pub env_id: str
+    pub stack_profile: Option<str>
+    pub toolchain: Option<ToolchainSpec>
+    pub workspace_path: Option<str>
+}
+
+// ---------------------------------------------------------------------------
+// 7. D — Coding Operations & Changeset Tracking Contracts
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum CodingOperationKind {
+    GenerateCode
+    ModifyCode
+    CreateFile
+    DeleteFile
+    Refactor
+    AnalyzeCode
+    UpdateDependencies
+    UpdateConfig
+    GenerateScript
+    ProjectWideModify
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FileChangeKind {
+    Create
+    Modify
+    Delete
+}
+
+@derive(Show, std.Json)
+pub struct FileChange {
+    pub path: str
+    pub kind: FileChangeKind
+    pub base_sha256: Option<str>
+    pub new_sha256: Option<str>
+    pub new_content: Option<str>
+    pub diff_summary: str
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ChangesetStatus {
+    Proposed
+    Applied
+    Rejected
+    Reverted
+    Conflict
+}
+
+@derive(Show, std.Json)
+pub struct ChangesetRecord {
+    pub changeset_id: str
+    pub project_id: str
+    pub owner_id: str
+    pub task_id: Option<str>
+    pub operation_kind: CodingOperationKind
+    pub summary: str
+    pub status: ChangesetStatus
+    pub changes: Vec<FileChange>
+    pub created_at_ms: u64
+    pub applied_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct ProposeChangesetRequest {
+    pub auth: FernaCallerAuth
+    pub project_id: str
+    pub operation_kind: CodingOperationKind
+    pub summary: str
+    pub changes: Vec<FileChange>
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DiagnosticSeverity {
+    Error
+    Warning
+    Info
+}

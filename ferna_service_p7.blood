@@ -1,0 +1,150 @@
+namespace kloks_blood.ferna_service
+
+pub fn FernaService.sync_repository<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.RepoSyncResult fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let repo = require_attached_repo(svc, project_id, auth.owner_id)?
+    let branches = kloks_blood.ferna_backends.FernaRepoGateway.list_branches(
+        mut svc.repo_gateway,
+        kloks_blood.ferna_storage.clone_repository(repo),
+        now_ms,
+    )?
+    let commits = kloks_blood.ferna_backends.FernaRepoGateway.list_commits(
+        mut svc.repo_gateway,
+        kloks_blood.ferna_storage.clone_repository(repo),
+        repo.checked_out_branch.clone(),
+        now_ms,
+    )?
+    let head_sha: Option<str> = if commits.len() > 0u64 {
+        .Some(commits[0u64].sha.clone())
+    } else {
+        .None
+    }
+    repo.last_commit_sha = kloks_blood.ferna_storage.clone_opt_str(head_sha)
+    repo.synced_at_ms = now_ms
+    let repo_id = repo.repo_id.clone()
+    let branch = repo.checked_out_branch.clone()
+    kloks_blood.ferna_storage.FernaStore.save_repository(mut svc.store, repo)?
+    kloks_blood.ferna_contract.RepoSyncResult {
+        repo_id: move repo_id
+        project_id: project_id.clone()
+        branch: move branch
+        head_commit_sha: move head_sha
+        branch_count: branches.len()
+        synced_at_ms: now_ms
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C. Development Environment (Furnace) Lifecycle Operations
+// ---------------------------------------------------------------------------
+
+pub fn FernaService.create_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    req: kloks_blood.ferna_contract.CreateEnvironmentRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, req.auth)?
+    let proj = require_owned_project(svc, req.project_id, req.auth.owner_id)?
+    if !kloks_blood.ferna_backends.EnvironmentBackend.supports_backend(svc.env_backend, req.backend) {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .UnsupportedBackend,
+            "Requested development environment backend is not supported",
+            false,
+        )
+    }
+    let env_id = next_id(mut svc, "furnace")
+    let stack = match req.stack_profile {
+        .Some(sp) => sp.clone()
+        .None => proj.stack_profile.clone()
+    }
+    let ws = match req.workspace_path {
+        .Some(w) => w.clone()
+        .None => proj.root_path.clone()
+    }
+    let prov = kloks_blood.ferna_backends.EnvironmentBackend.provision_env(
+        mut svc.env_backend,
+        kloks_blood.ferna_backends.EnvProvisionSpec {
+            env_id: env_id.clone()
+            project_id: proj.project_id.clone()
+            owner_id: req.auth.owner_id.clone()
+            name: req.name.clone()
+            backend: req.backend
+            persistence_mode: req.persistence_mode
+            stack_profile: stack.clone()
+            toolchain: kloks_blood.ferna_storage.clone_toolchain(req.toolchain)
+            workspace_path: ws.clone()
+        },
+        now_ms,
+    )?
+    let env = kloks_blood.ferna_contract.DevelopmentEnvironment {
+        env_id: env_id.clone()
+        project_id: proj.project_id.clone()
+        owner_id: req.auth.owner_id.clone()
+        name: req.name.clone()
+        backend: req.backend
+        persistence_mode: req.persistence_mode
+        stack_profile: move stack
+        toolchain: kloks_blood.ferna_storage.clone_toolchain(req.toolchain)
+        attached_repo_id: .None
+        checked_out_branch: .None
+        state: prov.state
+        backend_instance_id: move prov.backend_instance_id
+        workspace_path: move prov.workspace_path
+        terra_boundary: move prov.terra_boundary
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+    kloks_blood.ferna_storage.FernaStore.save_environment(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_environment(env),
+    )?
+    proj.active_env_id = .Some(env_id)
+    proj.updated_at_ms = now_ms
+    kloks_blood.ferna_storage.FernaStore.save_project(mut svc.store, proj)?
+    record_audit(
+        mut svc,
+        req.auth.owner_id,
+        .Some(req.project_id.clone()),
+        req.auth.service_id,
+        "env.create",
+        "ok",
+        "Provisioned environment ${env.env_id}",
+        now_ms,
+    )?
+    env
+}
+
+pub fn FernaService.discover_environments<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: Option<str>,
+) -> Vec<kloks_blood.ferna_contract.DevelopmentEnvironment> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    match project_id {
+        .Some(pid) => {
+            let _ = require_owned_project(svc, pid, auth.owner_id)?
+            kloks_blood.ferna_storage.FernaStore.list_environments_by_project(svc.store, pid)?
+        }
+        .None => kloks_blood.ferna_storage.FernaStore.list_environments_by_owner(svc.store, auth.owner_id)?
+    }
+}

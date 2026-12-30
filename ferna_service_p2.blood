@@ -1,0 +1,134 @@
+namespace kloks_blood.ferna_service
+
+fn require_owned_project<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    project_id: str,
+    owner_id: str,
+) -> kloks_blood.ferna_contract.ProjectRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let found = kloks_blood.ferna_storage.FernaStore.get_project(svc.store, project_id)?
+    match found {
+        .Some(p) => {
+            if p.owner_id != owner_id {
+                fail kloks_blood.ferna_contract.FernaError.new(
+                    .OwnerAccessDenied,
+                    "Project belongs to a different owner",
+                    false,
+                )
+            }
+            p
+        }
+        .None => fail kloks_blood.ferna_contract.FernaError.new(
+            .ProjectNotFound,
+            "Project not found: ${project_id}",
+            false,
+        )
+    }
+}
+
+fn require_owned_environment<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    env_id: str,
+    owner_id: str,
+) -> kloks_blood.ferna_contract.DevelopmentEnvironment fails { kloks_blood.ferna_contract.FernaError } {
+    let found = kloks_blood.ferna_storage.FernaStore.get_environment(svc.store, env_id)?
+    match found {
+        .Some(e) => {
+            if e.owner_id != owner_id {
+                fail kloks_blood.ferna_contract.FernaError.new(
+                    .OwnerAccessDenied,
+                    "Development environment belongs to a different owner",
+                    false,
+                )
+            }
+            e
+        }
+        .None => fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Development environment not found: ${env_id}",
+            false,
+        )
+    }
+}
+
+fn detect_stack_from_files(
+    files: Vec<kloks_blood.ferna_contract.ProjectFileEntry>,
+) -> (kloks_blood.ferna_contract.ProjectLanguage, kloks_blood.ferna_contract.ProjectFramework, str, Vec<str>) {
+    let signals: Vec<str> = Vec.new()
+    let has_blood = false
+    let has_ts = false
+    let has_py = false
+    let has_rs = false
+    let has_go = false
+
+    for i in 0u64..files.len() {
+        let p = files[i].path
+        if p == "package.blood" || p.ends_with(".blood") {
+            has_blood = true
+            signals.push("blood:${p}")
+        } else if p == "tsconfig.json" || p.ends_with(".ts") || p.ends_with(".tsx") {
+            has_ts = true
+            signals.push("typescript:${p}")
+        } else if p == "pyproject.toml" || p == "requirements.txt" || p.ends_with(".py") {
+            has_py = true
+            signals.push("python:${p}")
+        } else if p == "Cargo.toml" || p.ends_with(".rs") {
+            has_rs = true
+            signals.push("rust:${p}")
+        } else if p == "go.mod" || p.ends_with(".go") {
+            has_go = true
+            signals.push("go:${p}")
+        }
+    }
+
+    if has_blood {
+        return (.Blood, .KloksBlood, "blood", move signals)
+    }
+    if has_ts {
+        return (.TypeScript, .ViteNode, "node_ts", move signals)
+    }
+    if has_py {
+        return (.Python, .FastApi, "python", move signals)
+    }
+    if has_rs {
+        return (.Rust, .CargoTokio, "rust", move signals)
+    }
+    if has_go {
+        return (.Go, .GoStandard, "go", move signals)
+    }
+    (.Custom, .Custom, "custom", move signals)
+}
+
+fn upsert_config_entries(
+    existing: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>,
+    updates: Vec<kloks_blood.ferna_contract.ProjectConfigEntry>,
+) -> Vec<kloks_blood.ferna_contract.ProjectConfigEntry> {
+    let result = kloks_blood.ferna_storage.clone_config_vec(existing)
+    for u in 0u64..updates.len() {
+        let upd = updates[u]
+        let next: Vec<kloks_blood.ferna_contract.ProjectConfigEntry> = Vec.new()
+        let replaced = false
+        for i in 0u64..result.len() {
+            if result[i].key == upd.key {
+                next.push(kloks_blood.ferna_storage.clone_config_entry(upd))
+                replaced = true
+            } else {
+                next.push(kloks_blood.ferna_storage.clone_config_entry(result[i]))
+            }
+        }
+        if !replaced {
+            next.push(kloks_blood.ferna_storage.clone_config_entry(upd))
+        }
+        result = move next
+    }
+    result
+}

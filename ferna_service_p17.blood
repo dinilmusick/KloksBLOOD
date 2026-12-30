@@ -1,0 +1,170 @@
+namespace kloks_blood.ferna_service
+
+// ---------------------------------------------------------------------------
+// Task Lifecycle Management (Get, List, Retry, Cancel, Health)
+// ---------------------------------------------------------------------------
+
+pub fn FernaService.get_task<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    task_id: str,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let found = kloks_blood.ferna_storage.FernaStore.get_task(svc.store, task_id)?
+    match found {
+        .Some(t) => {
+            if t.owner_id != auth.owner_id {
+                fail kloks_blood.ferna_contract.FernaError.new(.OwnerAccessDenied, "Task owner mismatch", false)
+            }
+            t
+        }
+        .None => fail kloks_blood.ferna_contract.FernaError.new(.TaskNotFound, "Task not found: ${task_id}", false)
+    }
+}
+
+pub fn FernaService.list_tasks<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    project_id: Option<str>,
+) -> Vec<kloks_blood.ferna_contract.FernaTaskRecord> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    match project_id {
+        .Some(pid) => {
+            let _ = require_owned_project(svc, pid, auth.owner_id)?
+            kloks_blood.ferna_storage.FernaStore.list_tasks_by_project(svc.store, pid)?
+        }
+        .None => kloks_blood.ferna_storage.FernaStore.list_tasks_by_owner(svc.store, auth.owner_id)?
+    }
+}
+
+pub fn FernaService.retry_task<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    task_id: str,
+    entrypoint: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let prior = FernaService.get_task(svc, auth, task_id)?
+    if prior.state != .Failed {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .RetryNotAllowed,
+            "Only Failed tasks may be retried",
+            false,
+        )
+    }
+    if prior.attempt_count > prior.max_retries {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .RetryNotAllowed,
+            "Task has exhausted its max_retries budget",
+            false,
+        )
+    }
+    let retried = FernaService.execute_dev_task(
+        mut svc,
+        kloks_blood.ferna_contract.DevTaskRequest {
+            auth: kloks_blood.ferna_contract.FernaCallerAuth {
+                service_id: auth.service_id.clone()
+                owner_id: auth.owner_id.clone()
+                auth_token: auth.auth_token.clone()
+            }
+            project_id: prior.project_id.clone()
+            idempotency_key: .None
+            operation: prior.operation
+            env_id: kloks_blood.ferna_storage.clone_opt_str(prior.env_id)
+            entrypoint: entrypoint.clone()
+            runtime: .None
+            script_content: .None
+            env_vars: Vec.new()
+            secret_refs: Vec.new()
+            timeout_ms: 60000u64
+            max_retries: prior.max_retries
+            prior_task_id: .Some(prior.task_id.clone())
+            changeset_id: kloks_blood.ferna_storage.clone_opt_str(prior.changeset_id)
+        },
+        now_ms,
+    )?
+    retried.attempt_count = prior.attempt_count + 1u64
+    kloks_blood.ferna_storage.FernaStore.save_task(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_task(retried),
+    )?
+    retried
+}
+
+pub fn FernaService.cancel_task<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    mut svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+    task_id: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.FernaTaskRecord fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    let task = FernaService.get_task(svc, auth, task_id)?
+    if kloks_blood.ferna_contract.FernaTaskState.is_terminal(task.state) {
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .InvalidTransition,
+            "Cannot cancel a task already in terminal state",
+            false,
+        )
+    }
+    match task.karma_execution_id {
+        .Some(kexec_id) => {
+            let _ = kloks_blood.ferna_backends.FernaComputeGateway.cancel_workload(
+                mut svc.compute,
+                kexec_id,
+                auth.owner_id.clone(),
+                now_ms,
+            )?
+        }
+        .None => {}
+    }
+    task = transition_task(move task, .Cancelled, 100u64, "Task cancelled by caller", now_ms)?
+    kloks_blood.ferna_storage.FernaStore.save_task(
+        mut svc.store,
+        kloks_blood.ferna_storage.clone_task(task),
+    )?
+    record_audit(
+        mut svc,
+        auth.owner_id,
+        .Some(task.project_id.clone()),
+        auth.service_id,
+        "task.cancel",
+        "ok",
+        "Cancelled task ${task.task_id}",
+        now_ms,
+    )?
+    task
+}
+
+pub fn FernaService.list_audit_logs<
+    S: kloks_blood.ferna_storage.FernaStore + std.Storable,
+    C: kloks_blood.ferna_backends.FernaComputeGateway + std.Storable,
+    G: kloks_blood.ferna_backends.FernaRepoGateway + std.Storable,
+    E: kloks_blood.ferna_backends.EnvironmentBackend + std.Storable,
+>(
+    svc: FernaService<S, C, G, E>,
+    auth: kloks_blood.ferna_contract.FernaCallerAuth,
+) -> Vec<kloks_blood.ferna_contract.FernaAuditEntry> fails { kloks_blood.ferna_contract.FernaError } {
+    let _pol = authorize_caller(svc, auth)?
+    kloks_blood.ferna_storage.FernaStore.list_audit_by_owner(svc.store, auth.owner_id)?
+}

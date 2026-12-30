@@ -1,0 +1,98 @@
+namespace kloks_blood.ferna_tests
+
+// ---------------------------------------------------------------------------
+// 2. Repository Management (GitHub & GitLab) + Real Pandora/Provider Tests
+// ---------------------------------------------------------------------------
+
+test "ferna repository attach branch commit file pr and sync across github and gitlab" {
+    let svc = make_test_ferna()
+    let proj = svc.create_project(sample_blood_project_req("repo-proj"), 2000u64)?
+
+    let discovered_gh = svc.discover_repositories(
+        kloks_blood.ferna_contract.DiscoverRepositoriesRequest {
+            auth: alice_auth()
+            provider: .GitHub
+            account_alias: "DINILMUSICK"
+            page: 1u64
+            per_page: 20u64
+        },
+        2010u64,
+    )?
+    assert discovered_gh.len() == 1u64
+
+    let discovered_gl = svc.discover_repositories(
+        kloks_blood.ferna_contract.DiscoverRepositoriesRequest {
+            auth: alice_auth()
+            provider: .GitLab
+            account_alias: "TODADJP"
+            page: 1u64
+            per_page: 20u64
+        },
+        2020u64,
+    )?
+    assert discovered_gl.len() == 1u64
+
+    let repo = svc.attach_repository(
+        kloks_blood.ferna_contract.AttachRepositoryRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            provider: .GitHub
+            account_alias: "DINILMUSICK"
+            repo_owner: "DINILMUSICK"
+            repo_name: "KloksBLOOD"
+            project_path_or_id: "DINILMUSICK/KloksBLOOD"
+            branch: .Some("main")
+        },
+        2030u64,
+    )?
+    assert repo.checked_out_branch == "main"
+
+    let br = svc.create_branch(alice_auth(), proj.project_id.clone(), "feat/ferna", "main", 2040u64)?
+    assert br.name == "feat/ferna"
+
+    let checked = svc.checkout_branch(alice_auth(), proj.project_id.clone(), "feat/ferna", 2050u64)?
+    assert checked.checked_out_branch == "feat/ferna"
+
+    let commit = svc.write_repo_file(
+        kloks_blood.ferna_contract.RepoFileWriteRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            file_path: "src/ferna.blood"
+            content: "namespace ferna\npub fn ok() -> bool { true }\n"
+            commit_message: "feat: add ferna module"
+            branch: .Some("feat/ferna")
+            expected_sha: .None
+        },
+        2060u64,
+    )?
+    assert commit.sha.len() > 0u64
+
+    let snap = svc.read_repo_file(
+        kloks_blood.ferna_contract.RepoFileReadRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            file_path: "src/ferna.blood"
+            git_ref: .Some("feat/ferna")
+        },
+        2070u64,
+    )?
+    assert snap.content.contains("namespace ferna")
+
+    let pr = svc.create_pull_request(
+        kloks_blood.ferna_contract.CreatePullRequestRequest {
+            auth: alice_auth()
+            project_id: proj.project_id.clone()
+            title: "feat(ferna): implement coding service"
+            body: "Adds independent Ferna service"
+            head_branch: "feat/ferna"
+            base_branch: "main"
+        },
+        2080u64,
+    )?
+    assert pr.number == 1u64
+
+    let sync = svc.sync_repository(alice_auth(), proj.project_id.clone(), 2090u64)?
+    assert sync.branch_count >= 2u64
+    assert svc.repo_gateway.github_calls > 0u64
+    assert svc.repo_gateway.gitlab_calls > 0u64
+}

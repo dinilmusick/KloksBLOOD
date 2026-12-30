@@ -1,0 +1,191 @@
+namespace kloks_blood.ferna_backends
+
+impl EnvironmentBackend for MockEnvironmentBackend {
+    fn supports_backend(
+        backend: Self,
+        kind: kloks_blood.ferna_contract.EnvironmentBackendKind,
+    ) -> bool {
+        let _ = backend
+        match kind {
+            .AtaxRemote => true
+            .Daytona => true
+            .E2B => true
+            .PersistentTerra => true
+            .Custom => true
+        }
+    }
+
+    fn provision_env(
+        mut backend: Self,
+        spec: EnvProvisionSpec,
+        now_ms: u64,
+    ) -> EnvProvisionOutcome fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        if backend.fail_provision {
+            fail kloks_blood.ferna_contract.FernaError.new(
+                .EnvironmentNotReady,
+                "Environment backend provisioning failed",
+                true,
+            )
+        }
+        let seq = backend.next_seq
+        backend.next_seq = backend.next_seq + 1u64
+        let prefix = match spec.backend {
+            .AtaxRemote => "atax-remote"
+            .Daytona => "daytona"
+            .E2B => "e2b"
+            .PersistentTerra => "terra-handoff"
+            .Custom => "custom-env"
+        }
+        let instance_id = "${prefix}-${seq}"
+        let needs_terra = match spec.backend {
+            .PersistentTerra => true
+            _ => match spec.persistence_mode {
+                .Persistent => true
+                .Ephemeral => false
+            }
+        }
+        let terra_ref: Option<kloks_blood.ferna_contract.TerraBoundaryRef> = if needs_terra {
+            .Some(kloks_blood.ferna_contract.TerraBoundaryRef {
+                requires_terra_lifecycle: true
+                burrow_id: .None
+                deployment_profile: spec.stack_profile.clone()
+                handoff_reason: "Persistent environment lifecycle delegated to Terra boundary"
+            })
+        } else {
+            .None
+        }
+        backend.instances.push(MockEnvInstance {
+            instance_id: instance_id.clone()
+            state: .Provisioning
+            attached_url: .None
+            attached_branch: .None
+            reset_count: 0u64
+        })
+        EnvProvisionOutcome {
+            backend_instance_id: move instance_id
+            state: .Provisioning
+            workspace_path: spec.workspace_path.clone()
+            terra_boundary: move terra_ref
+        }
+    }
+
+    fn initialize_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        toolchain: kloks_blood.ferna_contract.ToolchainSpec,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = toolchain
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                if backend.instances[i].state == .Terminated {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .EnvironmentNotReady,
+                        "Cannot initialize a terminated environment",
+                        false,
+                    )
+                }
+                backend.instances[i].state = .Ready
+                return .Ready
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn attach_repo_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        clone_url: str,
+        branch: str,
+        now_ms: u64,
+    ) -> () fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                if backend.instances[i].state == .Terminated {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .EnvironmentNotReady,
+                        "Cannot attach repository to terminated environment",
+                        false,
+                    )
+                }
+                backend.instances[i].attached_url = .Some(clone_url.clone())
+                backend.instances[i].attached_branch = .Some(branch.clone())
+                return ()
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn env_status(
+        backend: Self,
+        backend_instance_id: str,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                return backend.instances[i].state
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn reset_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                if backend.instances[i].state == .Terminated {
+                    fail kloks_blood.ferna_contract.FernaError.new(
+                        .EnvironmentNotReady,
+                        "Cannot reset a terminated environment",
+                        false,
+                    )
+                }
+                backend.instances[i].reset_count = backend.instances[i].reset_count + 1u64
+                backend.instances[i].state = .Ready
+                return .Ready
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+
+    fn terminate_env(
+        mut backend: Self,
+        backend_instance_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.EnvironmentState fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = now_ms
+        for i in 0u64..backend.instances.len() {
+            if backend.instances[i].instance_id == backend_instance_id {
+                backend.instances[i].state = .Terminated
+                return .Terminated
+            }
+        }
+        fail kloks_blood.ferna_contract.FernaError.new(
+            .EnvironmentNotFound,
+            "Backend environment instance not found",
+            false,
+        )
+    }
+}

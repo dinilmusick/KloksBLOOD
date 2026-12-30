@@ -1,0 +1,168 @@
+namespace kloks_blood.ferna_backends
+
+priv fn mock_repo_list_commits(
+    mut gw: MockRepoGateway,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    branch: str,
+    now_ms: u64,
+) -> Vec<kloks_blood.ferna_contract.CommitInfo> fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match repo.provider {
+        .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+        .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+    }
+    let out: Vec<kloks_blood.ferna_contract.CommitInfo> = Vec.new()
+    out.push(kloks_blood.ferna_contract.CommitInfo {
+        sha: "abc1234567890def"
+        message: "feat: initial commit on ${branch}"
+        author: repo.repo_owner.clone()
+        url: "${repo.clone_url}/commit/abc1234567890def"
+    })
+    out
+}
+
+priv fn mock_repo_read_file(
+    mut gw: MockRepoGateway,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    file_path: str,
+    git_ref: str,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.RepoFileSnapshot fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = git_ref
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match repo.provider {
+        .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+        .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+    }
+    for i in 0u64..gw.files.len() {
+        if gw.files[i].path == file_path {
+            return kloks_blood.ferna_contract.RepoFileSnapshot {
+                path: gw.files[i].path.clone()
+                sha: gw.files[i].sha.clone()
+                content: gw.files[i].content.clone()
+            }
+        }
+    }
+    fail kloks_blood.ferna_contract.FernaError.from_service(
+        .ProviderFailed,
+        kloks_blood.ferna_contract.RepoProviderKind.canonical_id(repo.provider),
+        "Repository file not found: ${file_path}",
+        false,
+    )
+}
+
+priv fn mock_repo_write_file(
+    mut gw: MockRepoGateway,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    req: kloks_blood.ferna_contract.RepoFileWriteRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match repo.provider {
+        .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+        .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+    }
+    let new_sha = kloks_blood.pandora_contract.fnv1a64_hex("${req.file_path}:${req.content}")
+    let next: Vec<kloks_blood.ferna_contract.RepoFileSnapshot> = Vec.new()
+    let updated = false
+    for i in 0u64..gw.files.len() {
+        if gw.files[i].path == req.file_path {
+            next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+                path: req.file_path.clone()
+                sha: new_sha.clone()
+                content: req.content.clone()
+            })
+            updated = true
+        } else {
+            next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+                path: gw.files[i].path.clone()
+                sha: gw.files[i].sha.clone()
+                content: gw.files[i].content.clone()
+            })
+        }
+    }
+    if !updated {
+        next.push(kloks_blood.ferna_contract.RepoFileSnapshot {
+            path: req.file_path.clone()
+            sha: new_sha.clone()
+            content: req.content.clone()
+        })
+    }
+    gw.files = move next
+    kloks_blood.ferna_contract.CommitInfo {
+        sha: new_sha.clone()
+        message: req.commit_message.clone()
+        author: repo.owner_id.clone()
+        url: "${repo.clone_url}/commit/${new_sha}"
+    }
+}
+
+priv fn mock_repo_create_pull_request(
+    mut gw: MockRepoGateway,
+    repo: kloks_blood.ferna_contract.RepositoryRef,
+    req: kloks_blood.ferna_contract.CreatePullRequestRequest,
+    now_ms: u64,
+) -> kloks_blood.ferna_contract.PullRequestInfo fails { kloks_blood.ferna_contract.FernaError } {
+    let _ = now_ms
+    if gw.fail_auth {
+        fail kloks_blood.ferna_contract.FernaError.from_service(
+            .PandoraAuthFailed,
+            "pandora",
+            gw.auth_error_message,
+            false,
+        )
+    }
+    match repo.provider {
+        .GitHub => { gw.github_calls = gw.github_calls + 1u64 }
+        .GitLab => { gw.gitlab_calls = gw.gitlab_calls + 1u64 }
+        .External => fail kloks_blood.ferna_contract.FernaError.new(.UnsupportedBackend, "Unsupported external provider", false)
+    }
+    let num = gw.next_pr_number
+    gw.next_pr_number = gw.next_pr_number + 1u64
+    kloks_blood.ferna_contract.PullRequestInfo {
+        number: num
+        title: req.title.clone()
+        state: "open"
+        head_branch: req.head_branch.clone()
+        base_branch: req.base_branch.clone()
+        url: "${repo.clone_url}/pull/${num}"
+    }
+}
+
+impl FernaRepoGateway for MockRepoGateway {
+    fn discover_repos( mut gw: Self, owner_id: str, provider: kloks_blood.ferna_contract.RepoProviderKind, account_alias: str, page: u64, per_page: u64, now_ms: u64, ) -> Vec<kloks_blood.ferna_contract.DiscoveredRepository> fails { kloks_blood.ferna_contract.FernaError } { mock_repo_discover_repos(mut gw, owner_id, provider, account_alias, page, per_page, now_ms)? }
+    fn create_remote_repo( mut gw: Self, owner_id: str, req: kloks_blood.ferna_contract.CreateRemoteRepositoryRequest, now_ms: u64, ) -> kloks_blood.ferna_contract.DiscoveredRepository fails { kloks_blood.ferna_contract.FernaError } { mock_repo_create_remote_repo(mut gw, owner_id, req, now_ms)? }
+    fn list_branches( mut gw: Self, repo: kloks_blood.ferna_contract.RepositoryRef, now_ms: u64, ) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError } { mock_repo_list_branches(mut gw, repo, now_ms)? }
+    fn create_branch( mut gw: Self, repo: kloks_blood.ferna_contract.RepositoryRef, branch_name: str, from_ref: str, now_ms: u64, ) -> kloks_blood.ferna_contract.BranchInfo fails { kloks_blood.ferna_contract.FernaError } { mock_repo_create_branch(mut gw, repo, branch_name, from_ref, now_ms)? }
+    fn list_commits( mut gw: Self, repo: kloks_blood.ferna_contract.RepositoryRef, branch: str, now_ms: u64, ) -> Vec<kloks_blood.ferna_contract.CommitInfo> fails { kloks_blood.ferna_contract.FernaError } { mock_repo_list_commits(mut gw, repo, branch, now_ms)? }
+    fn read_file( mut gw: Self, repo: kloks_blood.ferna_contract.RepositoryRef, file_path: str, git_ref: str, now_ms: u64, ) -> kloks_blood.ferna_contract.RepoFileSnapshot fails { kloks_blood.ferna_contract.FernaError } { mock_repo_read_file(mut gw, repo, file_path, git_ref, now_ms)? }
+    fn write_file( mut gw: Self, repo: kloks_blood.ferna_contract.RepositoryRef, req: kloks_blood.ferna_contract.RepoFileWriteRequest, now_ms: u64, ) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError } { mock_repo_write_file(mut gw, repo, req, now_ms)? }
+    fn create_pull_request( mut gw: Self, repo: kloks_blood.ferna_contract.RepositoryRef, req: kloks_blood.ferna_contract.CreatePullRequestRequest, now_ms: u64, ) -> kloks_blood.ferna_contract.PullRequestInfo fails { kloks_blood.ferna_contract.FernaError } { mock_repo_create_pull_request(mut gw, repo, req, now_ms)? }
+}

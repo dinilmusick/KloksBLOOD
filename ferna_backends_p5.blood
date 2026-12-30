@@ -1,0 +1,168 @@
+namespace kloks_blood.ferna_backends
+
+impl FernaComputeGateway for MockKarmaGateway {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError } {
+        let seq = gw.next_seq
+        gw.next_seq = gw.next_seq + 1u64
+        gw.execution_count = gw.execution_count + 1u64
+        let exec_id = "krm-mock-${seq}"
+
+        let logs: Vec<str> = Vec.new()
+        logs.push("Karma executed ${sub.entrypoint} on runtime ${sub.runtime}")
+        if gw.emit_secret_in_logs {
+            logs.push("DEBUG Authorization: Bearer ghp_superSecretTokenValue1234567890")
+        }
+
+        if gw.fail_next_n > 0u64 {
+            gw.fail_next_n = gw.fail_next_n - 1u64
+            logs.push(gw.fail_log_line.clone())
+            return FernaComputeResult {
+                karma_execution_id: move exec_id
+                succeeded: false
+                cancelled: false
+                exit_code: .Some(gw.fail_exit_code)
+                output_summary: .Some("Workload failed with exit code ${gw.fail_exit_code}")
+                redacted_logs: move logs
+                artifacts: Vec.new()
+                error_message: .Some(gw.fail_log_line.clone())
+                retryable: gw.fail_retryable
+            }
+        }
+
+        let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
+        if gw.emit_artifact {
+            let art_name = match sub.expected_artifact_name {
+                .Some(n) => n.clone()
+                .None => "dist-bundle.tar.gz"
+            }
+            let digest = if gw.emit_corrupt_artifact {
+                "invalid-not-hex"
+            } else {
+                kloks_blood.ferna_contract.compute_digest_hex64("${exec_id}:${art_name}:${sub.entrypoint}")
+            }
+            arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
+                artifact_id: "art-${exec_id}"
+                execution_id: exec_id.clone()
+                owner_id: sub.owner_id.clone()
+                name: art_name.clone()
+                storage_ref: "hydra://ferna/${sub.owner_id}/${exec_id}/${art_name}"
+                sha256_hex: move digest
+                size_bytes: 8192u64
+                media_type: "application/gzip"
+                verified: !gw.emit_corrupt_artifact
+                created_at_ms: sub.now_ms
+            })
+        }
+
+        FernaComputeResult {
+            karma_execution_id: move exec_id
+            succeeded: true
+            cancelled: false
+            exit_code: .Some(0i64)
+            output_summary: .Some("Succeeded via Karma (${sub.entrypoint})")
+            redacted_logs: move logs
+            artifacts: move arts
+            error_message: .None
+            retryable: false
+        }
+    }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = execution_id
+        let _ = owner_id
+        let _ = now_ms
+        gw.cancel_count = gw.cancel_count + 1u64
+        true
+    }
+
+    fn is_healthy(gw: Self) -> bool {
+        gw.healthy
+    }
+
+    fn delegated_count(gw: Self) -> u64 {
+        gw.execution_count
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pandora + Provider Services Repository Bridge (GitHub & GitLab)
+// ---------------------------------------------------------------------------
+
+pub trait FernaRepoGateway {
+    fn discover_repos(
+        mut gw: Self,
+        owner_id: str,
+        provider: kloks_blood.ferna_contract.RepoProviderKind,
+        account_alias: str,
+        page: u64,
+        per_page: u64,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.DiscoveredRepository> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn create_remote_repo(
+        mut gw: Self,
+        owner_id: str,
+        req: kloks_blood.ferna_contract.CreateRemoteRepositoryRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.DiscoveredRepository fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_branches(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.BranchInfo> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn create_branch(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        branch_name: str,
+        from_ref: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.BranchInfo fails { kloks_blood.ferna_contract.FernaError }
+
+    fn list_commits(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        branch: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.ferna_contract.CommitInfo> fails { kloks_blood.ferna_contract.FernaError }
+
+    fn read_file(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        file_path: str,
+        git_ref: str,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.RepoFileSnapshot fails { kloks_blood.ferna_contract.FernaError }
+
+    fn write_file(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        req: kloks_blood.ferna_contract.RepoFileWriteRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.CommitInfo fails { kloks_blood.ferna_contract.FernaError }
+
+    fn create_pull_request(
+        mut gw: Self,
+        repo: kloks_blood.ferna_contract.RepositoryRef,
+        req: kloks_blood.ferna_contract.CreatePullRequestRequest,
+        now_ms: u64,
+    ) -> kloks_blood.ferna_contract.PullRequestInfo fails { kloks_blood.ferna_contract.FernaError }
+}
+
+fn map_pandora_err(pe: kloks_blood.pandora_contract.PandoraError) -> kloks_blood.ferna_contract.FernaError {
+    kloks_blood.ferna_contract.FernaError.from_service(
+        .PandoraAuthFailed,
+        "pandora",
+        pe.message,
+        false,
+    )
+}
