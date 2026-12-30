@@ -1,0 +1,179 @@
+namespace kloks_blood.christos_store
+
+// Christos Store Part 2: InMemoryChristosStore Implementation with Optimistic
+// Revision Control, Per-Session Bindings, and 30-Day Episodic Retention.
+
+priv fn check_read(store: InMemoryChristosStore) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    if store.fail_reads { fail kloks_blood.christos_contract.ChristosError.new(.PersistenceFailure, "injected store read failure", true) }
+}
+
+priv fn check_write(store: InMemoryChristosStore) -> () fails { kloks_blood.christos_contract.ChristosError } {
+    if store.fail_writes { fail kloks_blood.christos_contract.ChristosError.new(.PersistenceFailure, "injected store write failure", true) }
+}
+
+priv fn find_brain_idx(brains: Vec<kloks_blood.christos_contract.BrainDefinition>, brain_id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < brains.len() {
+        if brains[i].brain_id == brain_id { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+impl ChristosStore for InMemoryChristosStore {
+    fn save_brain(
+        mut store: InMemoryChristosStore,
+        brain: kloks_blood.christos_contract.BrainDefinition,
+        expected_revision: Option<u64>,
+    ) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+        check_write(store)?
+        let stored = kloks_blood.christos_contract.clone_brain(brain)
+        match find_brain_idx(store.brains, stored.brain_id) {
+            .Some(idx) => {
+                match expected_revision {
+                    .Some(exp) => if exp != store.brains[idx].revision {
+                        fail kloks_blood.christos_contract.ChristosError.with_entity(.RevisionConflict, stored.brain_id, "brain revision conflict", true)
+                    }
+                    .None => ()
+                }
+                store.brains[idx] = kloks_blood.christos_contract.clone_brain(stored)
+                move stored
+            }
+            .None => {
+                match expected_revision {
+                    .Some(exp) => if exp != 0u64 {
+                        fail kloks_blood.christos_contract.ChristosError.with_entity(.RevisionConflict, stored.brain_id, "expected existing brain revision", true)
+                    }
+                    .None => ()
+                }
+                store.brains.push(kloks_blood.christos_contract.clone_brain(stored))
+                move stored
+            }
+        }
+    }
+
+    fn get_brain(store: InMemoryChristosStore, brain_id: str) -> Option<kloks_blood.christos_contract.BrainDefinition> fails { kloks_blood.christos_contract.ChristosError } {
+        check_read(store)?
+        match find_brain_idx(store.brains, brain_id) {
+            .Some(idx) => .Some(kloks_blood.christos_contract.clone_brain(store.brains[idx]))
+            .None => .None
+        }
+    }
+
+    fn list_brains_for_owner(store: InMemoryChristosStore, owner_id: str) -> Vec<kloks_blood.christos_contract.BrainDefinition> fails { kloks_blood.christos_contract.ChristosError } {
+        check_read(store)?
+        let out: Vec<kloks_blood.christos_contract.BrainDefinition> = Vec.new()
+        let i: u64 = 0u64
+        while i < store.brains.len() {
+            if store.brains[i].owner_id == owner_id { out.push(kloks_blood.christos_contract.clone_brain(store.brains[i])) }
+            i = i + 1u64
+        }
+        move out
+    }
+
+    fn delete_brain(mut store: InMemoryChristosStore, brain_id: str) -> () fails { kloks_blood.christos_contract.ChristosError } {
+        check_write(store)?
+        let next: Vec<kloks_blood.christos_contract.BrainDefinition> = Vec.new()
+        let found = false
+        let i: u64 = 0u64
+        while i < store.brains.len() {
+            if store.brains[i].brain_id == brain_id { found = true } else { next.push(kloks_blood.christos_contract.clone_brain(store.brains[i])) }
+            i = i + 1u64
+        }
+        if !found { fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, brain_id, "brain not found for deletion", false) }
+        store.brains = next
+    }
+
+    fn bind_session_working_brain(mut store: InMemoryChristosStore, owner_id: str, session_id: str, working_brain_id: str, now_ms: u64) -> () fails { kloks_blood.christos_contract.ChristosError } {
+        check_write(store)?
+        let i: u64 = 0u64
+        while i < store.session_bindings.len() {
+            if store.session_bindings[i].owner_id == owner_id && store.session_bindings[i].session_id == session_id {
+                store.session_bindings[i].working_brain_id = working_brain_id.clone()
+                store.session_bindings[i].bound_at_ms = now_ms
+                return ()
+            }
+            i = i + 1u64
+        }
+        store.session_bindings.push(SessionWorkingBrainBinding {
+            owner_id: owner_id.clone(), session_id: session_id.clone(),
+            working_brain_id: working_brain_id.clone(), bound_at_ms: now_ms,
+        })
+    }
+
+    fn get_session_working_brain(store: InMemoryChristosStore, owner_id: str, session_id: str) -> Option<str> fails { kloks_blood.christos_contract.ChristosError } {
+        check_read(store)?
+        let i: u64 = 0u64
+        while i < store.session_bindings.len() {
+            if store.session_bindings[i].owner_id == owner_id && store.session_bindings[i].session_id == session_id {
+                return .Some(store.session_bindings[i].working_brain_id.clone())
+            }
+            i = i + 1u64
+        }
+        .None
+    }
+
+    fn unbind_session_working_brain(mut store: InMemoryChristosStore, owner_id: str, session_id: str) -> () fails { kloks_blood.christos_contract.ChristosError } {
+        check_write(store)?
+        let next: Vec<SessionWorkingBrainBinding> = Vec.new()
+        let i: u64 = 0u64
+        while i < store.session_bindings.len() {
+            let b = store.session_bindings[i]
+            if !(b.owner_id == owner_id && b.session_id == session_id) {
+                next.push(SessionWorkingBrainBinding {
+                    owner_id: b.owner_id.clone(), session_id: b.session_id.clone(),
+                    working_brain_id: b.working_brain_id.clone(), bound_at_ms: b.bound_at_ms,
+                })
+            }
+            i = i + 1u64
+        }
+        store.session_bindings = next
+    }
+
+    fn save_episodic_snapshot(mut store: InMemoryChristosStore, snap: kloks_blood.christos_contract.EpisodicSnapshot) -> kloks_blood.christos_contract.EpisodicSnapshot fails { kloks_blood.christos_contract.ChristosError } {
+        check_write(store)?
+        let stored = clone_snapshot(snap)
+        store.snapshots.push(clone_snapshot(stored))
+        move stored
+    }
+
+    fn get_episodic_snapshot(store: InMemoryChristosStore, snapshot_id: str) -> Option<kloks_blood.christos_contract.EpisodicSnapshot> fails { kloks_blood.christos_contract.ChristosError } {
+        check_read(store)?
+        let i: u64 = 0u64
+        while i < store.snapshots.len() {
+            if store.snapshots[i].snapshot_id == snapshot_id { return .Some(clone_snapshot(store.snapshots[i])) }
+            i = i + 1u64
+        }
+        .None
+    }
+
+    fn list_episodic_snapshots(store: InMemoryChristosStore, owner_id: str, now_ms: u64) -> Vec<kloks_blood.christos_contract.EpisodicSnapshot> fails { kloks_blood.christos_contract.ChristosError } {
+        check_read(store)?
+        let out: Vec<kloks_blood.christos_contract.EpisodicSnapshot> = Vec.new()
+        let i: u64 = 0u64
+        while i < store.snapshots.len() {
+            let s = store.snapshots[i]
+            if s.owner_id == owner_id && kloks_blood.christos_contract.is_within_episodic_retention(s.archived_at_ms, now_ms, kloks_blood.christos_contract.EPISODIC_RETENTION_DAYS) {
+                out.push(clone_snapshot(s))
+            }
+            i = i + 1u64
+        }
+        move out
+    }
+
+    fn prune_expired_snapshots(mut store: InMemoryChristosStore, now_ms: u64) -> u64 fails { kloks_blood.christos_contract.ChristosError } {
+        check_write(store)?
+        let kept: Vec<kloks_blood.christos_contract.EpisodicSnapshot> = Vec.new()
+        let pruned: u64 = 0u64
+        let i: u64 = 0u64
+        while i < store.snapshots.len() {
+            let s = store.snapshots[i]
+            if kloks_blood.christos_contract.is_within_episodic_retention(s.archived_at_ms, now_ms, kloks_blood.christos_contract.EPISODIC_RETENTION_DAYS) {
+                kept.push(clone_snapshot(s))
+            } else { pruned = pruned + 1u64 }
+            i = i + 1u64
+        }
+        store.snapshots = kept
+        pruned
+    }
+}
