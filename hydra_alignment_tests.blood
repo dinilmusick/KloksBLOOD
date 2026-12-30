@@ -137,13 +137,17 @@ test "hydra pandora scoped grant lifecycle expiry and revocation" {
         hydra_auth(), "backblaze", sel, "bucket_ops", ["listBuckets"], 5000u64, .None, 1000u64,
     )?
     assert access.authorized
-    let grant = access.grant.get()?
-    let val_ok = svc.validate_storage_grant(hydra_auth(), grant.grant_id.clone(), 2000u64)?
+    assert access.grant is .Some(_)
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+    let val_ok = svc.validate_storage_grant(hydra_auth(), grant_id.clone(), 2000u64)?
     assert val_ok.valid
-    let val_exp = svc.validate_storage_grant(hydra_auth(), grant.grant_id.clone(), 9000u64)?
+    let val_exp = svc.validate_storage_grant(hydra_auth(), grant_id.clone(), 9000u64)?
     assert !val_exp.valid
-    let _ = svc.revoke_storage_grant("owner-1", grant.grant_id.clone(), 2500u64)?
-    let val_rev = svc.validate_storage_grant(hydra_auth(), grant.grant_id.clone(), 2600u64)?
+    let _ = svc.revoke_storage_grant("owner-1", grant_id.clone(), 2500u64)?
+    let val_rev = svc.validate_storage_grant(hydra_auth(), grant_id.clone(), 2600u64)?
     assert !val_rev.valid
     // Unauthorized owner-2 account cannot be accessed by owner-1's Hydra auth
     let bad_sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("b2-owner2")
