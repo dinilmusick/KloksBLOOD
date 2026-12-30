@@ -17,8 +17,8 @@ impl kloks_blood.karma_adapters.KarmaProviderDispatcher for StubKarmaDispatcher 
         let arts: Vec<kloks_blood.karma_contract.KarmaArtifactRecord> = Vec.new()
         arts.push(kloks_blood.karma_contract.KarmaArtifactRecord {
             artifact_id: "art_integrity_1"
-            execution_id: req.execution_id
-            owner_id: req.owner_id
+            execution_id: req.execution_id.clone()
+            owner_id: req.owner_id.clone()
             name: "integrity-report.json"
             storage_ref: "hydra://artifacts/integrity-report.json"
             sha256_hex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -101,7 +101,7 @@ fn setup_karma_for_hydra(
         },
         now_ms,
     )?
-    let grav = kloks_blood.karma_engine.build_default_compute_gravity(.DeterministicArgmax)?
+    let grav = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
     let eng = kloks_blood.karma_engine.KarmaEngine.new(
         move kloks_blood.karma_storage.InMemoryKarmaStore.new(), move grav, move pandora, move StubKarmaDispatcher {},
         "karma-engine", "owner-1", "karma-tok",
