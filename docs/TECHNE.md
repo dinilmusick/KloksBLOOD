@@ -135,3 +135,56 @@ This is a proposed decomposition, not permission to create empty placeholder mod
 ## Completion standard
 
 The PR is complete only when the native Blood service is implemented, documented, tested, integrated with existing service contracts, and all required CI gates pass. A documentation-only foundation is not the completed service.
+
+---
+
+## Implemented Native Blood Architecture (`techne.v1`)
+
+All Techne modules follow KloksBLOOD's root-level `<=200`-line file decomposition and pure zero-host-effect (`0 needs {}`) architecture:
+
+- `techne_contract.blood`, `techne_contract_p2.blood`, `techne_contract_p3.blood`, `techne_contract_p4.blood`: Versioned `techne.v1` contracts, typed ports/mappings, fan-in merge strategies (`Reject`, `CollectList`, `MergeLastWins`, `MergeFirstWins`), placement/dispatch/outbox enums, caller auth/policy, credential & Hydra artifact references, runs/checkpoints/receipts/history, and secret detection/redaction helpers.
+- `techne_graph.blood`, `techne_graph_p2.blood`: Node normalization, port compatibility & runtime type checking, DAG cycle rejection via `kloks_blood.graph.Dag`, fan-out/size/secret validation, and deterministic topological ordering.
+- `techne_adapter_registry.blood`, `techne_adapter_registry_p2.blood`, `techne_adapter_registry_p3.blood`: Formal versioned adapter registry (`contractVersion = 1`) with `register`, `unregister`, `discover_by_category`, and `resolve`, pre-registering canonical built-in `techne.builtin.v1`, `ferna.furnace.v1` (`ferna_furnace`), and `hydra.drive.v1` (`hydra_drive`) adapters, plus Pandora `ScopedAccessGrant` verification (`verify_pandora_grant_for_node`) and `BuiltinTechneExecutor`.
+- `techne_store.blood`, `techne_store_p2.blood`, `techne_store_p3.blood`, `techne_store_p4.blood`: `WorkflowStore` trait, `InMemoryWorkflowStore` (optimistic revision conflict detection, immutable revision archive, append-only history, bounded redacted checkpoints, temporary workflow expiry cleanup), and `SupabaseTechnePersistenceClient<T: HttpTransport>` isolated PostgREST persistence adapter.
+- `techne_composition.blood`, `techne_composition_p2.blood`: Workflow editing (`add_node`, `update_node`, `remove_node`, `add_edge`, `remove_edge`, `promote_temporary_to_saved`), transitive nested-workflow cycle detection (A → B → A / deep chains), nesting depth & expanded-node budget enforcement, and child revision pinning.
+- `techne_execution.blood`, `techne_execution_p2.blood`, `techne_execution_p3.blood`, `techne_execution_p4.blood`, `techne_execution_p5.blood`: Deterministic topological execution, node-to-node dataflow with explicit fan-in merge strategies, typed input/output port mappings, bounded redacted checkpoints, bounded retry guard (blocking retries on non-idempotent side effects), inspection views, resume from checkpoint, rerun pinned revision, and cancellation with nested child run propagation.
+- `techne_dispatch.blood`, `techne_dispatch_p2.blood`, `techne_dispatch_p3.blood`, `techne_dispatch_p4.blood`, `techne_dispatch_p5.blood`: Distributed chunk decomposition, `WorkflowDispatchStore` trait + `InMemoryWorkflowDispatchStore`, Gravity placement scoring (`kloks_blood.karma_engine.build_default_compute_gravity` + `GravityEngine.route`), Karma workload envelope construction & validation (`validate_workload_submission`), durable outbox-before-dispatch, logical & attempt idempotency keys, worker-independent lease claim/renewal, monotonic fencing tokens, stale/late receipt rejection, stale-lease/worker-loss recovery, and distributed cancellation propagation.
+- `techne_mycelium.blood`: Mycelium Alpha pod/service/instance registration and routing for `techne.v1`.
+- `techne_service.blood`, `techne_service_p2.blood`: Public `TechneService<S, D, E>` facade enforcing caller service authentication, owner/tenant isolation, validation, execution, inspection, distributed dispatch, cancellation, and temporary workflow cleanup.
+- `techne_tests.blood`, `techne_tests_p2.blood`, `techne_tests_p3.blood`, `techne_tests_p4.blood`, `techne_property_tests.blood`: Unit, integration, and `std.Tape` property-based test suites.
+
+### Canonical Supabase Persistence & RLS Schema
+
+```sql
+create table if not exists public.techne_workflows (
+  workflow_id text not null,
+  owner_id text not null,
+  revision bigint not null,
+  payload_json jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (workflow_id, revision)
+);
+alter table public.techne_workflows enable row level security;
+create policy techne_workflows_owner_isolation on public.techne_workflows
+  using (owner_id = auth.uid()::text)
+  with check (owner_id = auth.uid()::text);
+
+create table if not exists public.techne_runs (
+  run_id text primary key,
+  workflow_id text not null,
+  owner_id text not null,
+  status text not null,
+  payload_json jsonb not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.techne_runs enable row level security;
+create policy techne_runs_owner_isolation on public.techne_runs
+  using (owner_id = auth.uid()::text)
+  with check (owner_id = auth.uid()::text);
+```
+
+### Host-Runtime & Verification Boundaries
+
+- **Pure Blood Core (`0 needs {}`)**: All Techne modules are deterministic and effect-free; wall-clock timestamps (`now_ms`), storage (`WorkflowStore`, `WorkflowDispatchStore`), HTTP transport (`HttpTransport`), and node executors (`WorkflowNodeExecutor`) are injected through traits so host runtimes own actual sockets, timers, and OS processes.
+- **No Aiko / Agent Framework**: No agent identity, natural-language agent invocation, or agent runtime is included.
+- **Local Native Backend Note**: Native `blood test` requires `clang`/`lld` on the host. When `clang` is unavailable, full behavioral and 16-seed property verification runs on `blood test --engine vm`, while GitHub Actions CI executes both native and VM suites.
