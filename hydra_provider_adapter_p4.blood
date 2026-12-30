@@ -1,0 +1,182 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// Cloudflare Provider Adapter (R2 Bucket Discovery/Management & KV Storage)
+// Delegates 100% of Cloudflare API communication to kloks_blood.cloudflare.CloudflareService.
+// Never introduces a second Cloudflare HTTP client inside Hydra.
+
+pub fn cloudflare_discover_storage<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.cloudflare.CloudflareService<T, P>,
+    owner_id: str,
+    pandora_account_id: str,
+    account_alias: str,
+    now_ms: u64,
+) -> Vec<HydraDiscoveredResource> fails { HydraProviderError } {
+    let accounts_resp = try {
+        svc.discover_accounts(account_alias, .None, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("cloudflare", e)
+    }
+    let out: Vec<HydraDiscoveredResource> = Vec.new()
+    for cf_acc in accounts_resp.data {
+        let r2_resp = try {
+            svc.list_r2_buckets(account_alias, cf_acc.id, now_ms)?
+        } catch {
+            e => fail map_provider_service_error("cloudflare", e)
+        }
+        for bucket in r2_resp.data {
+            out.push(HydraDiscoveredResource {
+                resource_id: "r2:${account_alias}:${cf_acc.id}:${bucket.name}"
+                owner_id: owner_id.clone()
+                provider_family: "cloudflare"
+                account_id: pandora_account_id.clone()
+                account_alias: account_alias.clone()
+                kind: .ObjectBucket
+                name: bucket.name.clone()
+                namespace_ref: "${cf_acc.id}/${bucket.name}"
+                visibility: "private"
+                detail: "cf_account_id=${cf_acc.id};location=${bucket.location}"
+            })
+        }
+        let kv_resp = try {
+            svc.list_kv_namespaces(account_alias, cf_acc.id, .None, now_ms)?
+        } catch {
+            e => fail map_provider_service_error("cloudflare", e)
+        }
+        for ns in kv_resp.data {
+            out.push(HydraDiscoveredResource {
+                resource_id: "kv:${account_alias}:${cf_acc.id}:${ns.id}"
+                owner_id: owner_id.clone()
+                provider_family: "cloudflare"
+                account_id: pandora_account_id.clone()
+                account_alias: account_alias.clone()
+                kind: .KvNamespace
+                name: ns.title.clone()
+                namespace_ref: "${cf_acc.id}/kv/${ns.id}"
+                visibility: "private"
+                detail: "cf_account_id=${cf_acc.id};kv_ns_id=${ns.id}"
+            })
+        }
+    }
+    out
+}
+
+pub fn cloudflare_create_r2_bucket<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.cloudflare.CloudflareService<T, P>,
+    owner_id: str,
+    pandora_account_id: str,
+    account_alias: str,
+    cf_account_id: str,
+    bucket_name: str,
+    location_hint: Option<str>,
+    now_ms: u64,
+) -> HydraDiscoveredResource fails { HydraProviderError } {
+    if bucket_name.trim().is_empty() || cf_account_id.trim().is_empty() {
+        fail HydraProviderError.new(.InvalidInput, "cloudflare", "cf_account_id and bucket_name are required", false)
+    }
+    let resp = try {
+        svc.create_r2_bucket(
+            account_alias,
+            cf_account_id,
+            kloks_blood.cloudflare.CreateR2BucketInput {
+                name: bucket_name.clone()
+                locationHint: location_hint.clone()
+            },
+            now_ms,
+        )?
+    } catch {
+        e => fail map_provider_service_error("cloudflare", e)
+    }
+    let b = resp.data
+    HydraDiscoveredResource {
+        resource_id: "r2:${account_alias}:${cf_account_id}:${b.name}"
+        owner_id: owner_id.clone()
+        provider_family: "cloudflare"
+        account_id: pandora_account_id.clone()
+        account_alias: account_alias.clone()
+        kind: .ObjectBucket
+        name: b.name.clone()
+        namespace_ref: "${cf_account_id}/${b.name}"
+        visibility: "private"
+        detail: "cf_account_id=${cf_account_id};location=${b.location}"
+    }
+}
+
+pub fn cloudflare_kv_put_object<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.cloudflare.CloudflareService<T, P>,
+    account_alias: str,
+    cf_account_id: str,
+    namespace_id: str,
+    key: str,
+    value: str,
+    now_ms: u64,
+) -> () fails { HydraProviderError } {
+    let _ = try {
+        svc.kv_put_value(account_alias, cf_account_id, namespace_id, key, value, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("cloudflare", e)
+    }
+    ()
+}
+
+pub fn cloudflare_kv_get_object<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.cloudflare.CloudflareService<T, P>,
+    account_alias: str,
+    cf_account_id: str,
+    namespace_id: str,
+    key: str,
+    now_ms: u64,
+) -> HydraDownloadedObject fails { HydraProviderError } {
+    let resp = try {
+        svc.kv_get_value(account_alias, cf_account_id, namespace_id, key, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("cloudflare", e)
+    }
+    HydraDownloadedObject {
+        key: key.clone()
+        content_type: "application/octet-stream"
+        checksum: .None
+        body: resp.data
+    }
+}
+
+pub fn cloudflare_kv_delete_object<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.cloudflare.CloudflareService<T, P>,
+    account_alias: str,
+    cf_account_id: str,
+    namespace_id: str,
+    key: str,
+    now_ms: u64,
+) -> () fails { HydraProviderError } {
+    let _ = try {
+        svc.kv_delete_value(account_alias, cf_account_id, namespace_id, key, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("cloudflare", e)
+    }
+    ()
+}
+
+/// Explicit boundary: Cloudflare Management API covers R2 bucket lifecycle and KV storage;
+/// direct R2 S3-compatible object data-plane calls require an S3-signed endpoint on cloudflare.blood.
+pub fn cloudflare_r2_object_plane_boundary_error(operation: str) -> HydraProviderError {
+    HydraProviderError.new(
+        .UnsupportedOperation,
+        "cloudflare",
+        "Cloudflare R2 data-plane operation '${operation}' is not exposed on Management API v4; add to cloudflare.blood rather than duplicating a client in Hydra",
+        false,
+    )
+}

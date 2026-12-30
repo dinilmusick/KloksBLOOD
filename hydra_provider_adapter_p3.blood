@@ -1,0 +1,153 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// Backblaze B2 Provider Adapter (Part 2: Listing, Pagination, Versions, Delete, Metadata, Multipart)
+
+priv fn b2_file_to_object_entry(f: kloks_blood.backblaze.B2FileVersion) -> HydraObjectEntry {
+    HydraObjectEntry {
+        object_id: f.fileId.clone()
+        key: f.fileName.clone()
+        size_bytes: f.contentLength
+        content_type: f.contentType.clone()
+        checksum: f.contentSha1.clone()
+        version_id: .Some(f.fileId.clone())
+        updated_ms: f.uploadTimestamp
+    }
+}
+
+pub fn backblaze_list_objects<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    bucket_id: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> HydraPaginatedObjects fails { HydraProviderError } {
+    let resp = try {
+        svc.list_file_names(account_alias, bucket_id, page, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let objects: Vec<HydraObjectEntry> = Vec.new()
+    for f in resp.data {
+        objects.push(b2_file_to_object_entry(f))
+    }
+    let next_cursor: Option<str> = match resp.page_info {
+        .Some(pi) => pi.next_cursor
+        .None => .None
+    }
+    let has_more = match resp.page_info {
+        .Some(pi) => pi.has_more
+        .None => false
+    }
+    HydraPaginatedObjects {
+        provider_family: "backblaze"
+        account_alias: account_alias.clone()
+        bucket_or_namespace: bucket_id.clone()
+        objects: move objects
+        next_cursor: move next_cursor
+        has_more: has_more
+    }
+}
+
+pub fn backblaze_list_versions<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    bucket_id: str,
+    prefix: Option<str>,
+    max_file_count: u64,
+    now_ms: u64,
+) -> Vec<HydraObjectEntry> fails { HydraProviderError } {
+    let resp = try {
+        svc.list_file_versions(account_alias, bucket_id, prefix, max_file_count, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let out: Vec<HydraObjectEntry> = Vec.new()
+    for f in resp.data {
+        out.push(b2_file_to_object_entry(f))
+    }
+    out
+}
+
+pub fn backblaze_delete_object_version<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    file_name: str,
+    file_id: str,
+    now_ms: u64,
+) -> () fails { HydraProviderError } {
+    let _ = try {
+        svc.delete_file_version(account_alias, file_name, file_id, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    ()
+}
+
+pub fn backblaze_get_object_metadata<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    file_id: str,
+    now_ms: u64,
+) -> HydraObjectEntry fails { HydraProviderError } {
+    let resp = try {
+        svc.get_file_info(account_alias, file_id, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    b2_file_to_object_entry(resp.data)
+}
+
+pub fn backblaze_multipart_upload<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.backblaze.BackblazeService<T, P>,
+    account_alias: str,
+    bucket_id: str,
+    file_name: str,
+    content_type: str,
+    parts: Vec<HydraMultipartPart>,
+    now_ms: u64,
+) -> HydraObjectEntry fails { HydraProviderError } {
+    if parts.is_empty() {
+        fail HydraProviderError.new(.InvalidInput, "backblaze", "multipart upload requires at least one part", false)
+    }
+    let started = try {
+        svc.start_large_file(account_alias, bucket_id, file_name, content_type, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    let file_id = started.data.fileId.clone()
+    let sha1s: Vec<str> = Vec.new()
+    for part in parts {
+        let part_url = try {
+            svc.get_upload_part_url(account_alias, file_id, now_ms)?
+        } catch {
+            e => fail map_provider_service_error("backblaze", e)
+        }
+        let uploaded_part = try {
+            svc.upload_part(account_alias, part_url.data, part.part_number, part.content_sha1, part.content, now_ms)?
+        } catch {
+            e => fail map_provider_service_error("backblaze", e)
+        }
+        sha1s.push(uploaded_part.data.contentSha1.clone())
+    }
+    let finished = try {
+        svc.finish_large_file(account_alias, file_id, sha1s, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("backblaze", e)
+    }
+    b2_file_to_object_entry(finished.data)
+}

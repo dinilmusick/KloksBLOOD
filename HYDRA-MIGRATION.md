@@ -45,3 +45,7 @@ The following legacy concepts and invariants have been removed (not merely renam
 
 - **Removal boundary**: `kloks_blood` **`0.4.0`** (`COMPAT_REMOVAL_VERSION = "0.4.0"`).
 - Consumers should migrate imports from `kloks_blood.hydrive` to `kloks_blood.hydra`, `kloks_blood.hydra_adapter`, and `kloks_blood.hydra_engines` before `0.4.0`.
+
+## Service Alignment Reference
+
+For the aligned KloksBLOOD service architecture—including Pandora account/grant authority, Gravity storage & mirror selection, normalized provider adapters (`backblaze`, `cloudflare`, `supabase`, `github`, `gitlab`, and the `neon` boundary), Karma compute-only delegation, and unified asset/shard discovery—see [`HYDRA.md`](HYDRA.md).

@@ -1,0 +1,187 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// Hydra Provider Adapter Boundary:
+//   Hydra Domain Logic -> Hydra Provider Adapter -> Independent Provider Service -> External API
+//
+// Translates Hydra storage-domain operations into calls on the independent provider services
+// (backblaze.blood, cloudflare.blood, supabase.blood, github.blood, gitlab.blood) using
+// Pandora-issued scoped credential resolvers. Never implements provider HTTP clients or vaults.
+
+pub const HYDRA_ADAPTER_CONTRACT_VERSION: str = "hydra.provider_adapter.v1"
+
+@derive(Copy, Eq, Show)
+pub enum HydraProviderErrorKind {
+    AuthFailed
+    GrantExpired
+    GrantRevoked
+    PermissionDenied
+    RateLimited
+    NotFound
+    UnsupportedOperation
+    TransientUnavailable
+    InvalidInput
+    ProviderFailure
+}
+
+@derive(Show)
+pub struct HydraProviderError {
+    pub kind: HydraProviderErrorKind
+    pub provider_family: str
+    pub message: str
+    pub retryable: bool
+    pub retry_after_ms: Option<u64>
+}
+
+pub fn HydraProviderError.new(
+    kind: HydraProviderErrorKind,
+    provider_family: str,
+    message: str,
+    retryable: bool,
+) -> HydraProviderError {
+    HydraProviderError {
+        kind: kind
+        provider_family: provider_family.clone()
+        message: message.clone()
+        retryable: retryable
+        retry_after_ms: .None
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HydraResourceKind {
+    ObjectBucket
+    KvNamespace
+    GitRepository
+    SupabaseProject
+    SupabaseStorageBucket
+}
+
+@derive(Show, std.Json)
+pub struct HydraDiscoveredResource {
+    pub resource_id: str
+    pub owner_id: str
+    pub provider_family: str
+    pub account_id: str
+    pub account_alias: str
+    pub kind: HydraResourceKind
+    pub name: str
+    pub namespace_ref: str
+    pub visibility: str
+    pub detail: str
+}
+
+@derive(Show)
+pub struct HydraObjectEntry {
+    pub object_id: str
+    pub key: str
+    pub size_bytes: u64
+    pub content_type: str
+    pub checksum: str
+    pub version_id: Option<str>
+    pub updated_ms: u64
+}
+
+@derive(Show)
+pub struct HydraPaginatedObjects {
+    pub provider_family: str
+    pub account_alias: str
+    pub bucket_or_namespace: str
+    pub objects: Vec<HydraObjectEntry>
+    pub next_cursor: Option<str>
+    pub has_more: bool
+}
+
+@derive(Show)
+pub struct HydraDownloadedObject {
+    pub key: str
+    pub content_type: str
+    pub checksum: Option<str>
+    pub body: str
+}
+
+@derive(Show)
+pub struct HydraMultipartPart {
+    pub part_number: u64
+    pub content_sha1: str
+    pub content: str
+}
+
+// --- Provider Family Normalization ---
+
+pub fn normalize_hydra_provider_family(raw: str) -> str {
+    let n = kloks_blood.hydra.normalize_provider_family(raw)
+    if n == "b2" || n == "backblaze_b2" || n == "backblaze-b2" {
+        return "backblaze"
+    }
+    if n == "r2" || n == "cloudflare_r2" || n == "cloudflare-r2" || n == "cf" {
+        return "cloudflare"
+    }
+    if n == "gh" || n == "github_repo" || n == "github-repo" {
+        return "github"
+    }
+    if n == "gl" || n == "gitlab_repo" || n == "gitlab-repo" {
+        return "gitlab"
+    }
+    if n == "sb" || n == "supabase_storage" || n == "supabase-storage" {
+        return "supabase"
+    }
+    n
+}
+
+pub fn is_supported_hydra_provider(raw: str) -> bool {
+    let p = normalize_hydra_provider_family(raw)
+    p == "backblaze" || p == "cloudflare" || p == "supabase" || p == "github" || p == "gitlab"
+}
+
+// --- Error Normalization (ProviderError & PandoraError -> HydraProviderError) ---
+
+pub fn map_provider_service_error(
+    provider_family: str,
+    err: kloks_blood.provider_contract.ProviderError,
+) -> HydraProviderError {
+    let safe_msg = kloks_blood.provider_contract.sanitize_diagnostic_text(err.message, .None)
+    let kind = match err.kind {
+        .AuthInvalid => HydraProviderErrorKind.AuthFailed
+        .AuthExpired => HydraProviderErrorKind.GrantExpired
+        .CredentialRevoked => HydraProviderErrorKind.GrantRevoked
+        .PermissionDenied => HydraProviderErrorKind.PermissionDenied
+        .RateLimited => HydraProviderErrorKind.RateLimited
+        .NotFound | .AccountNotFound => HydraProviderErrorKind.NotFound
+        .UnsupportedOperation => HydraProviderErrorKind.UnsupportedOperation
+        .Timeout | .NetworkFailure | .ProviderUnavailable => HydraProviderErrorKind.TransientUnavailable
+        .BadRequest => HydraProviderErrorKind.InvalidInput
+        _ => HydraProviderErrorKind.ProviderFailure
+    }
+    HydraProviderError {
+        kind: kind
+        provider_family: normalize_hydra_provider_family(provider_family)
+        message: safe_msg
+        retryable: err.retryable
+        retry_after_ms: err.retry_after_ms
+    }
+}
+
+pub fn map_pandora_service_error(
+    provider_family: str,
+    err: kloks_blood.pandora_contract.PandoraError,
+) -> HydraProviderError {
+    let kind = match err.kind {
+        .GrantExpired => HydraProviderErrorKind.GrantExpired
+        .GrantRevoked => HydraProviderErrorKind.GrantRevoked
+        .OwnerAccessDenied => HydraProviderErrorKind.PermissionDenied
+        .AccountNotFound | .GrantNotFound => HydraProviderErrorKind.NotFound
+        _ => HydraProviderErrorKind.AuthFailed
+    }
+    HydraProviderError.new(kind, normalize_hydra_provider_family(provider_family), err.message, false)
+}
+
+/// Explicit boundary: Neon is serverless Postgres database infrastructure, not a Hydra
+/// object or repository storage provider.
+pub fn neon_storage_boundary_error() -> HydraProviderError {
+    HydraProviderError.new(
+        .UnsupportedOperation,
+        "neon",
+        "Neon is serverless Postgres database infrastructure and is outside Hydra storage-provider scope",
+        false,
+    )
+}

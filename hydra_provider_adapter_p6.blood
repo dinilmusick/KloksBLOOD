@@ -1,0 +1,114 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// GitHub Repository Storage Adapter
+// Delegates 100% to kloks_blood.github.GitHubService.
+// Preserves the distinction between repository management (HydraResourceKind.GitRepository)
+// and object-storage management (HydraResourceKind.ObjectBucket).
+
+pub fn github_discover_repositories<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.github.GitHubService<T, P>,
+    owner_id: str,
+    pandora_account_id: str,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> Vec<HydraDiscoveredResource> fails { HydraProviderError } {
+    let resp = try {
+        svc.list_repositories(account_alias, page, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("github", e)
+    }
+    let out: Vec<HydraDiscoveredResource> = Vec.new()
+    for repo in resp.data {
+        let vis = if repo.private { "private" } else { "public" }
+        out.push(HydraDiscoveredResource {
+            resource_id: "gh:${account_alias}:${repo.full_name}"
+            owner_id: owner_id.clone()
+            provider_family: "github"
+            account_id: pandora_account_id.clone()
+            account_alias: account_alias.clone()
+            kind: .GitRepository
+            name: repo.name.clone()
+            namespace_ref: repo.full_name.clone()
+            visibility: vis
+            detail: "default_branch=${repo.default_branch};repo_id=${repo.id}"
+        })
+    }
+    out
+}
+
+pub fn github_read_file<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.github.GitHubService<T, P>,
+    account_alias: str,
+    repo_owner: str,
+    repo_name: str,
+    file_path: str,
+    git_ref: Option<str>,
+    now_ms: u64,
+) -> HydraDownloadedObject fails { HydraProviderError } {
+    let resp = try {
+        svc.get_file_content(account_alias, repo_owner, repo_name, file_path, git_ref, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("github", e)
+    }
+    let fc = resp.data
+    let body = match fc.content {
+        .Some(c) => c
+        .None => ""
+    }
+    HydraDownloadedObject {
+        key: fc.path
+        content_type: "text/plain"
+        checksum: .Some(fc.sha)
+        body: body
+    }
+}
+
+pub fn github_write_file<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.github.GitHubService<T, P>,
+    account_alias: str,
+    repo_owner: str,
+    repo_name: str,
+    file_path: str,
+    commit_message: str,
+    content_base64: str,
+    branch: Option<str>,
+    existing_sha: Option<str>,
+    now_ms: u64,
+) -> HydraObjectEntry fails { HydraProviderError } {
+    let resp = try {
+        svc.put_file_content(
+            account_alias,
+            repo_owner,
+            repo_name,
+            file_path,
+            kloks_blood.github.PutFileContentInput {
+                message: commit_message.clone()
+                content: content_base64.clone()
+                branch: branch.clone()
+                sha: existing_sha.clone()
+            },
+            now_ms,
+        )?
+    } catch {
+        e => fail map_provider_service_error("github", e)
+    }
+    HydraObjectEntry {
+        object_id: resp.data.content.sha.clone()
+        key: resp.data.content.path.clone()
+        size_bytes: resp.data.content.size
+        content_type: "text/plain"
+        checksum: resp.data.content.sha.clone()
+        version_id: .Some(resp.data.commit.sha.clone())
+        updated_ms: now_ms
+    }
+}

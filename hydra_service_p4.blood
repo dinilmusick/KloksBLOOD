@@ -1,0 +1,146 @@
+namespace kloks_blood.hydra_service
+
+// GitLab, Cloudflare R2/KV, and Supabase Discovery + Unified Listing
+
+pub fn HydraService.discover_and_register_gitlab_shards<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    move transport: T,
+    now_ms: u64,
+) -> Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource> fails { HydraServiceError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("read_api")
+    let (acct_id, resolver) = acquire_provider_resolver(
+        mut svc, auth.clone(), "gitlab", account_alias.clone(), "hydra_discover_gitlab_shards", scopes, now_ms,
+    )?
+    let gl = kloks_blood.gitlab.GitLabService.new(move transport, move resolver)
+    let found = try {
+        kloks_blood.hydra_provider_adapter.gitlab_discover_projects(
+            mut gl, auth.owner_id, acct_id, account_alias, page, now_ms,
+        )?
+    } catch {
+        e => fail map_provider_adapter_error(e)
+    }
+    for item in found {
+        svc.upsert_discovered_resource_and_shard(item.clone(), "git_repository")?
+    }
+    found
+}
+
+pub fn HydraService.discover_and_register_cloudflare_shards<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    account_alias: str,
+    move transport: T,
+    now_ms: u64,
+) -> Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource> fails { HydraServiceError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("account:read")
+    scopes.push("r2:read")
+    scopes.push("kv:read")
+    let (acct_id, resolver) = acquire_provider_resolver(
+        mut svc, auth.clone(), "cloudflare", account_alias.clone(), "hydra_discover_cf_storage", scopes, now_ms,
+    )?
+    let cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move resolver)
+    let found = try {
+        kloks_blood.hydra_provider_adapter.cloudflare_discover_storage(
+            mut cf, auth.owner_id, acct_id, account_alias, now_ms,
+        )?
+    } catch {
+        e => fail map_provider_adapter_error(e)
+    }
+    for item in found {
+        svc.upsert_discovered_resource_and_shard(item.clone(), "object_r2")?
+    }
+    found
+}
+
+pub fn HydraService.discover_and_register_supabase_shards<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    account_alias: str,
+    project_ref: str,
+    move transport: T,
+    now_ms: u64,
+) -> Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource> fails { HydraServiceError } {
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("storage:read")
+    let (acct_id, resolver) = acquire_provider_resolver(
+        mut svc, auth.clone(), "supabase", account_alias.clone(), "hydra_discover_supabase_storage", scopes, now_ms,
+    )?
+    let sb = kloks_blood.supabase.SupabaseService.new(move transport, move resolver)
+    let inv = try {
+        kloks_blood.hydra_provider_adapter.supabase_discover_storage_buckets(
+            mut sb, auth.owner_id, acct_id, account_alias, project_ref, now_ms,
+        )?
+    } catch {
+        e => fail map_provider_adapter_error(e)
+    }
+    for item in inv.buckets {
+        svc.upsert_discovered_resource_and_shard(item.clone(), "object_supabase")?
+    }
+    inv.buckets
+}
+
+pub fn HydraService.list_unified_assets<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: HydraService<PS, PK, PC>,
+    owner_id: str,
+    folder_id: Option<str>,
+) -> HydraUnifiedListing fails { HydraServiceError } {
+    let resources: Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource> = Vec.new()
+    let shard_ids: Vec<str> = Vec.new()
+    for res in svc.discovered_resources {
+        if res.owner_id == owner_id {
+            resources.push(res.clone())
+            shard_ids.push(res.resource_id.clone())
+        }
+    }
+    let total_assets: u64 = 0u64
+    match folder_id {
+        .Some(fid) => {
+            let view = try {
+                svc.store.read_from_main_head(fid, owner_id.clone())?
+            } catch {
+                e => fail map_hydra_domain_error(e)
+            }
+            total_assets = view.assets.len()
+        }
+        .None => {
+            let folders = svc.store.list_folders(owner_id.clone())
+            for f in folders {
+                let idx_opt = svc.store.find_folder_assets_idx(f.folder_id.clone())
+                match idx_opt {
+                    .Some(i) => { total_assets = total_assets + svc.store.folder_assets[i].assets.len() }
+                    .None => {}
+                }
+            }
+        }
+    }
+    HydraUnifiedListing {
+        owner_id: owner_id.clone()
+        resources: resources
+        shard_ids: shard_ids
+        asset_count: total_assets
+    }
+}

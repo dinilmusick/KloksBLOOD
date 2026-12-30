@@ -1,0 +1,188 @@
+namespace kloks_blood.hydra_service
+
+// HydraService struct, error mappers, and Pandora account/grant integration.
+// Hydra NEVER stores permanent provider credentials; every provider account
+// lookup and scoped credential grant flows through PandoraService.
+
+pub struct HydraService<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+> {
+    pub store: kloks_blood.hydra.HydraStore
+    pub pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>
+    pub gravity: kloks_blood.gravity.GravityEngine
+    pub discovered_resources: Vec<kloks_blood.hydra_provider_adapter.HydraDiscoveredResource>
+    pub storage_candidates: Vec<HydraStorageCandidate>
+    pub backups: Vec<HydraBackupRecord>
+    pub recoveries: Vec<HydraRecoveryRecord>
+    pub compute_jobs: Vec<HydraComputeJobRecord>
+    pub service_id: str
+    pub default_grant_ttl_ms: u64
+}
+
+pub fn HydraService.new<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    move store: kloks_blood.hydra.HydraStore,
+    move pandora: kloks_blood.pandora_service.PandoraService<PS, PK, PC>,
+    move gravity: kloks_blood.gravity.GravityEngine,
+    service_id: str,
+) -> HydraService<PS, PK, PC> {
+    HydraService {
+        store: move store
+        pandora: move pandora
+        gravity: move gravity
+        discovered_resources: Vec.new()
+        storage_candidates: Vec.new()
+        backups: Vec.new()
+        recoveries: Vec.new()
+        compute_jobs: Vec.new()
+        service_id: service_id.clone()
+        default_grant_ttl_ms: 300000u64
+    }
+}
+
+pub fn map_hydra_domain_error(err: kloks_blood.hydra.HydraError) -> HydraServiceError {
+    HydraServiceError.new(.DomainError, "${err}", .None, false)
+}
+
+pub fn map_provider_adapter_error(
+    err: kloks_blood.hydra_provider_adapter.HydraProviderError,
+) -> HydraServiceError {
+    let safe_msg = kloks_blood.karma_contract.redact_sensitive_text(err.message.clone())
+    HydraServiceError.new(.ProviderError, safe_msg, .Some(err.provider_family.clone()), err.retryable)
+}
+
+pub fn map_pandora_service_err(
+    provider_family: Option<str>,
+    err: kloks_blood.pandora_contract.PandoraError,
+) -> HydraServiceError {
+    let safe_msg = kloks_blood.karma_contract.redact_sensitive_text(err.message.clone())
+    let code = match err.kind {
+        .GrantExpired | .GrantRevoked | .GrantNotFound | .InsufficientScope => HydraServiceErrorCode.PandoraGrantInvalid
+        .OwnerAccessDenied => HydraServiceErrorCode.OwnerIsolationViolation
+        _ => HydraServiceErrorCode.PandoraDenied
+    }
+    HydraServiceError.new(code, safe_msg, provider_family, false)
+}
+
+pub fn HydraService.discover_authorized_accounts<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: HydraService<PS, PK, PC>,
+    owner_id: str,
+    provider_filter: Option<str>,
+    alias_filter: Option<str>,
+    include_disabled: bool,
+) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { HydraServiceError } {
+    let query = kloks_blood.pandora_contract.AccountDiscoveryQuery {
+        owner_id: owner_id.clone()
+        provider_id: provider_filter.clone()
+        alias: alias_filter.clone()
+        label: .None
+        category: .None
+        include_disabled: include_disabled
+    }
+    try {
+        svc.pandora.discover_accounts(query)?
+    } catch {
+        e => fail map_pandora_service_err(provider_filter, e)
+    }
+}
+
+pub fn HydraService.request_storage_grant<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    provider_id: str,
+    selection: kloks_blood.pandora_contract.AccountSelectionCriteria,
+    purpose: str,
+    required_scopes: Vec<str>,
+    ttl_ms: u64,
+    idempotency_key: Option<str>,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.AccountAccessResult fails { HydraServiceError } {
+    let fam = kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(provider_id.clone())
+    let eff_ttl = if ttl_ms == 0u64 { svc.default_grant_ttl_ms } else { ttl_ms }
+    let req = kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: auth.clone()
+        provider_id: fam.clone()
+        selection: selection.clone()
+        purpose: purpose.clone()
+        required_scopes: required_scopes.clone()
+        requested_ttl_ms: eff_ttl
+        idempotency_key: idempotency_key.clone()
+    }
+    let res = try {
+        svc.pandora.request_account_access(req, now_ms)?
+    } catch {
+        e => fail map_pandora_service_err(.Some(fam.clone()), e)
+    }
+    if !res.authorized {
+        let reason = match res.denial_reason {
+            .Some(r) => kloks_blood.karma_contract.redact_sensitive_text(r)
+            .None => "Pandora denied storage account access"
+        }
+        fail HydraServiceError.new(.PandoraDenied, reason, .Some(fam), false)
+    }
+    res
+}
+
+pub fn HydraService.validate_storage_grant<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    grant_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.GrantValidationResult fails { HydraServiceError } {
+    try {
+        svc.pandora.validate_grant(auth, grant_id, now_ms)?
+    } catch {
+        e => fail map_pandora_service_err(.None, e)
+    }
+}
+
+pub fn HydraService.revoke_storage_grant<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    owner_id: str,
+    grant_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ScopedAccessGrant fails { HydraServiceError } {
+    try {
+        svc.pandora.revoke_grant(owner_id, grant_id, now_ms)?
+    } catch {
+        e => fail map_pandora_service_err(.None, e)
+    }
+}
+
+pub fn HydraService.resolve_grant_for_provider<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    grant_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_service.PandoraSingleGrantResolver fails { HydraServiceError } {
+    try {
+        svc.pandora.resolver_for_grant(auth, grant_id, now_ms)?
+    } catch {
+        e => fail map_pandora_service_err(.None, e)
+    }
+}

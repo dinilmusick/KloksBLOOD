@@ -1,0 +1,161 @@
+namespace kloks_blood.hydra_alignment_tests
+
+// Test Fixtures & Pandora Integration Tests for Hydra Service Alignment.
+
+fn register_hydra_account(
+    mut pandora: kloks_blood.pandora_service.PandoraService<
+        kloks_blood.pandora_storage.MemoryPandoraStore,
+        kloks_blood.pandora_storage.InMemoryKms,
+        kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+    >,
+    owner_id: str,
+    provider_id: str,
+    alias: str,
+    secret_val: str,
+    secondary: Option<str>,
+    move scopes: Vec<str>,
+    now_ms: u64,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    let cats: Vec<kloks_blood.pandora_contract.ServiceCategory> = Vec.new()
+    cats.push(.ObjectStorage)
+    cats.push(.SourceControl)
+    cats.push(.Deployment)
+    let scheme = if provider_id == "backblaze" {
+        kloks_blood.provider_contract.AuthScheme.BasicKeyPair
+    } else {
+        kloks_blood.provider_contract.AuthScheme.BearerToken
+    }
+    let acc = pandora.register_account(
+        kloks_blood.pandora_contract.RegisterAccountRequest {
+            owner_id: owner_id.clone()
+            provider_id: provider_id.clone()
+            alias: alias.clone()
+            label: "${provider_id}-${alias}"
+            categories: move cats
+            auth_scheme: scheme
+            header_name: "Authorization"
+            capability_refs: ["${provider_id}.storage"]
+            metadata: Vec.new()
+            organization: .Some("kloks-org")
+        },
+        now_ms,
+    )?
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: owner_id.clone()
+            account_id: acc.account_id
+            secret_value: secret_val.clone()
+            secondary_secret: secondary.clone()
+            scopes: move scopes
+            expires_at_ms: .Some(now_ms + 36000000u64)
+        },
+        now_ms,
+    )?
+    ()
+}
+
+fn setup_hydra_service(
+    now_ms: u64,
+) -> kloks_blood.hydra_service.HydraService<
+    kloks_blood.pandora_storage.MemoryPandoraStore,
+    kloks_blood.pandora_storage.InMemoryKms,
+    kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+> fails { kloks_blood.pandora_contract.PandoraError, kloks_blood.gravity.GravityError } {
+    let pstore = kloks_blood.pandora_storage.MemoryPandoraStore.new()
+    let kms = kloks_blood.pandora_storage.InMemoryKms.with_master_key(
+        "hydra-kms-key-001", "hydra-test-master-key-material-32bytes", now_ms,
+    )
+    let cipher = kloks_blood.pandora_storage.AuthenticatedStreamCipher.new()
+    let pandora = kloks_blood.pandora_service.PandoraService.new(move pstore, move kms, move cipher)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "hydra-service"
+            display_name: "Hydra Storage Service"
+            owner_id: "owner-1"
+            auth_token: "hydra-pandora-tok"
+            allowed_providers: ["backblaze", "cloudflare", "supabase", "github", "gitlab"]
+            allowed_categories: [.ObjectStorage, .SourceControl, .Deployment]
+            allowed_scopes: [
+                "listBuckets", "writeBuckets", "writeFiles", "readFiles", "listFiles", "deleteFiles",
+                "account:read", "r2:read", "r2:edit", "kv:read", "kv:edit",
+                "projects:read", "storage:read", "repo", "read_api",
+            ]
+            max_grant_ttl_ms: 3600000u64
+        },
+        now_ms,
+    )?
+    register_hydra_account(
+        mut pandora, "owner-1", "backblaze", "b2-primary",
+        "mock_b2_key_1", .Some("mock_b2_app_1"),
+        ["listBuckets", "writeBuckets", "writeFiles", "readFiles", "listFiles", "deleteFiles"], now_ms,
+    )?
+    register_hydra_account(
+        mut pandora, "owner-1", "backblaze", "b2-secondary",
+        "mock_b2_key_2", .Some("mock_b2_app_2"),
+        ["listBuckets", "listFiles", "readFiles"], now_ms,
+    )?
+    register_hydra_account(mut pandora, "owner-1", "github", "gh-main", "ghp_mock_main", .None, ["repo"], now_ms)?
+    register_hydra_account(mut pandora, "owner-1", "github", "gh-mirror", "ghp_mock_mirror", .None, ["repo"], now_ms)?
+    register_hydra_account(mut pandora, "owner-1", "gitlab", "gl-main", "glpat_mock_main", .None, ["read_api"], now_ms)?
+    register_hydra_account(
+        mut pandora, "owner-1", "cloudflare", "cf-edge", "cf_mock_tok", .None,
+        ["account:read", "r2:read", "r2:edit", "kv:read", "kv:edit"], now_ms,
+    )?
+    register_hydra_account(
+        mut pandora, "owner-1", "supabase", "sb-main", "sbp_mock_tok", .None,
+        ["projects:read", "storage:read"], now_ms,
+    )?
+    register_hydra_account(mut pandora, "owner-2", "backblaze", "b2-owner2", "mock_o2_k", .Some("mock_o2_s"), ["listBuckets"], now_ms)?
+    let store = kloks_blood.hydra.HydraStore.new()
+    let gravity = kloks_blood.hydra_service.build_default_storage_gravity(.HighestScore)?
+    kloks_blood.hydra_service.HydraService.new(move store, move pandora, move gravity, "hydra-service")
+}
+
+fn hydra_auth() -> kloks_blood.pandora_contract.ServiceAuthContext {
+    kloks_blood.pandora_contract.ServiceAuthContext {
+        service_id: "hydra-service"
+        owner_id: "owner-1"
+        auth_token: "hydra-pandora-tok"
+    }
+}
+
+test "hydra pandora multi-account discovery and owner isolation" {
+    let svc = setup_hydra_service(1000u64)?
+    let b2_accounts = svc.discover_authorized_accounts("owner-1", .Some("backblaze"), .None, false)?
+    assert b2_accounts.len() == 2u64
+    let gh_accounts = svc.discover_authorized_accounts("owner-1", .Some("github"), .None, false)?
+    assert gh_accounts.len() == 2u64
+    let o2_accounts = svc.discover_authorized_accounts("owner-2", .Some("backblaze"), .None, false)?
+    assert o2_accounts.len() == 1u64
+    assert o2_accounts[0].alias == "b2-owner2"
+}
+
+test "hydra pandora scoped grant lifecycle expiry and revocation" {
+    let svc = setup_hydra_service(1000u64)?
+    let sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("b2-primary")
+    let access = svc.request_storage_grant(
+        hydra_auth(), "backblaze", sel, "bucket_ops", ["listBuckets"], 5000u64, .None, 1000u64,
+    )?
+    assert access.authorized
+    assert access.grant is .Some(_)
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+    let val_ok = svc.validate_storage_grant(hydra_auth(), grant_id.clone(), 2000u64)?
+    assert val_ok.valid
+    let val_exp = svc.validate_storage_grant(hydra_auth(), grant_id.clone(), 9000u64)?
+    assert !val_exp.valid
+    let _ = svc.revoke_storage_grant("owner-1", grant_id.clone(), 2500u64)?
+    let val_rev = svc.validate_storage_grant(hydra_auth(), grant_id.clone(), 2600u64)?
+    assert !val_rev.valid
+    // Unauthorized owner-2 account cannot be accessed by owner-1's Hydra auth
+    let bad_sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("b2-owner2")
+    let denied = try {
+        let _ = svc.request_storage_grant(hydra_auth(), "backblaze", bad_sel, "cross_owner", ["listBuckets"], 5000u64, .None, 1000u64)?
+        false
+    } catch {
+        e => e.code == kloks_blood.hydra_service.HydraServiceErrorCode.PandoraDenied || e.code == kloks_blood.hydra_service.HydraServiceErrorCode.OwnerIsolationViolation
+    }
+    assert denied
+}

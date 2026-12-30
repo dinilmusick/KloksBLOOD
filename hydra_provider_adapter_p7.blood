@@ -1,0 +1,99 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// GitLab Repository Storage Adapter
+// Delegates 100% to kloks_blood.gitlab.GitLabService.
+// Preserves the distinction between repository management (HydraResourceKind.GitRepository)
+// and object-storage management (HydraResourceKind.ObjectBucket).
+
+pub fn gitlab_discover_projects<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.gitlab.GitLabService<T, P>,
+    owner_id: str,
+    pandora_account_id: str,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> Vec<HydraDiscoveredResource> fails { HydraProviderError } {
+    let resp = try {
+        svc.list_projects(account_alias, page, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("gitlab", e)
+    }
+    let out: Vec<HydraDiscoveredResource> = Vec.new()
+    for proj in resp.data {
+        let def_br = match proj.default_branch {
+            .Some(b) => b
+            .None => "main"
+        }
+        out.push(HydraDiscoveredResource {
+            resource_id: "gl:${account_alias}:${proj.path_with_namespace}"
+            owner_id: owner_id.clone()
+            provider_family: "gitlab"
+            account_id: pandora_account_id.clone()
+            account_alias: account_alias.clone()
+            kind: .GitRepository
+            name: proj.name.clone()
+            namespace_ref: proj.path_with_namespace.clone()
+            visibility: proj.visibility.clone()
+            detail: "default_branch=${def_br};project_id=${proj.id}"
+        })
+    }
+    out
+}
+
+pub fn gitlab_list_repository_tree<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.gitlab.GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    git_ref: Option<str>,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> Vec<HydraObjectEntry> fails { HydraProviderError } {
+    let resp = try {
+        svc.get_repository_tree(account_alias, project_id_or_path, git_ref, page, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("gitlab", e)
+    }
+    let out: Vec<HydraObjectEntry> = Vec.new()
+    for entry in resp.data {
+        out.push(HydraObjectEntry {
+            object_id: entry.id.clone()
+            key: entry.path.clone()
+            size_bytes: 0u64
+            content_type: entry.r#type.clone()
+            checksum: entry.id.clone()
+            version_id: .None
+            updated_ms: now_ms
+        })
+    }
+    out
+}
+
+pub fn gitlab_read_file<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.gitlab.GitLabService<T, P>,
+    account_alias: str,
+    project_id_or_path: str,
+    file_path: str,
+    git_ref: str,
+    now_ms: u64,
+) -> HydraDownloadedObject fails { HydraProviderError } {
+    let resp = try {
+        svc.get_repository_file(account_alias, project_id_or_path, file_path, git_ref, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("gitlab", e)
+    }
+    HydraDownloadedObject {
+        key: resp.data.file_path
+        content_type: "text/plain"
+        checksum: .Some(resp.data.commit_id)
+        body: resp.data.content
+    }
+}
