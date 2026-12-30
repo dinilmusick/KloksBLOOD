@@ -1,0 +1,172 @@
+namespace kloks_blood.hydra_service
+
+// Gravity Storage Resource Selection, Mirror Provider-Diversity Placement,
+// Karma Computational Offload Guard, and Backup/Recovery Lifecycle Tracking.
+
+fn list_contains_family(list: Vec<str>, family: str) -> bool {
+    let norm = kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(family)
+    for item in list {
+        if kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(item) == norm {
+            return true
+        }
+    }
+    false
+}
+
+fn candidate_is_eligible(c: HydraStorageCandidate, req: HydraStorageSelectionRequest) -> bool {
+    if c.owner_id != req.owner_id || !c.healthy {
+        return false
+    }
+    if c.available_bytes < req.required_bytes {
+        return false
+    }
+    if req.require_versioning && !c.supports_versioning {
+        return false
+    }
+    if req.require_multipart && !c.supports_multipart {
+        return false
+    }
+    if list_contains_family(req.exclude_provider_families.clone(), c.provider_family.clone()) {
+        return false
+    }
+    match req.preferred_provider_family {
+        .Some(pf) => {
+            if kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(pf)
+                != kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(c.provider_family.clone()) {
+                return false
+            }
+        }
+        .None => {}
+    }
+    match req.preferred_account_alias {
+        .Some(pa) => { if c.account_alias != pa { return false } }
+        .None => {}
+    }
+    match req.required_storage_class {
+        .Some(sc) => { if c.storage_class != sc { return false } }
+        .None => {}
+    }
+    true
+}
+
+fn to_gravity_candidate(c: HydraStorageCandidate) -> kloks_blood.gravity.MagniCandidate {
+    let cap_ratio = if c.total_bytes == 0u64 { 0.0f64 } else { (c.available_bytes as f64) / (c.total_bytes as f64) }
+    let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "durability", value: .Number(c.durability_score) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "capacity", value: .Number(cap_ratio) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .Number(c.latency_score) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .Number(c.cost_score) })
+    attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .Bool(c.healthy) })
+    kloks_blood.gravity.MagniCandidate { id: c.candidate_id, attrs: attrs }
+}
+
+pub fn HydraService.register_storage_candidate<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    candidate: HydraStorageCandidate,
+) -> () {
+    svc.storage_candidates.push(candidate)
+}
+
+pub fn HydraService.select_storage_resource<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    req: HydraStorageSelectionRequest,
+) -> HydraStorageSelectionResult fails { HydraServiceError } {
+    let eligible: Vec<HydraStorageCandidate> = Vec.new()
+    let g_candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    for c in svc.storage_candidates {
+        if candidate_is_eligible(c.clone(), req.clone()) {
+            eligible.push(c.clone())
+            g_candidates.push(to_gravity_candidate(c))
+        }
+    }
+    if eligible.len() == 0u64 {
+        fail HydraServiceError.new(
+            .NoCompatibleStorageResource,
+            "No healthy storage resource satisfies constraints and provider-diversity rules",
+            .None,
+            false,
+        )
+    }
+    let routed = try {
+        svc.gravity.route(g_candidates, 0.0f64)?
+    } catch {
+        e => fail HydraServiceError.new(.GravityRoutingError, "${e}", .None, false)
+    }
+    let winner = match routed.routing.selected {
+        .Some(w) => w
+        .None => fail HydraServiceError.new(
+            .NoCompatibleStorageResource,
+            "Gravity cutoff rejected all candidate storage resources",
+            .None,
+            false,
+        )
+    }
+    for c in eligible {
+        if c.candidate_id == winner.id {
+            return HydraStorageSelectionResult {
+                selected_candidate_id: c.candidate_id
+                provider_family: c.provider_family
+                account_id: c.account_id
+                account_alias: c.account_alias
+                resource_id: c.resource_id
+                namespace_ref: c.namespace_ref
+                gravity_score: winner.score
+                eligible_count: eligible.len()
+                reason: "Selected via kloks_blood.gravity storage profile"
+            }
+        }
+    }
+    fail HydraServiceError.new(.NoCompatibleStorageResource, "Selected candidate missing", .None, false)
+}
+
+/// Selects a mirror destination via Gravity while strictly excluding all provider
+/// families already used by the folder's Main Head (and existing heads), so two
+/// accounts on the same provider family can NEVER satisfy provider diversity.
+pub fn HydraService.select_mirror_destination<
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: HydraService<PS, PK, PC>,
+    owner_id: str,
+    folder_id: str,
+    required_bytes: u64,
+    require_versioning: bool,
+    require_multipart: bool,
+) -> HydraStorageSelectionResult fails { HydraServiceError } {
+    let heads = try {
+        svc.store.list_heads(folder_id.clone(), owner_id.clone())?
+    } catch {
+        e => fail map_hydra_domain_error(e)
+    }
+    let excluded: Vec<str> = Vec.new()
+    for h in heads {
+        for sid in h.shard_ids {
+            let s = try { svc.store.get_shard(sid)? } catch { e => fail map_hydra_domain_error(e) }
+            let fam = kloks_blood.hydra_provider_adapter.normalize_hydra_provider_family(s.provider_family)
+            if !list_contains_family(excluded.clone(), fam.clone()) {
+                excluded.push(fam)
+            }
+        }
+    }
+    let req = HydraStorageSelectionRequest {
+        owner_id: owner_id
+        folder_id: .Some(folder_id)
+        required_bytes: required_bytes
+        exclude_provider_families: excluded
+        preferred_provider_family: .None
+        preferred_account_alias: .None
+        require_versioning: require_versioning
+        require_multipart: require_multipart
+        required_storage_class: .None
+    }
+    svc.select_storage_resource(req)
+}
