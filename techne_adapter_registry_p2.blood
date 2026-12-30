@@ -9,6 +9,7 @@ pub fn register_default_kloks_adapters(
     WorkflowAdapterRegistry.register(mut reg, build_techne_builtin_descriptor(), true)?
     WorkflowAdapterRegistry.register(mut reg, build_ferna_adapter_descriptor(), true)?
     WorkflowAdapterRegistry.register(mut reg, build_hydra_adapter_descriptor(), true)?
+    WorkflowAdapterRegistry.register(mut reg, build_indra_adapter_descriptor(), true)?
     ()
 }
 
@@ -130,5 +131,41 @@ pub fn verify_pandora_grant_for_node(
         account_id: grant.account_id.clone()
         provider: grant.provider_id.clone()
         scopes: kloks_blood.techne_contract.clone_str_vec(grant.granted_scopes)
+    }
+}
+
+pub fn build_indra_adapter_descriptor() -> WorkflowNodeAdapterDescriptor {
+    let kinds: Vec<str> = Vec.new()
+    kinds.push("indra")
+    let ops: Vec<str> = Vec.new()
+    ops.push("infer")
+    ops.push("reason")
+    ops.push("generate")
+    ops.push("classify")
+    ops.push("extract")
+    ops.push("decide")
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    emits.push(.Object)
+    emits.push(.String)
+    emits.push(.CapabilityOutput)
+    emits.push(.Any)
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    accepts.push(.String)
+    accepts.push(.Object)
+    accepts.push(.Array)
+    accepts.push(.CapabilityOutput)
+    accepts.push(.FurnaceOutput)
+    accepts.push(.HydraAsset)
+    accepts.push(.Any)
+    WorkflowNodeAdapterDescriptor {
+        contract_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        adapter_id: "indra.inference.v1"
+        category: .Indra
+        node_kinds: move kinds
+        operations: move ops
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: true
+        requires_confirmation: false
     }
 }
