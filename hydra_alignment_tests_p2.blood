@@ -5,7 +5,7 @@ namespace kloks_blood.hydra_alignment_tests
 // provider services, normalized into HydraStore, and visible in Hydra's unified listing.
 
 test "hydra backblaze discovery and bucket asset sync appear in unified listing" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     let t_disc = kloks_blood.provider_http.MockHttpTransport.new()
     t_disc.enqueue_json(200u64, "{\"accountId\":\"acct_b2_1\",\"authorizationToken\":\"b2_tok_1\",\"apiInfo\":{\"storageApi\":{\"apiUrl\":\"https://api005.backblazeb2.com\",\"downloadUrl\":\"https://f005.backblazeb2.com\",\"recommendedPartSize\":100000000,\"absoluteMinimumPartSize\":5000000}}}")
     t_disc.enqueue_json(200u64, "{\"buckets\":[{\"bucketId\":\"bkt_1\",\"accountId\":\"acct_b2_1\",\"bucketName\":\"kloks-media\",\"bucketType\":\"allPrivate\",\"revision\":1}]}")
@@ -34,7 +34,7 @@ test "hydra backblaze discovery and bucket asset sync appear in unified listing"
 }
 
 test "hydra github and gitlab shard discovery appear in unified listing" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     let t_gh = kloks_blood.provider_http.MockHttpTransport.new()
     t_gh.enqueue_json(200u64, "[{\"id\":101,\"name\":\"kloks-vault\",\"full_name\":\"dinil/kloks-vault\",\"private\":true,\"default_branch\":\"main\"}]")
     let gh_shards = svc.discover_and_register_github_shards(hydra_auth(), "gh-main", .None, move t_gh, 1000u64)?
@@ -55,7 +55,7 @@ test "hydra github and gitlab shard discovery appear in unified listing" {
 }
 
 test "hydra backblaze adapter full operations upload download versions delete multipart" {
-    let mut svc = setup_hydra_service(1000u64)?
+    let svc = setup_hydra_service(1000u64)?
     let sel = kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("b2-primary")
     let grant = svc.request_storage_grant(
         hydra_auth(), "backblaze", sel, "full_b2",
@@ -72,7 +72,7 @@ test "hydra backblaze adapter full operations upload download versions delete mu
     t.enqueue_json(200u64, "{\"fileId\":\"f_up\",\"fileName\":\"a.txt\",\"accountId\":\"acct_b2_1\",\"bucketId\":\"bkt_new\",\"contentLength\":3,\"contentSha1\":\"sha_a\",\"contentType\":\"text/plain\",\"action\":\"upload\",\"uploadTimestamp\":1000}")
     t.enqueue_json(200u64, "{\"fileId\":\"f_up\",\"fileName\":\"a.txt\"}")
 
-    let mut b2 = kloks_blood.backblaze.BackblazeService.new(move t, move resolver)
+    let b2 = kloks_blood.backblaze.BackblazeService.new(move t, move resolver)
     let created = kloks_blood.hydra_provider_adapter.backblaze_create_bucket(mut b2, "owner-1", "acc1", "b2-primary", "new-bkt", "allPrivate", 1000u64)?
     assert created.name == "new-bkt"
     let up = kloks_blood.hydra_provider_adapter.backblaze_upload_object(mut b2, "b2-primary", "bkt_new", "a.txt", "text/plain", "sha_a", "abc", 1000u64)?
