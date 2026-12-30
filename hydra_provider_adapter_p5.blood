@@ -1,0 +1,100 @@
+namespace kloks_blood.hydra_provider_adapter
+
+// Supabase Provider Adapter (Management / Project / Storage Bucket Discovery)
+// Delegates 100% to kloks_blood.supabase.SupabaseService while preserving the architectural
+// boundary between Supabase management, database, and storage planes.
+
+@derive(Show)
+pub struct SupabaseStorageInventory {
+    pub project_ref: str
+    pub file_size_limit_bytes: u64
+    pub buckets: Vec<HydraDiscoveredResource>
+}
+
+pub fn supabase_discover_projects<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.supabase.SupabaseService<T, P>,
+    owner_id: str,
+    pandora_account_id: str,
+    account_alias: str,
+    now_ms: u64,
+) -> Vec<HydraDiscoveredResource> fails { HydraProviderError } {
+    let resp = try {
+        svc.list_projects(account_alias, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("supabase", e)
+    }
+    let out: Vec<HydraDiscoveredResource> = Vec.new()
+    for proj in resp.data {
+        out.push(HydraDiscoveredResource {
+            resource_id: "sb-proj:${account_alias}:${proj.id}"
+            owner_id: owner_id.clone()
+            provider_family: "supabase"
+            account_id: pandora_account_id.clone()
+            account_alias: account_alias.clone()
+            kind: .SupabaseProject
+            name: proj.name.clone()
+            namespace_ref: proj.id.clone()
+            visibility: "private"
+            detail: "status=${proj.status};region=${proj.r#region}"
+        })
+    }
+    out
+}
+
+pub fn supabase_discover_storage_buckets<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: kloks_blood.supabase.SupabaseService<T, P>,
+    owner_id: str,
+    pandora_account_id: str,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> SupabaseStorageInventory fails { HydraProviderError } {
+    let cfg = try {
+        svc.get_storage_config(account_alias, project_ref, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("supabase", e)
+    }
+    let buckets_resp = try {
+        svc.list_storage_buckets(account_alias, project_ref, now_ms)?
+    } catch {
+        e => fail map_provider_service_error("supabase", e)
+    }
+    let buckets: Vec<HydraDiscoveredResource> = Vec.new()
+    for b in buckets_resp.data {
+        let vis = if b.public { "public" } else { "private" }
+        buckets.push(HydraDiscoveredResource {
+            resource_id: "sb-bucket:${account_alias}:${project_ref}:${b.id}"
+            owner_id: owner_id.clone()
+            provider_family: "supabase"
+            account_id: pandora_account_id.clone()
+            account_alias: account_alias.clone()
+            kind: .SupabaseStorageBucket
+            name: b.name.clone()
+            namespace_ref: "${project_ref}/storage/${b.id}"
+            visibility: vis
+            detail: "project_ref=${project_ref};bucket_id=${b.id}"
+        })
+    }
+    SupabaseStorageInventory {
+        project_ref: project_ref.clone()
+        file_size_limit_bytes: cfg.data.fileSizeLimit
+        buckets: move buckets
+    }
+}
+
+/// Explicit boundary: Supabase is never used as a substitute for heavy compute
+/// or general-purpose storage replication infrastructure.
+pub fn supabase_replication_boundary_error(operation: str) -> HydraProviderError {
+    HydraProviderError.new(
+        .UnsupportedOperation,
+        "supabase",
+        "Supabase cannot be used for heavy compute or general-purpose storage replication ('${operation}')",
+        false,
+    )
+}
