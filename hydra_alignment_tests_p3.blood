@@ -1,0 +1,92 @@
+namespace kloks_blood.hydra_alignment_tests
+
+// Cloudflare R2/KV, Supabase Storage, Neon Boundary, and Gravity Provider-Diversity Tests.
+
+test "hydra cloudflare and supabase discovery plus explicit boundaries" {
+    let mut svc = setup_hydra_service(1000u64)?
+    let t_cf = kloks_blood.provider_http.MockHttpTransport.new()
+    t_cf.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"cf_1\",\"name\":\"Kloks Edge\",\"type\":\"standard\"}]}")
+    t_cf.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"buckets\":[{\"name\":\"kloks-r2-bkt\",\"location\":\"WNAM\"}]}}")
+    t_cf.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"kv_1\",\"title\":\"HYDRA_META\"}]}")
+    let cf_res = svc.discover_and_register_cloudflare_shards(hydra_auth(), "cf-edge", move t_cf, 1000u64)?
+    assert cf_res.len() == 2u64
+
+    let t_sb = kloks_blood.provider_http.MockHttpTransport.new()
+    t_sb.enqueue_json(200u64, "{\"fileSizeLimit\":52428800}")
+    t_sb.enqueue_json(200u64, "[{\"id\":\"avatars\",\"name\":\"avatars\",\"public\":true}]")
+    let sb_res = svc.discover_and_register_supabase_shards(hydra_auth(), "sb-main", "proj_ref_1", move t_sb, 1000u64)?
+    assert sb_res.len() == 1u64
+    assert sb_res[0].provider_family == "supabase"
+
+    // Explicit boundaries: Neon, Supabase bulk replication, Cloudflare R2 S3 data-plane
+    let neon_err = kloks_blood.hydra_provider_adapter.neon_storage_boundary_error()
+    assert neon_err.kind == kloks_blood.hydra_provider_adapter.HydraProviderErrorKind.UnsupportedOperation
+    let sb_err = kloks_blood.hydra_provider_adapter.supabase_replication_boundary_error("mirror_sync")
+    assert sb_err.kind == kloks_blood.hydra_provider_adapter.HydraProviderErrorKind.UnsupportedOperation
+    let r2_err = kloks_blood.hydra_provider_adapter.cloudflare_r2_object_plane_boundary_error("put_object")
+    assert r2_err.kind == kloks_blood.hydra_provider_adapter.HydraProviderErrorKind.UnsupportedOperation
+}
+
+test "hydra gravity mirror selection enforces provider diversity across distinct accounts" {
+    let mut svc = setup_hydra_service(1000u64)?
+    svc.store.register_shard(kloks_blood.hydra.HydraShard {
+        shard_id: "b2:b2-primary:bkt_1", provider_family: "backblaze",
+        account_ref: "acc1:b2-primary", namespace_ref: "bkt_1:primary",
+        label: "Primary B2", storage_class: "object_b2",
+        verified_total_bytes: .Some(1000000u64), verified_used_bytes: .Some(1000u64),
+    })?
+    let _ = svc.store.create_folder("fld-div", "owner-1", "Diverse", .None, .GeneralFiles, 1000u64)?
+    let _ = svc.store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: "fld-div", owner_id: "owner-1", head_id: "head-main",
+        label: "Main", shard_ids: ["b2:b2-primary:bkt_1"], make_main: true, now_ms: 1000u64,
+    })?
+
+    // Candidate 1: SECOND Backblaze account (higher score, but SAME provider family -> MUST be excluded!)
+    svc.register_storage_candidate(kloks_blood.hydra_service.HydraStorageCandidate {
+        candidate_id: "cand-b2-second", owner_id: "owner-1", provider_family: "backblaze",
+        account_id: "acc2", account_alias: "b2-secondary", resource_id: "b2:b2-secondary:bkt_2",
+        namespace_ref: "bkt_2", storage_class: "object_b2", healthy: true,
+        available_bytes: 999999999u64, total_bytes: 1000000000u64,
+        durability_score: 1.0f64, latency_score: 1.0f64, cost_score: 1.0f64,
+        supports_versioning: true, supports_multipart: true,
+    })
+    // Candidate 2: Independent provider (Cloudflare R2) -> MUST be selected!
+    svc.register_storage_candidate(kloks_blood.hydra_service.HydraStorageCandidate {
+        candidate_id: "cand-cf-r2", owner_id: "owner-1", provider_family: "cloudflare",
+        account_id: "acc3", account_alias: "cf-edge", resource_id: "cf:cf-edge:r2:kloks-r2",
+        namespace_ref: "kloks-r2", storage_class: "object_r2", healthy: true,
+        available_bytes: 500000000u64, total_bytes: 1000000000u64,
+        durability_score: 0.90f64, latency_score: 0.95f64, cost_score: 0.85f64,
+        supports_versioning: true, supports_multipart: true,
+    })
+
+    let mirror = svc.select_mirror_destination("owner-1", "fld-div", 1024u64, true, true)?
+    assert mirror.provider_family == "cloudflare"
+    assert mirror.selected_candidate_id == "cand-cf-r2"
+    assert mirror.eligible_count == 1u64
+}
+
+test "hydra gravity fails cleanly when no compatible storage resource exists" {
+    let mut svc = setup_hydra_service(1000u64)?
+    svc.register_storage_candidate(kloks_blood.hydra_service.HydraStorageCandidate {
+        candidate_id: "cand-unhealthy", owner_id: "owner-1", provider_family: "backblaze",
+        account_id: "acc1", account_alias: "b2-primary", resource_id: "b2:b2-primary:bkt_1",
+        namespace_ref: "bkt_1", storage_class: "object_b2", healthy: false,
+        available_bytes: 5000u64, total_bytes: 10000u64,
+        durability_score: 0.9f64, latency_score: 0.9f64, cost_score: 0.9f64,
+        supports_versioning: true, supports_multipart: true,
+    })
+    let req = kloks_blood.hydra_service.HydraStorageSelectionRequest {
+        owner_id: "owner-1", folder_id: .None, required_bytes: 100u64,
+        exclude_provider_families: Vec.new(), preferred_provider_family: .None,
+        preferred_account_alias: .None, require_versioning: false,
+        require_multipart: false, required_storage_class: .None,
+    }
+    let failed = try {
+        let _ = svc.select_storage_resource(req)?
+        false
+    } catch {
+        e => e.code == kloks_blood.hydra_service.HydraServiceErrorCode.NoCompatibleStorageResource
+    }
+    assert failed
+}
