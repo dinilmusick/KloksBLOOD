@@ -1,0 +1,112 @@
+namespace kloks_blood.christos_tests
+
+// Christos Tests Part 1: Exact ATAX 64D Golden Parity Vectors,
+// Semantic Zone Mask Gains, Distortion Composition Algebra, and Resonance.
+
+priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    kloks_blood.christos_semantic.abs_f64(a - b) <= eps
+}
+
+test "christos semantic: exact ATAX 64D golden vector parity" {
+    assert kloks_blood.christos_semantic.normalize_semantic_slug("Payments_API!!") == "payments_api"
+    let pay_c = kloks_blood.christos_semantic.resolve_concepts_for_tag("Payments_API!!")
+    assert pay_c.len() == 2u64
+    assert pay_c[0] == "backend"
+    assert pay_c[1] == "finance"
+
+    let vf = kloks_blood.christos_semantic.build_tag_vector_64("finance") ?? Vec.new()
+    assert vf.len() == 64u64
+    assert approx_eq(vf[0], 0.03166f64, 0.00002f64)
+    assert approx_eq(vf[1], -0.03166f64, 0.00002f64)
+    assert approx_eq(vf[2], -0.21455f64, 0.00002f64)
+    assert approx_eq(vf[3], 0.0f64, 0.00002f64)
+
+    let vft = kloks_blood.christos_semantic.build_tag_vector_64("fintech") ?? Vec.new()
+    assert approx_eq(vft[0], 0.03954f64, 0.00002f64)
+    assert approx_eq(vft[1], -0.03954f64, 0.00002f64)
+
+    let va = kloks_blood.christos_semantic.build_tag_vector_64("audio") ?? Vec.new()
+    assert approx_eq(va[0], 0.0f64, 0.00002f64)
+    assert approx_eq(va[1], -0.03807f64, 0.00002f64)
+
+    let vr = kloks_blood.christos_semantic.build_tag_vector_64("rust-compiler") ?? Vec.new()
+    assert approx_eq(vr[0], 0.03852f64, 0.00002f64)
+    assert approx_eq(vr[1], 0.17648f64, 0.00002f64)
+
+    let vp = kloks_blood.christos_semantic.build_tag_vector_64("Payments_API!!") ?? Vec.new()
+    assert approx_eq(vp[0], -0.07159f64, 0.00002f64)
+    assert approx_eq(vp[1], -0.04308f64, 0.00002f64)
+
+    let cos_ff = kloks_blood.christos_semantic.dot_vec64(vf, vft)
+    let cos_fa = kloks_blood.christos_semantic.dot_vec64(vf, va)
+    assert approx_eq(cos_ff, 0.50343f64, 0.0002f64)
+    assert approx_eq(cos_fa, 0.00700f64, 0.0002f64)
+}
+
+test "christos semantic: exact ATAX zone mask gains and inversion" {
+    let vf = kloks_blood.christos_semantic.build_tag_vector_64("finance") ?? Vec.new()
+    let vft = kloks_blood.christos_semantic.build_tag_vector_64("fintech") ?? Vec.new()
+    let va = kloks_blood.christos_semantic.build_tag_vector_64("audio") ?? Vec.new()
+
+    let boost_list: Vec<kloks_blood.christos_contract.SemanticZoneMask> = [kloks_blood.christos_contract.SemanticZoneMask {
+        id: "m1", name: "Boost Finance", anchor_tags: ["finance"],
+        intensity: 2.0f64, radius: 0.45f64, invert: false,
+        target_brain_id: .None, enabled: true, created_at_ms: 1u64, updated_at_ms: 1u64,
+    }]
+    assert approx_eq(kloks_blood.christos_semantic.evaluate_mask_gain_for_tag("finance", vf, boost_list), 2.0f64, 0.0001f64)
+    assert approx_eq(kloks_blood.christos_semantic.evaluate_mask_gain_for_tag("fintech", vft, boost_list), 1.0f64, 0.0001f64)
+    assert approx_eq(kloks_blood.christos_semantic.evaluate_mask_gain_for_tag("audio", va, boost_list), 1.0f64, 0.0001f64)
+
+    let mute = kloks_blood.christos_contract.SemanticZoneMask {
+        id: "m2", name: "Mute Finance", anchor_tags: ["finance"],
+        intensity: 0.0f64, radius: 0.45f64, invert: false,
+        target_brain_id: .None, enabled: true, created_at_ms: 1u64, updated_at_ms: 1u64,
+    }
+    assert approx_eq(kloks_blood.christos_semantic.evaluate_mask_gain_for_tag("finance", vf, [mute]), 0.0f64, 0.0001f64)
+
+    let inv_list: Vec<kloks_blood.christos_contract.SemanticZoneMask> = [kloks_blood.christos_contract.SemanticZoneMask {
+        id: "m3", name: "Invert Finance", anchor_tags: ["finance"],
+        intensity: 2.0f64, radius: 0.45f64, invert: true,
+        target_brain_id: .None, enabled: true, created_at_ms: 1u64, updated_at_ms: 1u64,
+    }]
+    assert approx_eq(kloks_blood.christos_semantic.evaluate_mask_gain_for_tag("finance", vf, inv_list), 1.0f64, 0.0001f64)
+    assert approx_eq(kloks_blood.christos_semantic.evaluate_mask_gain_for_tag("audio", va, inv_list), 2.0f64, 0.0001f64)
+}
+
+test "christos semantic: weighted add and subtract distortion algebra with target mask" {
+    let warp = kloks_blood.christos_semantic.build_warped_pair_delta("finance", "audio", 0.40f64)
+    let base_sim = kloks_blood.christos_semantic.compute_tag_set_similarity_64(["finance"], ["audio"], .None)
+
+    let add_mount = kloks_blood.christos_semantic.MountedDistortionInput {
+        brain_id: "b-warp", op: .Add, weight: 1.0f64,
+        distortion: kloks_blood.christos_contract.clone_distortion(warp),
+    }
+    let fab_add = kloks_blood.christos_semantic.compose_brain_distortions(
+        kloks_blood.christos_contract.SparseDistortionDelta.empty(), [add_mount], Vec.new(),
+    )
+    let warped_sim = kloks_blood.christos_semantic.compute_tag_set_similarity_64(["finance"], ["audio"], .Some(fab_add))
+    assert warped_sim > base_sim + 0.25f64
+
+    let sub_mount = kloks_blood.christos_semantic.MountedDistortionInput {
+        brain_id: "b-warp", op: .Subtract, weight: 1.0f64,
+        distortion: kloks_blood.christos_contract.clone_distortion(warp),
+    }
+    let fab_cancel = kloks_blood.christos_semantic.compose_brain_distortions(warp, [sub_mount], Vec.new())
+    let cancel_sim = kloks_blood.christos_semantic.compute_tag_set_similarity_64(["finance"], ["audio"], .Some(fab_cancel))
+    assert approx_eq(cancel_sim, base_sim, 0.01f64)
+
+    let suppress_mask = kloks_blood.christos_contract.SemanticZoneMask {
+        id: "m-sup", name: "Suppress Mounted Warp", anchor_tags: ["finance", "audio"],
+        intensity: 0.0f64, radius: 0.5f64, invert: false,
+        target_brain_id: .Some("b-warp"), enabled: true, created_at_ms: 1u64, updated_at_ms: 1u64,
+    }
+    let fab_sup = kloks_blood.christos_semantic.compose_brain_distortions(
+        kloks_blood.christos_contract.SparseDistortionDelta.empty(),
+        [kloks_blood.christos_semantic.MountedDistortionInput {
+            brain_id: "b-warp", op: .Add, weight: 1.0f64, distortion: kloks_blood.christos_contract.clone_distortion(warp),
+        }],
+        [suppress_mask],
+    )
+    let sup_sim = kloks_blood.christos_semantic.compute_tag_set_similarity_64(["finance"], ["audio"], .Some(fab_sup))
+    assert approx_eq(sup_sim, base_sim, 0.01f64)
+}
