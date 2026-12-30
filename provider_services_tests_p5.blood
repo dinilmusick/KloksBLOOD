@@ -1,0 +1,177 @@
+namespace kloks_blood.provider_services_tests
+
+// ============================================================================
+// 4. CLOUDFLARE SERVICE TESTS
+// ============================================================================
+
+test "cloudflare keeps Workers, R2, and KV distinguishable and discovers account resources" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("cloudflare", "cf-prod", "mock_cf_tok_prod", ["*"]))
+
+    // 1. verify_account
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"id\":\"tok_1\",\"status\":\"active\"}}")
+    // 2. discover_accounts
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"cf_acct_1\",\"name\":\"Kloks Edge\",\"type\":\"standard\"}]}")
+    // 3. list_zones
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"zone_1\",\"name\":\"kloks.dev\",\"status\":\"active\"}]}")
+    // 4. create_dns_record
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"id\":\"dns_1\",\"type\":\"A\",\"name\":\"api.kloks.dev\",\"content\":\"192.0.2.1\",\"ttl\":1,\"proxied\":true}}")
+    // 5. put_worker_script
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"id\":\"router-worker\",\"etag\":\"etag1\"}}")
+    // 6. list_worker_deployments
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"deployments\":[{\"id\":\"dep_1\",\"source\":\"api\",\"strategy\":\"percentage\"}]}}")
+    // 7. create_r2_bucket
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"name\":\"kloks-r2\",\"location\":\"WNAM\"}}")
+    // 8. kv_put_value
+    transport.enqueue_response(200u64, [], "{\"success\":true}")
+    // 9. kv_get_value
+    transport.enqueue_response(200u64, [], "cached-value-1")
+    // 10-13. discover_account_resources (zones, workers, r2 buckets, kv namespaces)
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"zone_1\",\"name\":\"kloks.dev\",\"status\":\"active\"}]}")
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"router-worker\",\"etag\":\"etag1\"}]}")
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":{\"buckets\":[{\"name\":\"kloks-r2\",\"location\":\"WNAM\"}]}}")
+    transport.enqueue_json(200u64, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"kv_ns_1\",\"title\":\"SESSION_KV\"}]}")
+
+    let cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move pandora)
+
+    let acct = cf.verify_account("cf-prod", 1000u64)?
+    assert acct.verified
+
+    let accts = cf.discover_accounts("cf-prod", .None, 1000u64)?
+    assert accts.data.len() == 1u64
+    assert accts.data[0u64].id == "cf_acct_1"
+
+    let zones = cf.list_zones("cf-prod", .None, 1000u64)?
+    assert zones.data[0u64].name == "kloks.dev"
+
+    let dns = cf.create_dns_record(
+        "cf-prod",
+        "zone_1",
+        kloks_blood.cloudflare.CreateDnsRecordInput {
+            r#type: "A",
+            name: "api.kloks.dev",
+            content: "192.0.2.1",
+            ttl: 1u64,
+            proxied: true,
+        },
+        1000u64,
+    )?
+    assert dns.data.name == "api.kloks.dev"
+
+    let worker = cf.put_worker_script("cf-prod", "cf_acct_1", "router-worker", "export default { fetch() { return new Response('ok') } }", 1000u64)?
+    assert worker.data.id == "router-worker"
+
+    let deps = cf.list_worker_deployments("cf-prod", "cf_acct_1", "router-worker", 1000u64)?
+    assert deps.data.len() == 1u64
+
+    let r2 = cf.create_r2_bucket("cf-prod", "cf_acct_1", kloks_blood.cloudflare.CreateR2BucketInput { name: "kloks-r2", locationHint: .Some("WNAM") }, 1000u64)?
+    assert r2.data.name == "kloks-r2"
+
+    let put_kv = cf.kv_put_value("cf-prod", "cf_acct_1", "kv_ns_1", "session:1", "cached-value-1", 1000u64)?
+    assert put_kv.state == .Succeeded
+
+    let got_kv = cf.kv_get_value("cf-prod", "cf_acct_1", "kv_ns_1", "session:1", 1000u64)?
+    assert got_kv.data == "cached-value-1"
+
+    // Account resource discovery keeps Workers, R2, KV, and Zones cleanly separated
+    let inv = cf.discover_account_resources("cf-prod", "cf_acct_1", 1000u64)?
+    assert inv.zones.len() == 1u64
+    assert inv.workers.len() == 1u64
+    assert inv.r2_buckets.len() == 1u64
+    assert inv.kv_namespaces.len() == 1u64
+}
+
+test "cloudflare normalizes envelope success=false errors" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("cloudflare", "cf-err", "mock_cf_err", ["*"]))
+
+    transport.enqueue_json(200u64, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}")
+
+    let cf = kloks_blood.cloudflare.CloudflareService.new(move transport, move pandora)
+    if (try cf.discover_accounts("cf-err", .None, 1000u64)) is .Err(e) {
+        assert e.message.contains("Authentication error")
+    } else {
+        assert false
+    }
+}
+
+// ============================================================================
+// 5. NEON SERVICE TESTS
+// ============================================================================
+
+test "neon management API operations and direct Postgres URI redaction" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("neon", "neon-prod", "mock_neon_tok", ["*"]))
+
+    // 1. verify_account
+    transport.enqueue_json(200u64, "{\"id\":\"usr_neon_1\",\"email\":\"ops@kloks.dev\",\"name\":\"Ops\"}")
+    // 2. create_project
+    transport.enqueue_json(201u64, "{\"project\":{\"id\":\"proj_1\",\"name\":\"kloks-db\",\"region_id\":\"aws-us-east-1\",\"pg_version\":16}}")
+    // 3. create_branch
+    transport.enqueue_json(201u64, "{\"branch\":{\"id\":\"br_dev\",\"project_id\":\"proj_1\",\"name\":\"dev\",\"current_state\":\"ready\",\"primary\":false}}")
+    // 4. update_endpoint_compute
+    transport.enqueue_json(200u64, "{\"endpoint\":{\"id\":\"ep_1\",\"project_id\":\"proj_1\",\"branch_id\":\"br_dev\",\"host\":\"ep-cool-123.us-east-1.aws.neon.tech\",\"type\":\"read_write\",\"current_state\":\"active\",\"autoscaling_limit_min_cu\":0.5,\"autoscaling_limit_max_cu\":2.0}}")
+    // 5. get_connection_metadata (returns URI with password that MUST be redacted)
+    transport.enqueue_json(200u64, "{\"uri\":\"postgres://neondb_owner:super_secret_pg_pass@ep-cool-123.us-east-1.aws.neon.tech/neondb?sslmode=require\"}")
+    // 6. create_database
+    transport.enqueue_json(201u64, "{\"database\":{\"id\":1,\"branch_id\":\"br_dev\",\"name\":\"analytics\",\"owner_name\":\"neondb_owner\"}}")
+    // 7. get_project_status (project + branches + endpoints)
+    transport.enqueue_json(200u64, "{\"project\":{\"id\":\"proj_1\",\"name\":\"kloks-db\",\"region_id\":\"aws-us-east-1\",\"pg_version\":16}}")
+    transport.enqueue_json(200u64, "{\"branches\":[{\"id\":\"br_dev\",\"project_id\":\"proj_1\",\"name\":\"dev\",\"current_state\":\"ready\",\"primary\":true}]}")
+    transport.enqueue_json(200u64, "{\"endpoints\":[{\"id\":\"ep_1\",\"project_id\":\"proj_1\",\"branch_id\":\"br_dev\",\"host\":\"ep-cool-123.us-east-1.aws.neon.tech\",\"type\":\"read_write\",\"current_state\":\"active\"}]}")
+
+    let ne = kloks_blood.neon.NeonService.new(move transport, move pandora)
+
+    let acct = ne.verify_account("neon-prod", 1000u64)?
+    assert acct.external_id == "usr_neon_1"
+
+    let proj = ne.create_project(
+        "neon-prod",
+        kloks_blood.neon.CreateProjectBody {
+            name: "kloks-db",
+            region_id: .Some("aws-us-east-1"),
+            pg_version: 16u64,
+        },
+        1000u64,
+    )?
+    assert proj.data.id == "proj_1"
+
+    let br = ne.create_branch(
+        "neon-prod",
+        "proj_1",
+        kloks_blood.neon.CreateBranchBody {
+            name: "dev",
+            parent_id: .None,
+        },
+        1000u64,
+    )?
+    assert br.data.id == "br_dev"
+
+    let ep = ne.update_endpoint_compute(
+        "neon-prod",
+        "proj_1",
+        "ep_1",
+        kloks_blood.neon.UpdateComputeBody {
+            autoscaling_limit_min_cu: 0.5f64,
+            autoscaling_limit_max_cu: 2.0f64,
+            suspend_timeout_seconds: 300i64,
+        },
+        1000u64,
+    )?
+    assert ep.data.current_state == "active"
+
+    let conn = ne.get_connection_metadata("neon-prod", "proj_1", "br_dev", "neondb", "neondb_owner", 1000u64)?
+    assert conn.data.access_plane == .DirectPostgresWire
+    assert !conn.data.redacted_uri.contains("super_secret_pg_pass")
+    assert conn.data.redacted_uri.contains("[REDACTED]")
+
+    let db = ne.create_database("neon-prod", "proj_1", "br_dev", "analytics", "neondb_owner", 1000u64)?
+    assert db.data.name == "analytics"
+
+    let st = ne.get_project_status("neon-prod", "proj_1", 1000u64)?
+    assert st.branch_count == 1u64
+    assert st.active_endpoints == 1u64
+}

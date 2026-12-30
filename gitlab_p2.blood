@@ -1,0 +1,147 @@
+namespace kloks_blood.gitlab
+
+pub fn GitLabService.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    move transport: T,
+    move resolver: P,
+) -> GitLabService<T, P> {
+    GitLabService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            GITLAB_PROVIDER_ID,
+            GITLAB_DEFAULT_BASE_URL,
+            GITLAB_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+pub fn GitLabService.with_base_url<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    base_url: str,
+    move transport: T,
+    move resolver: P,
+) -> GitLabService<T, P> {
+    GitLabService {
+        client: kloks_blood.provider_http.ProviderClient.new(
+            GITLAB_PROVIDER_ID,
+            base_url,
+            GITLAB_API_VERSION,
+            move transport,
+            move resolver,
+        )
+    }
+}
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_gitlab_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("gitlab.verify_account", .Identity, "Verify authenticated GitLab user", false, false, "read_user"))
+    caps.push(make_cap("gitlab.list_projects", .Repository, "List accessible GitLab projects", false, true, "read_api"))
+    caps.push(make_cap("gitlab.get_project", .Repository, "Retrieve a GitLab project", false, false, "read_api"))
+    caps.push(make_cap("gitlab.create_project", .Repository, "Create a GitLab project", true, false, "api"))
+    caps.push(make_cap("gitlab.get_repository_tree", .Repository, "List repository tree entries", false, true, "read_repository"))
+    caps.push(make_cap("gitlab.get_repository_file", .Repository, "Read a repository file at ref", false, false, "read_repository"))
+    caps.push(make_cap("gitlab.list_branches", .Branching, "List project branches", false, true, "read_repository"))
+    caps.push(make_cap("gitlab.create_branch", .Branching, "Create a project branch", true, false, "write_repository"))
+    caps.push(make_cap("gitlab.list_commits", .Repository, "List repository commits", false, true, "read_repository"))
+    caps.push(make_cap("gitlab.list_merge_requests", .PullAndMergeRequests, "List project merge requests", false, true, "read_api"))
+    caps.push(make_cap("gitlab.create_merge_request", .PullAndMergeRequests, "Create a merge request", true, false, "api"))
+    caps.push(make_cap("gitlab.list_issues", .Issues, "List project issues", false, true, "read_api"))
+    caps.push(make_cap("gitlab.create_issue", .Issues, "Create a project issue", true, false, "api"))
+    caps.push(make_cap("gitlab.list_pipelines", .CiCd, "List project CI/CD pipelines", false, true, "read_api"))
+    caps.push(make_cap("gitlab.trigger_pipeline", .CiCd, "Trigger a new CI/CD pipeline", true, false, "api"))
+    caps.push(make_cap("gitlab.get_pipeline_status", .CiCd, "Get execution status of a pipeline", false, false, "read_api"))
+    caps.push(make_cap("gitlab.list_pipeline_jobs", .CiCd, "List jobs and artifact metadata for a pipeline", false, true, "read_api"))
+    caps.push(make_cap("gitlab.list_releases", .ReleasesAndArtifacts, "List project releases", false, true, "read_api"))
+    caps.push(make_cap("gitlab.create_release", .ReleasesAndArtifacts, "Create a project release", true, false, "api"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("read_user")
+    req_scopes.push("api")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("gitlab.pipelines")
+    exts.push("gitlab.merge_requests")
+    exts.push("gitlab.self_hosted_base_url")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: GITLAB_PROVIDER_ID
+        api_version: GITLAB_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .PrivateTokenHeader
+            header_name: "PRIVATE-TOKEN"
+            required_scopes: move req_scopes
+            supports_token_refresh: true
+            supports_multi_account: true
+        }
+        supports_pagination: true
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    let out: Option<u64> = try std.num.parse_u64(s.trim())
+    out
+}
+
+priv fn build_gitlab_page_info(
+    headers: Vec<kloks_blood.provider_http.HttpHeader>,
+    page_req: Option<kloks_blood.provider_contract.PageRequest>,
+) -> kloks_blood.provider_contract.PageInfo {
+    let next_page = kloks_blood.provider_http.extract_header(headers, "X-Next-Page")
+    let next_cursor: Option<str> = match next_page {
+        .Some(np) => if np.trim().is_empty() { .None } else { .Some(np.trim()) }
+        .None => kloks_blood.provider_http.parse_link_next_url(headers)
+    }
+    let total: Option<u64> = match kloks_blood.provider_http.extract_header(headers, "X-Total") {
+        .Some(tv) => parse_u64_opt(tv)
+        .None => .None
+    }
+    let has_more = next_cursor.is_some()
+    let page: Option<u64> = if page_req is .Some(pr) { pr.page } else { .None }
+    let per_page: Option<u64> = if page_req is .Some(pr) { pr.per_page } else { .None }
+    kloks_blood.provider_contract.PageInfo {
+        page: page
+        per_page: per_page
+        next_cursor: move next_cursor
+        has_more: has_more
+        total_count: total
+    }
+}

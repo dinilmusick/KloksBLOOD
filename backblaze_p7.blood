@@ -1,0 +1,136 @@
+namespace kloks_blood.backblaze
+
+// --- Multipart Large File Operations ---
+
+pub fn BackblazeService.start_large_file<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    account_alias: str,
+    bucket_id: str,
+    file_name: str,
+    content_type: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<B2FileVersion> fails { kloks_blood.provider_contract.ProviderError } {
+    let session = svc.ensure_session(account_alias, now_ms)?
+    let payload = std.json.encode(B2StartLargeFileRequest {
+        bucketId: bucket_id.clone()
+        fileName: file_name.clone()
+        contentType: content_type.clone()
+    })
+    let auth_hdr = kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: session.authorization_token.clone()
+    }
+    let exec = svc.client.execute_url(
+        "backblaze.start_large_file",
+        account_alias,
+        scopes_one("writeFiles"),
+        .Post,
+        "${session.api_url}/b2api/v3/b2_start_large_file",
+        .Some(move auth_hdr),
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<B2FileVersion>(
+        BACKBLAZE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn BackblazeService.get_upload_part_url<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    account_alias: str,
+    file_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<B2UploadPartUrlInfo> fails { kloks_blood.provider_contract.ProviderError } {
+    let session = svc.ensure_session(account_alias, now_ms)?
+    let payload = std.json.encode(B2GetUploadPartUrlRequest { fileId: file_id.clone() })
+    let auth_hdr = kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: session.authorization_token.clone()
+    }
+    let exec = svc.client.execute_url(
+        "backblaze.get_upload_part_url",
+        account_alias,
+        scopes_one("writeFiles"),
+        .Post,
+        "${session.api_url}/b2api/v3/b2_get_upload_part_url",
+        .Some(move auth_hdr),
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<B2UploadPartUrlInfo>(
+        BACKBLAZE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn BackblazeService.upload_part<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    account_alias: str,
+    part_url: B2UploadPartUrlInfo,
+    part_number: u64,
+    content_sha1: str,
+    content: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<B2UploadPartResponse> fails { kloks_blood.provider_contract.ProviderError } {
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader {
+        name: "X-Bz-Part-Number"
+        value: "$part_number"
+    })
+    headers.push(kloks_blood.provider_http.HttpHeader {
+        name: "X-Bz-Content-Sha1"
+        value: content_sha1.clone()
+    })
+    let auth_hdr = kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: part_url.authorizationToken.clone()
+    }
+    let exec = svc.client.execute_url(
+        "backblaze.upload_part",
+        account_alias,
+        scopes_one("writeFiles"),
+        .Post,
+        part_url.uploadUrl,
+        .Some(move auth_hdr),
+        headers,
+        .Some(content.clone()),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<B2UploadPartResponse>(
+        BACKBLAZE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}

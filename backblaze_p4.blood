@@ -1,0 +1,128 @@
+namespace kloks_blood.backblaze
+
+// --- Core Backblaze B2 Operations ---
+
+pub fn BackblazeService.list_buckets<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    account_alias: str,
+    bucket_name_filter: Option<str>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<B2Bucket>> fails { kloks_blood.provider_contract.ProviderError } {
+    let session = svc.ensure_session(account_alias, now_ms)?
+    let payload = std.json.encode(B2ListBucketsRequest {
+        accountId: session.account_id.clone()
+        bucketName: bucket_name_filter.clone()
+    })
+    let auth_hdr = kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: session.authorization_token.clone()
+    }
+    let exec = svc.client.execute_url(
+        "backblaze.list_buckets",
+        account_alias,
+        scopes_one("listBuckets"),
+        .Post,
+        "${session.api_url}/b2api/v3/b2_list_buckets",
+        .Some(move auth_hdr),
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let decoded = kloks_blood.provider_http.decode_json<B2ListBucketsResponse>(
+        BACKBLAZE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move decoded.buckets
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn BackblazeService.create_bucket<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    account_alias: str,
+    bucket_name: str,
+    bucket_type: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<B2Bucket> fails { kloks_blood.provider_contract.ProviderError } {
+    let session = svc.ensure_session(account_alias, now_ms)?
+    let payload = std.json.encode(B2CreateBucketRequest {
+        accountId: session.account_id.clone()
+        bucketName: bucket_name.clone()
+        bucketType: bucket_type.clone()
+    })
+    let auth_hdr = kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: session.authorization_token.clone()
+    }
+    let exec = svc.client.execute_url(
+        "backblaze.create_bucket",
+        account_alias,
+        scopes_one("writeBuckets"),
+        .Post,
+        "${session.api_url}/b2api/v3/b2_create_bucket",
+        .Some(move auth_hdr),
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<B2Bucket>(
+        BACKBLAZE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn BackblazeService.get_upload_url<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: BackblazeService<T, P>,
+    account_alias: str,
+    bucket_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<B2UploadUrlInfo> fails { kloks_blood.provider_contract.ProviderError } {
+    let session = svc.ensure_session(account_alias, now_ms)?
+    let payload = std.json.encode(B2GetUploadUrlRequest { bucketId: bucket_id.clone() })
+    let auth_hdr = kloks_blood.provider_http.HttpHeader {
+        name: "Authorization"
+        value: session.authorization_token.clone()
+    }
+    let exec = svc.client.execute_url(
+        "backblaze.get_upload_url",
+        account_alias,
+        scopes_one("writeFiles"),
+        .Post,
+        "${session.api_url}/b2api/v3/b2_get_upload_url",
+        .Some(move auth_hdr),
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<B2UploadUrlInfo>(
+        BACKBLAZE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}

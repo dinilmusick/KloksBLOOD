@@ -1,0 +1,149 @@
+namespace kloks_blood.karma_engine
+
+// ---------------------------------------------------------------------------
+// 6. Public Execution Lifecycle Operations
+// ---------------------------------------------------------------------------
+
+/// Submit a provider-independent workload to Karma.
+/// Internally validates, authenticates, invokes Gravity for resource placement,
+/// requests a scoped credential grant from Pandora, persists the execution receipt,
+/// publishes a durable queue event, and either dispatches synchronously (via an
+/// eligible worker) or returns `Queued` when `async_preferred` is true.
+priv fn persist_and_dispatch_execution<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+    exec_id: str,
+    move decision_id: str,
+    chosen: kloks_blood.karma_contract.KarmaResourceCandidate,
+    picked: kloks_blood.gravity.MagniScoredItem,
+    grav_res: kloks_blood.gravity.GravityRouteResult,
+    effective_timeout_ms: u64,
+    grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    // 6. Build durable execution record (Accepted -> Queued) and publish queue event
+    let routing_rec = kloks_blood.karma_contract.KarmaRoutingRecord {
+        decision_id: decision_id
+        candidate_id: chosen.candidate_id.clone()
+        provider: kloks_blood.karma.normalize_provider_name(chosen.provider)
+        account_alias: chosen.account_alias.clone()
+        profile_id: chosen.profile_id.clone()
+        adapter_id: chosen.adapter_id.clone()
+        adapter_family: chosen.adapter_family
+        gravity_score: picked.score
+        admitted_candidates: grav_res.scoring.admitted.len()
+        filtered_candidates: grav_res.scoring.filtered_out.len()
+        routing_mode: "${grav_res.routing.mode}"
+    }
+
+    let record = kloks_blood.karma_contract.KarmaExecutionRecord {
+        contract_version: kloks_blood.karma_contract.KARMA_ENGINE_CONTRACT_VERSION
+        execution_id: exec_id.clone()
+        owner_id: sub.auth.owner_id.clone()
+        caller_service_id: sub.auth.service_id.clone()
+        idempotency_key: clone_opt_str(sub.idempotency_key)
+        workload_kind: sub.workload_kind
+        runtime: sub.runtime.clone()
+        entrypoint: sub.entrypoint.clone()
+        status: .Accepted
+        routing: kloks_blood.karma_storage.clone_routing_record(routing_rec)
+        provider_ref: .None
+        grant_id: grant.grant_id.clone()
+        exit_code: .None
+        output_summary: .None
+        output_refs: Vec.new()
+        artifact_ids: Vec.new()
+        attempt_count: 0u64
+        max_retries: sub.max_retries
+        worker_id: .None
+        error_code: .None
+        error_message: .None
+        cancel_reason: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        started_at_ms: .None
+        completed_at_ms: .None
+        timeout_at_ms: now_ms + effective_timeout_ms
+    }
+
+    // Persist Accepted, then transition Accepted -> Queued
+    engine.store.save_execution(record)?
+    transition_record_status(mut record, .Queued, now_ms)?
+    engine.store.save_execution(record)?
+
+    // Compute artifact max size expectation
+    let max_art_bytes = kloks_blood.karma_contract.KARMA_MAX_ARTIFACT_BYTES
+    for i in 0..sub.expected_artifacts.len() {
+        if sub.expected_artifacts[i].max_bytes > 0u64 && sub.expected_artifacts[i].max_bytes < max_art_bytes {
+            max_art_bytes = sub.expected_artifacts[i].max_bytes
+        }
+    }
+
+    // Store non-secret payload for async worker claim / retry
+    engine.payloads.push(StoredExecutionPayload {
+        execution_id: exec_id.clone()
+        workload_kind: sub.workload_kind
+        runtime: sub.runtime.clone()
+        entrypoint: sub.entrypoint.clone()
+        source_code: clone_opt_str(sub.source_code)
+        repo_scoped: sub.resources.repo_scoped
+        lightweight_edge: sub.resources.lightweight_edge
+        repo_owner: clone_opt_str(sub.routing.repo_owner)
+        repo_name: clone_opt_str(sub.routing.repo_name)
+        git_ref: clone_opt_str(sub.routing.git_ref)
+        workflow_id: clone_opt_str(sub.routing.workflow_id)
+        project_ref: clone_opt_str(sub.routing.project_ref)
+        timeout_ms: effective_timeout_ms
+        max_artifact_bytes: max_art_bytes
+    })
+
+    // Publish durable queue event
+    let evt_id = next_id(mut engine, "kevt")
+    engine.store.enqueue_event(kloks_blood.karma_contract.KarmaQueueEvent {
+        event_id: move evt_id
+        execution_id: exec_id.clone()
+        owner_id: sub.auth.owner_id.clone()
+        provider: routing_rec.provider.clone()
+        adapter_family: routing_rec.adapter_family
+        status: .Pending
+        claimed_by_worker: .None
+        lease_expires_at_ms: 0u64
+        attempt: 0u64
+        max_retries: sub.max_retries
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    })?
+
+    record_audit(
+        mut engine,
+        exec_id,
+        sub.auth.owner_id,
+        sub.auth.service_id,
+        "workload.accepted",
+        "queued",
+        .Some(routing_rec.provider.clone()),
+        "Gravity selected ${routing_rec.candidate_id} (${routing_rec.provider}); Pandora grant ${grant.grant_id} issued",
+        now_ms,
+    )?
+
+    // 7. Synchronous handoff when caller did not request async queue-only acceptance
+    if !sub.async_preferred {
+        if find_eligible_worker_id(engine, routing_rec.provider, routing_rec.adapter_family) is .Some(wid) {
+            if engine.worker_claim_and_execute(wid, now_ms)? is .Some(res) {
+                return move res
+            }
+        }
+    }
+
+    let fresh = match engine.store.get_execution(exec_id)? {
+        .Some(r) => r
+        .None => record
+    }
+    build_result(engine, fresh)?
+}

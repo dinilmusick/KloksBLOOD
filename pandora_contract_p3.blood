@@ -1,0 +1,171 @@
+namespace kloks_blood.pandora_contract
+
+/// Durable encrypted credential record stored in PandoraStore.
+@derive(Show, std.Json)
+pub struct StoredCredentialRecord {
+    pub credential_id: str
+    pub account_id: str
+    pub owner_id: str
+    pub provider_id: str
+    pub version: u64
+    pub status: CredentialStatus
+    pub scopes: Vec<str>
+    pub envelope: EncryptedEnvelope
+    pub expires_at_ms: Option<u64>
+    pub created_at_ms: u64
+    pub rotated_at_ms: Option<u64>
+    pub revoked_at_ms: Option<u64>
+}
+
+/// Safe non-secret credential reference returned to callers and diagnostics.
+@derive(Show, std.Json)
+pub struct CredentialRef {
+    pub credential_id: str
+    pub account_id: str
+    pub owner_id: str
+    pub provider_id: str
+    pub version: u64
+    pub status: CredentialStatus
+    pub key_id: str
+    pub scopes: Vec<str>
+    pub expires_at_ms: Option<u64>
+    pub created_at_ms: u64
+    pub rotated_at_ms: Option<u64>
+}
+
+pub fn StoredCredentialRecord.to_ref(rec: StoredCredentialRecord) -> CredentialRef {
+    CredentialRef {
+        credential_id: rec.credential_id.clone()
+        account_id: rec.account_id.clone()
+        owner_id: rec.owner_id.clone()
+        provider_id: rec.provider_id.clone()
+        version: rec.version
+        status: rec.status
+        key_id: rec.envelope.key_id.clone()
+        scopes: rec.scopes.clone()
+        expires_at_ms: rec.expires_at_ms
+        created_at_ms: rec.created_at_ms
+        rotated_at_ms: rec.rotated_at_ms
+    }
+}
+
+pub fn StoredCredentialRecord.is_expired(rec: StoredCredentialRecord, now_ms: u64) -> bool {
+    if rec.expires_at_ms is .Some(exp) {
+        return now_ms >= exp
+    }
+    false
+}
+
+pub fn StoredCredentialRecord.has_all_scopes(
+    rec: StoredCredentialRecord,
+    required_scopes: Vec<str>,
+) -> bool {
+    for req in required_scopes {
+        if !req.is_empty() {
+            let matched = false
+            for s in rec.scopes {
+                if s == "*" || s == req {
+                    matched = true
+                }
+            }
+            if !matched {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Input for registering a new credential into Pandora's vault.
+/// Intentionally does NOT derive Show to prevent accidental secret logging.
+pub struct RegisterCredentialRequest {
+    pub owner_id: str
+    pub account_id: str
+    pub secret_value: str
+    pub secondary_secret: Option<str>
+    pub scopes: Vec<str>
+    pub expires_at_ms: Option<u64>
+}
+
+/// Input for rotating an existing account's credential.
+/// Intentionally does NOT derive Show to prevent accidental secret logging.
+pub struct RotateCredentialRequest {
+    pub owner_id: str
+    pub account_id: str
+    pub new_secret_value: str
+    pub new_secondary_secret: Option<str>
+    pub scopes: Option<Vec<str>>
+    pub expires_at_ms: Option<u64>
+    pub revoke_existing_grants: bool
+}
+
+// --- Service Principal & Account Access Broker Models ---
+
+@derive(Show, std.Json)
+pub struct ServicePrincipal {
+    pub service_id: str
+    pub display_name: str
+    pub owner_id: str
+    pub token_hash: str
+    pub allowed_providers: Vec<str>
+    pub allowed_categories: Vec<ServiceCategory>
+    pub allowed_scopes: Vec<str>
+    pub max_grant_ttl_ms: u64
+    pub active: bool
+}
+
+/// Registration input for an authorized consumer service (e.g. Terra, Hydra, Ferna, Karma).
+/// Intentionally does NOT derive Show because it contains the raw service bootstrap token.
+pub struct RegisterServiceRequest {
+    pub service_id: str
+    pub display_name: str
+    pub owner_id: str
+    pub auth_token: str
+    pub allowed_providers: Vec<str>
+    pub allowed_categories: Vec<ServiceCategory>
+    pub allowed_scopes: Vec<str>
+    pub max_grant_ttl_ms: u64
+}
+
+/// Authentication context supplied by a consuming service on every broker call.
+/// Intentionally does NOT derive Show because it contains the caller's auth token.
+pub struct ServiceAuthContext {
+    pub service_id: str
+    pub owner_id: str
+    pub auth_token: str
+}
+
+@derive(Show)
+pub struct AccountSelectionCriteria {
+    pub account_id: Option<str>
+    pub account_alias: Option<str>
+    pub label: Option<str>
+    pub required_category: Option<ServiceCategory>
+}
+
+pub fn AccountSelectionCriteria.by_alias(alias: str) -> AccountSelectionCriteria {
+    AccountSelectionCriteria {
+        account_id: .None
+        account_alias: .Some(alias.clone())
+        label: .None
+        required_category: .None
+    }
+}
+
+pub fn AccountSelectionCriteria.by_id(account_id: str) -> AccountSelectionCriteria {
+    AccountSelectionCriteria {
+        account_id: .Some(account_id.clone())
+        account_alias: .None
+        label: .None
+        required_category: .None
+    }
+}
+
+pub fn AccountSelectionCriteria.by_category(cat: ServiceCategory) -> AccountSelectionCriteria {
+    AccountSelectionCriteria {
+        account_id: .None
+        account_alias: .None
+        label: .None
+        required_category: .Some(cat)
+    }
+}

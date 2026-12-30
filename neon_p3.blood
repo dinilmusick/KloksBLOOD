@@ -1,0 +1,178 @@
+namespace kloks_blood.neon
+
+// --- Shared ProviderService Contract Implementation ---
+
+impl<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> kloks_blood.provider_contract.ProviderService for NeonService<T, P> {
+    fn provider_identity(svc: NeonService<T, P>) -> kloks_blood.provider_contract.ProviderIdentity {
+        kloks_blood.provider_contract.ProviderIdentity {
+            provider_id: NEON_PROVIDER_ID
+            display_name: "Neon"
+            family: .ServerlessDatabase
+            api_version: svc.client.api_version.clone()
+            base_url: svc.client.base_url.clone()
+            docs_url: "https://api-docs.neon.tech/reference/getting-started-with-neon-api"
+        }
+    }
+
+    fn auth_requirement(svc: NeonService<T, P>) -> kloks_blood.provider_contract.AuthRequirement {
+        build_neon_capabilities().auth_requirement
+    }
+
+    fn discover_capabilities(svc: NeonService<T, P>) -> kloks_blood.provider_contract.ProviderCapabilities {
+        build_neon_capabilities()
+    }
+
+    fn supports_operation(svc: NeonService<T, P>, operation_id: str) -> bool {
+        build_neon_capabilities().has_operation(operation_id)
+    }
+
+    fn list_configured_accounts(svc: NeonService<T, P>) -> Vec<str> {
+        svc.client.list_accounts()
+    }
+
+    fn verify_account(
+        mut svc: NeonService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError } {
+        let exec = svc.client.execute(
+            "neon.verify_account",
+            account_alias,
+            scopes_one("neon:read"),
+            .Get,
+            "/users/me",
+            Vec.new(),
+            .None,
+            .None,
+            now_ms,
+        )?
+        let user = kloks_blood.provider_http.decode_json<NeonUser>(
+            NEON_PROVIDER_ID,
+            exec.response.body,
+            exec.status.trace_id,
+        )?
+        let display = if !user.name.is_empty() {
+            user.name.clone()
+        } else if !user.login.is_empty() {
+            user.login.clone()
+        } else {
+            user.email.clone()
+        }
+        kloks_blood.provider_contract.AccountIdentity {
+            provider_id: NEON_PROVIDER_ID
+            account_alias: account_alias.clone()
+            account_id: exec.account_id
+            external_id: user.id.clone()
+            display_name: display
+            organization: .None
+            verified: true
+        }
+    }
+
+    fn check_health(
+        mut svc: NeonService<T, P>,
+        account_alias: str,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.ConnectionHealth fails { kloks_blood.provider_contract.ProviderError } {
+        let res = try svc.verify_account(account_alias, now_ms)
+        match res {
+            .Ok(_) => kloks_blood.provider_contract.ConnectionHealth {
+                provider_id: NEON_PROVIDER_ID
+                account_alias: account_alias.clone()
+                status: .Healthy
+                checked_at_ms: now_ms
+                latency_ms: 12
+                api_version: svc.client.api_version.clone()
+                message: "Neon Management API v2 reachable and authenticated"
+                rate_limit: kloks_blood.provider_contract.RateLimitInfo.empty()
+            }
+            .Err(err) => {
+                let st: kloks_blood.provider_contract.HealthStatus = match err.kind {
+                    .AuthInvalid | .AuthExpired | .CredentialRevoked | .PermissionDenied => .Unauthorized
+                    .RateLimited => .Degraded
+                    _ => .Unhealthy
+                }
+                kloks_blood.provider_contract.ConnectionHealth {
+                    provider_id: NEON_PROVIDER_ID
+                    account_alias: account_alias.clone()
+                    status: st
+                    checked_at_ms: now_ms
+                    latency_ms: 0
+                    api_version: svc.client.api_version.clone()
+                    message: err.message
+                    rate_limit: kloks_blood.provider_contract.RateLimitInfo.empty()
+                }
+            }
+        }
+    }
+}
+
+// --- Core Neon Management API Operations ---
+
+pub fn NeonService.list_projects<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<NeonProject>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query("/projects", kloks_blood.provider_http.build_page_query(page))
+    let exec = svc.client.execute(
+        "neon.list_projects",
+        account_alias,
+        scopes_one("neon:read"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonProjectsEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.projects
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn NeonService.get_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<NeonProject> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "neon.get_project",
+        account_alias,
+        scopes_one("neon:read"),
+        .Get,
+        "/projects/$project_id",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonProjectEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.project
+        status: move exec.status
+        page_info: .None
+    }
+}

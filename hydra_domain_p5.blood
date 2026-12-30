@@ -1,0 +1,61 @@
+namespace kloks_blood.hydra
+
+// Authoritative read: always reads strictly from the designated Main Head.
+// Never silently falls back to a Secondary Head.
+pub fn HydraStore.read_from_main_head(
+    store: HydraStore,
+    folder_id: str,
+    owner_id: str,
+) -> MainHeadReadView fails { HydraError } {
+    let fidx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[fidx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let mid = match store.folders[fidx].main_head_id {
+        .Some(id) => id.clone()
+        .None => fail .NoMainHeadConfigured
+    }
+    let aidx = match store.find_folder_assets_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    MainHeadReadView {
+        folder_id: folder_id.clone()
+        main_head_id: mid
+        version: store.folders[fidx].version
+        checksum: store.folders[fidx].checksum.clone()
+        assets: store.folder_assets[aidx].assets.clone()
+    }
+}
+
+pub fn HydraStore.update_head_sync_record(
+    mut store: HydraStore,
+    head_id: str,
+    sync_state: HeadSyncState,
+    version: u64,
+    checksum: Option<str>,
+    last_synced_ms: Option<u64>,
+    last_verified_ms: Option<u64>,
+    last_error: Option<str>,
+    checkpoint: Option<SyncCheckpoint>,
+) -> () fails { HydraError } {
+    let idx = match store.find_head_idx(head_id) {
+        .Some(i) => i
+        .None => fail .HeadNotFound
+    }
+    store.heads[idx].sync_state = sync_state
+    store.heads[idx].version = version
+    store.heads[idx].checksum = checksum.clone()
+    if last_synced_ms is .Some(t) {
+        store.heads[idx].last_synced_ms = .Some(t)
+    }
+    if last_verified_ms is .Some(t) {
+        store.heads[idx].last_verified_ms = .Some(t)
+    }
+    store.heads[idx].last_error = last_error.clone()
+    store.heads[idx].checkpoint = checkpoint.clone()
+    ()
+}

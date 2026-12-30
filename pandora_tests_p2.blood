@@ -1,0 +1,173 @@
+namespace kloks_blood.pandora_tests
+
+// ============================================================================
+// 2. SECURE CREDENTIAL VAULT: ENCRYPTION, TAMPER DETECTION, ROTATION, REVOCATION
+// ============================================================================
+
+test "pandora vault encrypts credentials, detects AAD/tag tampering, and supports rotation" {
+    let pandora = make_test_pandora()
+    let acc = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "github",
+        "primary",
+        .SourceControl,
+        .BearerToken,
+        "Authorization",
+        2000u64,
+    )?
+
+    let raw_secret = "ghp_super_secret_token_v1_998877"
+    let cred_ref = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc.account_id.clone()
+            secret_value: raw_secret.clone()
+            secondary_secret: .None
+            scopes: ["repo:read", "repo:write"]
+            expires_at_ms: .Some(50000u64)
+        },
+        2010u64,
+    )?
+    assert cred_ref.version == 1u64
+    assert cred_ref.status == .Active
+    assert cred_ref.key_id == "kms-master-v1"
+
+    // Stored envelope must NEVER contain plaintext secret or KMS key material
+    let stored_opt = pandora.store.get_credential(cred_ref.credential_id)?
+    assert stored_opt is .Some(_)
+    if stored_opt is .Some(stored) {
+        assert !stored.envelope.ciphertext_hex.contains(raw_secret)
+        assert !stored.envelope.ciphertext_hex.contains("pandora-test-master-key")
+        assert stored.envelope.key_id == "kms-master-v1"
+    }
+
+    // Register a consumer service and issue a grant
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "ferna"
+            display_name: "Ferna Repo Service"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+            allowed_providers: ["github"]
+            allowed_categories: [.SourceControl]
+            allowed_scopes: ["repo:read", "repo:write"]
+            max_grant_ttl_ms: 10000u64
+        },
+        2020u64,
+    )?
+
+    let access = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "ferna"
+                owner_id: "owner-alice"
+                auth_token: "ferna-auth-token-12345"
+            }
+            provider_id: "github"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("primary")
+            purpose: "read repository tree"
+            required_scopes: ["repo:read"]
+            requested_ttl_ms: 5000u64
+            idempotency_key: .Some("ferna-req-1")
+        },
+        2030u64,
+    )?
+    assert access.authorized
+    assert access.grant is .Some(_)
+    let grant_id = match access.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+
+    // Rotate KMS master key and re-encrypt active credential under kms-master-v2
+    let _ = pandora.kms.register_key("kms-master-v2", "pandora-second-master-key-32bytes!", 2040u64)?
+    let rekeyed = pandora.reencrypt_active_credential("owner-alice", acc.account_id, 2050u64)?
+    assert rekeyed.key_id == "kms-master-v2"
+
+    // Resolving grant still yields original secret decrypted with kms-master-v2
+    let resolved = pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+        },
+        grant_id.clone(),
+        2060u64,
+    )?
+    assert resolved.secret_value == raw_secret
+    assert resolved.granted_scopes.len() == 1u64
+    assert resolved.granted_scopes[0] == "repo:read"
+
+    // Rotate credential to v2 and revoke existing grants
+    let rotated = pandora.rotate_credential(
+        kloks_blood.pandora_contract.RotateCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc.account_id.clone()
+            new_secret_value: "ghp_rotated_secret_v2_445566"
+            new_secondary_secret: .None
+            scopes: .None
+            expires_at_ms: .Some(90000u64)
+            revoke_existing_grants: true
+        },
+        2070u64,
+    )?
+    assert rotated.version == 2u64
+    assert rotated.status == .Active
+
+    // Prior grant must now be revoked
+    let old_resolve = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+        },
+        grant_id,
+        2080u64,
+    )
+    match old_resolve {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .GrantRevoked
+    }
+
+    // Tamper with stored ciphertext tag -> decryption must fail closed
+    let tamper_rec_opt = pandora.store.get_credential(rotated.credential_id)?
+    if tamper_rec_opt is .Some(tampered) {
+        let mut_rec = tampered.clone()
+        mut_rec.envelope.tag_hex = "00000000000000000000000000000000"
+        pandora.store.save_credential(mut_rec)?
+    }
+    let access2 = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "ferna"
+                owner_id: "owner-alice"
+                auth_token: "ferna-auth-token-12345"
+            }
+            provider_id: "github"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("primary")
+            purpose: "check tamper"
+            required_scopes: ["repo:read"]
+            requested_ttl_ms: 5000u64
+            idempotency_key: .None
+        },
+        2090u64,
+    )?
+    let gid2 = match access2.grant {
+        .Some(g) => g.grant_id
+        .None => ""
+    }
+    let tamper_res = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "ferna"
+            owner_id: "owner-alice"
+            auth_token: "ferna-auth-token-12345"
+        },
+        gid2,
+        2100u64,
+    )
+    match tamper_res {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .DecryptionFailed
+    }
+}

@@ -1,0 +1,88 @@
+namespace kloks_blood.karma_contract
+
+pub fn verify_artifact_record(
+    artifact: KarmaArtifactRecord,
+    expected_owner_id: str,
+    max_bytes: u64,
+) -> () fails { KarmaEngineError } {
+    if artifact.artifact_id.trim().len() == 0u64 || artifact.storage_ref.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.ArtifactRetrievalFailure, "Artifact missing ID or durable storage reference", false)
+    }
+    if artifact.owner_id != expected_owner_id {
+        fail KarmaEngineError.new(.OwnerAccessDenied, "Artifact owner mismatch", false)
+    }
+    if !is_valid_sha256_hex(artifact.sha256_hex) {
+        fail KarmaEngineError.new(.ArtifactRetrievalFailure, "Artifact SHA-256 digest is invalid", false)
+    }
+    let limit = if max_bytes > 0u64 && max_bytes < KARMA_MAX_ARTIFACT_BYTES {
+        max_bytes
+    } else {
+        KARMA_MAX_ARTIFACT_BYTES
+    }
+    if artifact.size_bytes > limit {
+        fail KarmaEngineError.new(.ArtifactRetrievalFailure, "Artifact exceeds configured size limit", false)
+    }
+    ()
+}
+
+pub fn validate_workload_submission(sub: WorkloadSubmission) -> () fails { KarmaEngineError } {
+    if sub.auth.service_id.trim().len() == 0u64 || sub.auth.auth_token.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.UnauthorizedCaller, "Caller service_id and auth_token are required", false)
+    }
+    if sub.auth.owner_id.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.InvalidWorkload, "Workload owner_id is required", false)
+    }
+    if sub.runtime.trim().len() == 0u64 || sub.entrypoint.trim().len() == 0u64 {
+        fail KarmaEngineError.new(.InvalidWorkload, "Workload runtime and entrypoint are required", false)
+    }
+    if sub.source_code is .Some(src) {
+        if src.len() > KARMA_MAX_INLINE_SOURCE_BYTES {
+            fail KarmaEngineError.new(.InvalidWorkload, "Inline source_code exceeds KARMA_MAX_INLINE_SOURCE_BYTES", false)
+        }
+    }
+    if sub.timeout_ms > KARMA_MAX_TIMEOUT_MS {
+        fail KarmaEngineError.new(.InvalidWorkload, "Requested timeout exceeds KARMA_MAX_TIMEOUT_MS", false)
+    }
+    if sub.max_retries > KARMA_MAX_RETRIES_LIMIT {
+        fail KarmaEngineError.new(.InvalidWorkload, "Requested max_retries exceeds limit", false)
+    }
+    for i in 0..sub.env_vars.len() {
+        if kloks_blood.karma.is_secret_like_env(sub.env_vars[i].key, sub.env_vars[i].value) {
+            fail KarmaEngineError.new(
+                .PolicyViolation,
+                "Plaintext secret rejected in env_vars; use secret_refs instead",
+                false,
+            )
+        }
+    }
+    for i in 0..sub.secret_refs.len() {
+        let sref = sub.secret_refs[i]
+        if sref.env_name.trim().len() == 0u64 || sref.credential_alias.trim().len() == 0u64 {
+            fail KarmaEngineError.new(.InvalidWorkload, "Secret reference requires non-empty env_name and credential_alias", false)
+        }
+        if kloks_blood.karma.is_secret_like_env("value", sref.credential_alias) {
+            fail KarmaEngineError.new(.PolicyViolation, "Secret reference alias appears to contain a raw credential", false)
+        }
+    }
+    if sub.routing.preferred_provider is .Some(pref) {
+        let norm = kloks_blood.karma.normalize_provider_name(pref)
+        if kloks_blood.karma.is_excluded_provider(norm) {
+            fail KarmaEngineError.new(.PolicyViolation, "GitHub Codespaces is categorically excluded by Karma policy", false)
+        }
+        if kloks_blood.karma.is_fmrl_provider(norm) {
+            if !sub.routing.fmrl_explicit_approved {
+                fail KarmaEngineError.new(.PolicyViolation, "FMRL is a last resort and requires explicit user approval", false)
+            }
+            if sub.routing.fmrl_account_alias is .None {
+                fail KarmaEngineError.new(.PolicyViolation, "FMRL requires explicit user account selection", false)
+            }
+        }
+        if kloks_blood.karma.is_supabase_provider(norm) && !sub.resources.lightweight_edge {
+            fail KarmaEngineError.new(.PolicyViolation, "Supabase is forbidden for heavy compute workloads", false)
+        }
+        if kloks_blood.karma.classify_provider_family(norm) == .RepoHostedCi && !sub.resources.repo_scoped {
+            fail KarmaEngineError.new(.PolicyViolation, "Repository CI is restricted to repo-scoped workloads", false)
+        }
+    }
+    ()
+}

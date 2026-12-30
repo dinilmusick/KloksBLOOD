@@ -1,0 +1,139 @@
+namespace kloks_blood.hydra
+
+pub fn HydraStore.create_folder(
+    mut store: HydraStore,
+    folder_id: str,
+    owner_id: str,
+    name: str,
+    parent_folder_id: Option<str>,
+    collection_kind: FolderCollectionKind,
+    now_ms: u64,
+) -> HydraFolder fails { HydraError } {
+    if folder_id.is_empty() || owner_id.is_empty() { fail .EmptyId }
+    if name.trim().is_empty() { fail .EmptyName }
+    if store.find_folder_idx(folder_id) is .Some(_) { fail .DuplicateFolder }
+    if parent_folder_id is .Some(pid) {
+        let pidx = match store.find_folder_idx(pid) {
+            .Some(i) => i
+            .None => fail .ParentFolderNotFound
+        }
+        if store.folders[pidx].owner_id != owner_id {
+            fail .OwnerAccessDenied
+        }
+    }
+    let folder = HydraFolder {
+        folder_id: folder_id.clone()
+        owner_id: owner_id.clone()
+        name: name.trim().clone()
+        parent_folder_id: parent_folder_id.clone()
+        collection_kind: collection_kind.clone()
+        main_head_id: .None
+        version: 0u64
+        checksum: .None
+        created_ms: now_ms
+        updated_ms: now_ms
+    }
+    let out = folder.clone()
+    store.folders.push(move folder)
+    store.folder_assets.push(FolderAssetsEntry {
+        folder_id: out.folder_id.clone()
+        assets: Vec.new()
+    })
+    out
+}
+
+pub fn HydraStore.get_folder(store: HydraStore, folder_id: str, owner_id: str) -> HydraFolder fails { HydraError } {
+    let idx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    store.folders[idx].clone()
+}
+
+pub fn HydraStore.list_folders(store: HydraStore, owner_id: str) -> Vec<HydraFolder> {
+    let out: Vec<HydraFolder> = Vec.new()
+    for f in store.folders {
+        if f.owner_id == owner_id {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+pub fn HydraStore.add_head(mut store: HydraStore, input: AddHeadInput) -> HydraHead fails { HydraError } {
+    if input.head_id.is_empty() || input.folder_id.is_empty() || input.owner_id.is_empty() { fail .EmptyId }
+    if input.label.trim().is_empty() { fail .EmptyName }
+    if input.shard_ids.is_empty() { fail .HeadRequiresAtLeastOneShard }
+    if store.find_head_idx(input.head_id) is .Some(_) { fail .DuplicateHead }
+
+    let fidx = match store.find_folder_idx(input.folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[fidx].owner_id != input.owner_id {
+        fail .OwnerAccessDenied
+    }
+
+    // Validate all shards exist and are unique within this Head
+    let unique_shards: Vec<str> = Vec.new()
+    for sid in input.shard_ids {
+        if store.find_shard_idx(sid) is .None {
+            fail .ShardNotFound
+        }
+        for existing in unique_shards {
+            if existing == sid {
+                fail .DuplicateShardInHead
+            }
+        }
+        unique_shards.push(sid.clone())
+    }
+
+    let has_existing_main = store.folders[fidx].main_head_id is .Some(_)
+    let assign_main = if !has_existing_main { true } else { input.make_main }
+
+    if assign_main {
+        // Demote any existing Main Head on this Folder so Main Head uniqueness is preserved
+        for h in mut store.heads {
+            if h.folder_id == input.folder_id && h.role == .Main {
+                h.role = .Secondary
+            }
+        }
+        store.folders[fidx].main_head_id = .Some(input.head_id.clone())
+        store.folders[fidx].updated_ms = input.now_ms
+    }
+
+    let folder_ver = store.folders[fidx].version
+    let folder_cs = store.folders[fidx].checksum.clone()
+    let role = if assign_main { HeadRole.Main } else { HeadRole.Secondary }
+    let init_state = if assign_main {
+        HeadSyncState.Synced
+    } else if folder_ver == 0u64 {
+        HeadSyncState.Synced
+    } else {
+        HeadSyncState.Pending
+    }
+    let init_ver = if assign_main { folder_ver } else { 0u64 }
+    let init_cs: Option<str> = if assign_main { folder_cs } else { .None }
+    let init_synced: Option<u64> = if init_state == .Synced { .Some(input.now_ms) } else { .None }
+
+    let head = HydraHead {
+        head_id: input.head_id.clone()
+        folder_id: input.folder_id.clone()
+        label: input.label.trim().clone()
+        role: role
+        shard_ids: move unique_shards
+        sync_state: init_state
+        version: init_ver
+        checksum: init_cs
+        last_synced_ms: init_synced
+        last_verified_ms: .None
+        last_error: .None
+        checkpoint: .None
+    }
+    let out = head.clone()
+    store.heads.push(move head)
+    out
+}

@@ -1,0 +1,148 @@
+namespace kloks_blood.cloudflare
+
+pub fn CloudflareService.list_worker_deployments<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    script_name: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareWorkerDeployment>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "cloudflare.workers.list_deployments",
+        account_alias,
+        scopes_one("workers:read"),
+        .Get,
+        "/accounts/$account_id/workers/scripts/$script_name/deployments",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareWorkerDeploymentsEnvelope>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result.deployments
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.list_worker_routes<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    zone_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareWorkerRoute>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "cloudflare.workers.list_routes",
+        account_alias,
+        scopes_one("workers_routes:read"),
+        .Get,
+        "/zones/$zone_id/workers/routes",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareWorkerRoute>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.create_worker_route<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    zone_id: str,
+    input: CreateWorkerRouteInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<CloudflareWorkerRoute> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "cloudflare.workers.create_route",
+        account_alias,
+        scopes_one("workers_routes:edit"),
+        .Post,
+        "/zones/$zone_id/workers/routes",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareWorkerRoute>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+// --- R2 Storage Operations ---
+
+pub fn CloudflareService.list_r2_buckets<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareR2Bucket>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "cloudflare.r2.list_buckets",
+        account_alias,
+        scopes_one("r2:read"),
+        .Get,
+        "/accounts/$account_id/r2/buckets",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareR2BucketsEnvelope>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result.buckets
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.create_r2_bucket<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    input: CreateR2BucketInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<CloudflareR2Bucket> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "cloudflare.r2.create_bucket",
+        account_alias,
+        scopes_one("r2:edit"),
+        .Post,
+        "/accounts/$account_id/r2/buckets",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareR2Bucket>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}

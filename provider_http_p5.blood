@@ -1,0 +1,133 @@
+namespace kloks_blood.provider_http
+
+pub fn ProviderClient.execute_url<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    operation_id: str,
+    account_alias: str,
+    required_scopes: Vec<str>,
+    method: HttpMethod,
+    full_url: str,
+    auth_override: Option<HttpHeader>,
+    extra_headers: Vec<HttpHeader>,
+    body: Option<str>,
+    idempotency_key: Option<str>,
+    now_ms: u64,
+) -> HttpExecutionResult fails { kloks_blood.provider_contract.ProviderError } {
+    let cred_ref = kloks_blood.provider_contract.PandoraCredentialRef {
+        provider_id: client.provider_id.clone()
+        account_alias: account_alias.clone()
+        account_id: .None
+        requested_scopes: required_scopes.clone()
+    }
+    let grant = client.resolver.resolve_grant(cred_ref, now_ms)?
+    let known_secret: Option<str> = .Some(grant.secret_value.clone())
+    let account_id = grant.account_id.clone()
+
+    client.trace_counter += 1
+    let trace_id = "${client.provider_id}-${client.trace_counter}"
+
+    let headers: Vec<HttpHeader> = Vec.new()
+    if auth_override is .Some(ov) {
+        headers.push(HttpHeader { name: ov.name.clone(), value: ov.value.clone() })
+    } else {
+        headers.push(build_auth_header(grant))
+    }
+    headers.push(HttpHeader { name: "Accept", value: "application/json" })
+    if body is .Some(_) {
+        let has_ct = extract_header(extra_headers, "Content-Type").is_some()
+        if !has_ct {
+            headers.push(HttpHeader { name: "Content-Type", value: "application/json" })
+        }
+    }
+    if idempotency_key is .Some(ikey) {
+        headers.push(HttpHeader { name: "Idempotency-Key", value: ikey.clone() })
+    }
+    for h in extra_headers {
+        headers.push(HttpHeader { name: h.name.clone(), value: h.value.clone() })
+    }
+
+    execute_url_retry_loop(
+        mut client, operation_id, account_alias, move account_id, trace_id, known_secret,
+        method, full_url, headers, body, idempotency_key, now_ms,
+    )?
+}
+
+// --- Deterministic Mock HTTP Transport for Provider Service Testing ---
+
+@derive(Show)
+pub enum MockOutcome {
+    Response(HttpResponse)
+    Fault(TransportError)
+}
+
+@derive(Show)
+pub struct MockHttpTransport {
+    pub queue: Vec<MockOutcome>
+    pub cursor: u64
+    pub recorded: Vec<HttpRequest>
+}
+
+pub fn MockHttpTransport.new() -> MockHttpTransport {
+    MockHttpTransport {
+        queue: Vec.new()
+        cursor: 0
+        recorded: Vec.new()
+    }
+}
+
+pub fn MockHttpTransport.enqueue_json(
+    mut transport: MockHttpTransport,
+    status_code: u64,
+    body: str,
+) -> () {
+    transport.queue.push(.Response(HttpResponse {
+        status_code: status_code
+        headers: Vec.new()
+        body: body.clone()
+        latency_ms: 12
+    }))
+    ()
+}
+
+pub fn MockHttpTransport.enqueue_response(
+    mut transport: MockHttpTransport,
+    status_code: u64,
+    move headers: Vec<HttpHeader>,
+    body: str,
+) -> () {
+    transport.queue.push(.Response(HttpResponse {
+        status_code: status_code
+        headers: move headers
+        body: body.clone()
+        latency_ms: 15
+    }))
+    ()
+}
+
+pub fn MockHttpTransport.enqueue_fault(
+    mut transport: MockHttpTransport,
+    fault: TransportError,
+) -> () {
+    transport.queue.push(.Fault(fault))
+    ()
+}
+
+impl HttpTransport for MockHttpTransport {
+    fn send(mut transport: MockHttpTransport, req: HttpRequest) -> HttpResponse fails { TransportError } {
+        transport.recorded.push(req.clone())
+        if transport.cursor >= transport.queue.len() {
+            fail .ConnectionRefused
+        }
+        let idx = transport.cursor
+        transport.cursor += 1
+        match transport.queue[idx] {
+            .Response(resp) => HttpResponse {
+                status_code: resp.status_code
+                headers: resp.headers.clone()
+                body: resp.body.clone()
+                latency_ms: resp.latency_ms
+            }
+            .Fault(err) => fail err
+        }
+    }
+}

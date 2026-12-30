@@ -1,0 +1,173 @@
+namespace kloks_blood.hydra_engines
+
+pub fn execute_sync<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
+    mut store: kloks_blood.hydra.HydraStore,
+    mut adapter: A,
+    folder_id: str,
+    owner_id: str,
+    trigger: kloks_blood.hydra.SyncTrigger,
+    now_ms: u64,
+) -> SyncExecutionReport fails { kloks_blood.hydra.HydraError } {
+    let plan = plan_sync(store, folder_id, owner_id, trigger)?
+    let main_view = store.read_from_main_head(folder_id, owner_id)?
+    let main_head = store.get_main_head(folder_id, owner_id)?
+    let main_cs = match main_view.checksum {
+        .Some(c) => c
+        .None => kloks_blood.hydra.compute_manifest_checksum(main_view.assets)
+    }
+
+    let main_snapshot = kloks_blood.hydra_adapter.HeadSnapshot {
+        head_id: main_head.head_id.clone()
+        version: main_view.version
+        checksum: main_cs
+        assets: main_view.assets
+    }
+
+    // Ensure Main Head snapshot is persisted in the adapter
+    let main_write_ok = try {
+        adapter.write_head_snapshot(main_head.head_id, main_head.shard_ids, main_snapshot)?
+        true
+    } catch {
+        kloks_blood.hydra_adapter.AdapterFault.TransientFailure => false
+        kloks_blood.hydra_adapter.AdapterFault.InterruptedTransfer => false
+        kloks_blood.hydra_adapter.AdapterFault.IntegrityCorruption => false
+        kloks_blood.hydra_adapter.AdapterFault.NotFound => false
+        kloks_blood.hydra_adapter.AdapterFault.Unauthorized => false
+    }
+    if !main_write_ok {
+        fail .AdapterOperationFailed
+    }
+
+    let heads = store.list_heads(folder_id, owner_id)?
+    let outcomes: Vec<HeadSyncOutcome> = Vec.new()
+    let all_ok = true
+
+    for step in plan.steps {
+        if step.action == .AlreadySynced {
+            outcomes.push(HeadSyncOutcome {
+                head_id: step.target_head_id.clone()
+                sync_state: .Synced
+                synced_version: step.source_version
+                checksum: .Some(main_snapshot.checksum.clone())
+                transferred_assets: 0u64
+                resumed_from_checkpoint: false
+                error_message: .None
+            })
+            continue
+        }
+        let target_opt: Option<kloks_blood.hydra.HydraHead> = .None
+        for h in heads {
+            if h.head_id == step.target_head_id {
+                target_opt = .Some(h.clone())
+            }
+        }
+        if target_opt is .Some(th) {
+            let outcome = sync_single_secondary(
+                mut store,
+                mut adapter,
+                folder_id,
+                main_head.head_id,
+                th,
+                main_snapshot,
+                step.resume_from_index,
+                now_ms,
+            )?
+            if outcome.sync_state != .Synced {
+                all_ok = false
+            }
+            outcomes.push(move outcome)
+        }
+    }
+
+    SyncExecutionReport {
+        folder_id: folder_id.clone()
+        main_head_id: plan.main_head_id
+        trigger: trigger
+        target_version: plan.main_version
+        outcomes: move outcomes
+        all_succeeded: all_ok
+    }
+}
+
+pub fn resume_interrupted_sync<A: kloks_blood.hydra_adapter.HeadStorageAdapter>(
+    mut store: kloks_blood.hydra.HydraStore,
+    mut adapter: A,
+    folder_id: str,
+    owner_id: str,
+    target_head_id: str,
+    now_ms: u64,
+) -> HeadSyncOutcome fails { kloks_blood.hydra.HydraError } {
+    let main_view = store.read_from_main_head(folder_id, owner_id)?
+    let main_head = store.get_main_head(folder_id, owner_id)?
+    let heads = store.list_heads(folder_id, owner_id)?
+
+    let target_opt: Option<kloks_blood.hydra.HydraHead> = .None
+    for h in heads {
+        if h.head_id == target_head_id {
+            target_opt = .Some(h.clone())
+        }
+    }
+    let target = match target_opt {
+        .Some(h) => h
+        .None => fail .HeadNotFound
+    }
+    let resume_idx = match target.checkpoint {
+        .Some(cp) => if cp.target_version == main_view.version { cp.transferred_asset_count } else { 0u64 }
+        .None => fail .NoCheckpointToResume
+    }
+    let main_cs = match main_view.checksum {
+        .Some(c) => c
+        .None => kloks_blood.hydra.compute_manifest_checksum(main_view.assets)
+    }
+    let snapshot = kloks_blood.hydra_adapter.HeadSnapshot {
+        head_id: main_head.head_id.clone()
+        version: main_view.version
+        checksum: main_cs
+        assets: main_view.assets
+    }
+    sync_single_secondary(
+        mut store,
+        mut adapter,
+        folder_id,
+        main_head.head_id,
+        target,
+        snapshot,
+        resume_idx,
+        now_ms,
+    )?
+}
+
+// ============================================================================
+// 3. DIVERSIFICATION ENGINE
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum DiversificationWarningKind {
+    SingleHeadNoRedundancy
+    SameProviderFamilyAcrossHeads
+    SameProviderFamilyDifferentAccounts
+}
+
+@derive(Show)
+pub struct DiversificationWarning {
+    pub kind: DiversificationWarningKind
+    pub provider_family: str
+    pub affected_head_ids: Vec<str>
+    pub message: str
+}
+
+@derive(Show)
+pub struct DiversificationAssessment {
+    pub folder_id: str
+    pub total_heads: u64
+    pub distinct_provider_families: Vec<str>
+    pub is_diversified: bool
+    pub warnings: Vec<DiversificationWarning>
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecommendationStatus {
+    Pending
+    Approved
+    Rejected
+}

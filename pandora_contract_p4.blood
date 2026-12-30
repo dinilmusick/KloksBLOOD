@@ -1,0 +1,124 @@
+namespace kloks_blood.pandora_contract
+
+pub struct AccountAccessRequest {
+    pub auth: ServiceAuthContext
+    pub provider_id: str
+    pub selection: AccountSelectionCriteria
+    pub purpose: str
+    pub required_scopes: Vec<str>
+    pub requested_ttl_ms: u64
+    pub idempotency_key: Option<str>
+}
+
+/// Non-secret handle representing a scoped, time-bounded account access grant.
+@derive(Show, std.Json)
+pub struct ScopedAccessGrant {
+    pub grant_id: str
+    pub credential_id: str
+    pub account_id: str
+    pub account_alias: str
+    pub provider_id: str
+    pub owner_id: str
+    pub service_id: str
+    pub purpose: str
+    pub granted_scopes: Vec<str>
+    pub status: GrantStatus
+    pub issued_at_ms: u64
+    pub expires_at_ms: u64
+    pub revoked_at_ms: Option<u64>
+    pub idempotency_key: Option<str>
+}
+
+pub fn ScopedAccessGrant.is_expired(grant: ScopedAccessGrant, now_ms: u64) -> bool {
+    now_ms >= grant.expires_at_ms
+}
+
+pub fn ScopedAccessGrant.effective_status(grant: ScopedAccessGrant, now_ms: u64) -> GrantStatus {
+    if grant.status == .Revoked {
+        return .Revoked
+    }
+    if grant.is_expired(now_ms) {
+        return .Expired
+    }
+    .Active
+}
+
+@derive(Show)
+pub struct AccountAccessResult {
+    pub authorized: bool
+    pub grant: Option<ScopedAccessGrant>
+    pub account: Option<ProviderAccountRecord>
+    pub denial_reason: Option<str>
+    pub audit_id: str
+}
+
+@derive(Show)
+pub struct GrantValidationResult {
+    pub grant_id: str
+    pub valid: bool
+    pub status: GrantStatus
+    pub remaining_ttl_ms: u64
+    pub granted_scopes: Vec<str>
+    pub reason: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct AuditRecord {
+    pub audit_id: str
+    pub timestamp_ms: u64
+    pub actor_service_id: str
+    pub owner_id: str
+    pub action: AuditAction
+    pub outcome: AuditOutcome
+    pub provider_id: Option<str>
+    pub account_id: Option<str>
+    pub credential_id: Option<str>
+    pub grant_id: Option<str>
+    pub detail: str
+}
+
+@derive(Show)
+pub struct PandoraHealthStatus {
+    pub contract_version: str
+    pub healthy: bool
+    pub storage_ok: bool
+    pub kms_ok: bool
+    pub account_count: u64
+    pub active_credential_count: u64
+    pub active_grant_count: u64
+    pub audit_count: u64
+    pub supported_verifiers: Vec<str>
+}
+
+// --- AuthScheme Serialization Helpers ---
+
+pub fn auth_scheme_to_str(scheme: kloks_blood.provider_contract.AuthScheme) -> str {
+    match scheme {
+        .BearerToken => "bearer_token"
+        .PrivateTokenHeader => "private_token_header"
+        .BasicKeyPair => "basic_key_pair"
+        .ApiKeyHeader => "api_key_header"
+        .SessionToken => "session_token"
+        .CustomHeader => "custom_header"
+    }
+}
+
+pub fn auth_scheme_from_str(s: str) -> kloks_blood.provider_contract.AuthScheme {
+    let n = normalize_id(s)
+    if n == "private_token_header" {
+        return .PrivateTokenHeader
+    }
+    if n == "basic_key_pair" {
+        return .BasicKeyPair
+    }
+    if n == "api_key_header" {
+        return .ApiKeyHeader
+    }
+    if n == "session_token" {
+        return .SessionToken
+    }
+    if n == "custom_header" {
+        return .CustomHeader
+    }
+    .BearerToken
+}

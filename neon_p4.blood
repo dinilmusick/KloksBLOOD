@@ -1,0 +1,155 @@
+namespace kloks_blood.neon
+
+pub fn NeonService.create_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    input: CreateProjectBody,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<NeonProject> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(CreateProjectRequest { project: input.clone() })
+    let exec = svc.client.execute(
+        "neon.create_project",
+        account_alias,
+        scopes_one("neon:write"),
+        .Post,
+        "/projects",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonProjectEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.project
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn NeonService.delete_project<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "neon.delete_project",
+        account_alias,
+        scopes_one("neon:write"),
+        .Delete,
+        "/projects/$project_id",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}
+
+pub fn NeonService.list_branches<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<NeonBranch>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "neon.list_branches",
+        account_alias,
+        scopes_one("neon:read"),
+        .Get,
+        "/projects/$project_id/branches",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonBranchesEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.branches
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn NeonService.create_branch<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    input: CreateBranchBody,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<NeonBranch> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(CreateBranchRequest { branch: input.clone() })
+    let exec = svc.client.execute(
+        "neon.create_branch",
+        account_alias,
+        scopes_one("neon:write"),
+        .Post,
+        "/projects/$project_id/branches",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonBranchEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.branch
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn NeonService.list_endpoints<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<NeonEndpoint>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "neon.list_endpoints",
+        account_alias,
+        scopes_one("neon:read"),
+        .Get,
+        "/projects/$project_id/endpoints",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonEndpointsEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.endpoints
+        status: move exec.status
+        page_info: .None
+    }
+}

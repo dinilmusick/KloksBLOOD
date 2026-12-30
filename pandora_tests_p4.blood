@@ -1,0 +1,165 @@
+namespace kloks_blood.pandora_tests
+
+test "pandora enforces least privilege, grant isolation, expiry, and idempotency" {
+    let pandora = make_test_pandora()
+    let acc_a = register_basic_account(
+        mut pandora,
+        "owner-alice",
+        "cloudflare",
+        "prod",
+        .Deployment,
+        .BearerToken,
+        "Authorization",
+        3000u64,
+    )?
+    let _ = pandora.register_credential(
+        kloks_blood.pandora_contract.RegisterCredentialRequest {
+            owner_id: "owner-alice"
+            account_id: acc_a.account_id.clone()
+            secret_value: "cf_secret_alice_token"
+            secondary_secret: .None
+            scopes: ["workers:read", "workers:write"]
+            expires_at_ms: .Some(10000u64)
+        },
+        3010u64,
+    )?
+
+    // Owner Bob cannot read, update, remove, or list credentials for Alice's account
+    let bob_read = try pandora.get_account("owner-bob", acc_a.account_id)
+    match bob_read {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .OwnerAccessDenied
+    }
+    let bob_refs = try pandora.list_credential_refs("owner-bob", acc_a.account_id)
+    match bob_refs {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .OwnerAccessDenied
+    }
+
+    // Register Terra for Alice (limited to cloudflare + workers:read only)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "terra"
+            display_name: "Terra Deployment"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+            allowed_providers: ["cloudflare"]
+            allowed_categories: [.Deployment]
+            allowed_scopes: ["workers:read"]
+            max_grant_ttl_ms: 4000u64
+        },
+        3020u64,
+    )?
+    // Register Hydra for Alice (cannot steal Terra's grants)
+    let _ = pandora.register_service(
+        kloks_blood.pandora_contract.RegisterServiceRequest {
+            service_id: "hydra"
+            display_name: "Hydra Storage"
+            owner_id: "owner-alice"
+            auth_token: "hydra-secret-auth-888"
+            allowed_providers: ["backblaze"]
+            allowed_categories: [.ObjectStorage]
+            allowed_scopes: ["b2:read"]
+            max_grant_ttl_ms: 4000u64
+        },
+        3025u64,
+    )?
+
+    // Valid least-privilege request with idempotency key (TTL capped at 4000ms)
+    let ok1 = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "terra-secret-auth-999"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "read workers"
+            required_scopes: ["workers:read"]
+            requested_ttl_ms: 99999u64
+            idempotency_key: .Some("idem-terra-1")
+        },
+        3050u64,
+    )?
+    let ok2 = pandora.request_account_access(
+        kloks_blood.pandora_contract.AccountAccessRequest {
+            auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "terra"
+                owner_id: "owner-alice"
+                auth_token: "terra-secret-auth-999"
+            }
+            provider_id: "cloudflare"
+            selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("prod")
+            purpose: "read workers"
+            required_scopes: ["workers:read"]
+            requested_ttl_ms: 99999u64
+            idempotency_key: .Some("idem-terra-1")
+        },
+        3060u64,
+    )?
+    let g1 = match ok1.grant {
+        .Some(g) => g
+        .None => { assert false; return () }
+    }
+    let g2 = match ok2.grant {
+        .Some(g) => g
+        .None => { assert false; return () }
+    }
+    assert g1.grant_id == g2.grant_id
+    assert g1.expires_at_ms == 7050u64 // 3050 + max_grant_ttl_ms (4000)
+
+    // Cross-service grant theft rejected (Hydra trying to resolve Terra's grant)
+    let theft = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "hydra"
+            owner_id: "owner-alice"
+            auth_token: "hydra-secret-auth-888"
+        },
+        g1.grant_id.clone(),
+        3100u64,
+    )
+    match theft {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .ServiceUnauthorized
+    }
+
+    // Grant valid before expiry, expired at >= expires_at_ms
+    let v_ok = pandora.validate_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "terra"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+        },
+        g1.grant_id.clone(),
+        5000u64,
+    )?
+    assert v_ok.valid
+    assert v_ok.remaining_ttl_ms == 2050u64
+
+    let v_exp = pandora.validate_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "terra"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+        },
+        g1.grant_id.clone(),
+        7050u64,
+    )?
+    assert !v_exp.valid
+    assert v_exp.status == .Expired
+
+    let exp_res = try pandora.resolve_scoped_grant(
+        kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: "terra"
+            owner_id: "owner-alice"
+            auth_token: "terra-secret-auth-999"
+        },
+        g1.grant_id,
+        7050u64,
+    )
+    match exp_res {
+        .Ok(_) => assert false
+        .Err(e) => assert e.kind == .GrantExpired
+    }
+}

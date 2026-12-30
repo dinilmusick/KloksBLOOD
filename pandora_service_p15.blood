@@ -1,0 +1,122 @@
+namespace kloks_blood.pandora_service
+
+/// Narrow, short-lived credential resolution boundary.
+/// Validates the requesting service, grant ownership, expiry, revocation, account status,
+/// and credential status, then decrypts ONLY that single credential and returns a
+/// PandoraCredentialGrant ready for PandoraSingleGrantResolver -> ProviderService.
+pub fn PandoraService.resolve_scoped_grant<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    grant_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant fails { kloks_blood.pandora_contract.PandoraError } {
+    let principal = svc.authenticate_service(auth)?
+    let grant_opt = svc.store.get_grant(grant_id)?
+    let grant = match grant_opt {
+        .Some(g) => g
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .GrantNotFound,
+            "Grant ${grant_id} not found",
+        )
+    }
+    if grant.owner_id != principal.owner_id || grant.service_id != principal.service_id {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .ServiceUnauthorized,
+            "Service ${principal.service_id} cannot resolve grant ${grant_id}",
+        )
+    }
+    let eff = grant.effective_status(now_ms)
+    if eff == .Revoked {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .GrantRevoked,
+            "Grant ${grant_id} has been revoked",
+        )
+    }
+    if eff == .Expired {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .GrantExpired,
+            "Grant ${grant_id} has expired",
+        )
+    }
+
+    let account = svc.get_account(grant.owner_id, grant.account_id)?
+    if account.status != .Active {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .AccountDisabled,
+            "Account ${account.account_id} is no longer active",
+        )
+    }
+
+    let cred_opt = svc.store.get_credential(grant.credential_id)?
+    let cred = match cred_opt {
+        .Some(c) => c
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialNotFound,
+            "Credential ${grant.credential_id} backing grant ${grant_id} not found",
+        )
+    }
+    if cred.status == .Revoked {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialRevoked,
+            "Credential backing grant ${grant_id} has been revoked",
+        )
+    }
+    if cred.is_expired(now_ms) {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .CredentialExpired,
+            "Credential backing grant ${grant_id} has expired",
+        )
+    }
+
+    let payload = svc.decrypt_credential_record(cred)?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: principal.service_id.clone()
+            owner_id: grant.owner_id.clone()
+            action: .GrantResolved
+            outcome: .Allowed
+            provider_id: .Some(grant.provider_id.clone())
+            account_id: .Some(grant.account_id.clone())
+            credential_id: .Some(grant.credential_id.clone())
+            grant_id: .Some(grant.grant_id.clone())
+            detail: "Resolved scoped credential grant ${grant.grant_id} for ${principal.service_id}"
+        },
+        [payload.primary.clone()],
+    )?
+
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: grant.grant_id.clone()
+        provider_id: account.provider_id.clone()
+        account_alias: account.alias.clone()
+        account_id: account.account_id.clone()
+        scheme: kloks_blood.pandora_contract.auth_scheme_from_str(account.auth_scheme)
+        header_name: account.header_name.clone()
+        secret_value: payload.primary
+        secondary_secret: payload.secondary
+        granted_scopes: grant.granted_scopes.clone()
+        issued_at_ms: grant.issued_at_ms
+        expires_at_ms: .Some(grant.expires_at_ms)
+        revoked: false
+    }
+}
+
+/// Convenience helper: resolves a scoped grant and wraps it in PandoraSingleGrantResolver
+/// so a consumer can hand it directly to any KloksBLOOD ProviderService.
+pub fn PandoraService.resolver_for_grant<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    grant_id: str,
+    now_ms: u64,
+) -> PandoraSingleGrantResolver fails { kloks_blood.pandora_contract.PandoraError } {
+    let resolved = svc.resolve_scoped_grant(auth, grant_id, now_ms)?
+    PandoraSingleGrantResolver.new(move resolved)
+}

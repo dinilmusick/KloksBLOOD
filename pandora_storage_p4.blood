@@ -1,0 +1,170 @@
+namespace kloks_blood.pandora_storage
+
+pub trait PandoraStore {
+    fn is_healthy(store: Self) -> bool
+
+    // Account Registry persistence
+    fn save_account(
+        mut store: Self,
+        record: kloks_blood.pandora_contract.ProviderAccountRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_account(
+        store: Self,
+        account_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_accounts_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn delete_account(
+        mut store: Self,
+        account_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_accounts(store: Self) -> u64
+
+    // Encrypted Credential Vault persistence (NEVER stores encryption keys)
+    fn save_credential(
+        mut store: Self,
+        record: kloks_blood.pandora_contract.StoredCredentialRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_credential(
+        store: Self,
+        credential_id: str,
+    ) -> Option<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_credentials_for_account(
+        store: Self,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn delete_credential(
+        mut store: Self,
+        credential_id: str,
+    ) -> bool fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_active_credentials(store: Self) -> u64
+
+    // Access Grants persistence
+    fn save_grant(
+        mut store: Self,
+        grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_grant(
+        store: Self,
+        grant_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError }
+    fn find_grant_by_idempotency(
+        store: Self,
+        service_id: str,
+        idempotency_key: str,
+    ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_grants_for_account(
+        store: Self,
+        account_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_active_grants(store: Self, now_ms: u64) -> u64
+
+    // Authorized Consumer Service Principals
+    fn save_service(
+        mut store: Self,
+        principal: kloks_blood.pandora_contract.ServicePrincipal,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn get_service(
+        store: Self,
+        service_id: str,
+    ) -> Option<kloks_blood.pandora_contract.ServicePrincipal> fails { kloks_blood.pandora_contract.PandoraError }
+
+    // Audit Log persistence
+    fn append_audit(
+        mut store: Self,
+        record: kloks_blood.pandora_contract.AuditRecord,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+    fn list_audits_by_owner(
+        store: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError }
+    fn count_audits(store: Self) -> u64
+
+    // Durable snapshot serialization for backup & recovery
+    fn export_snapshot_json(
+        store: Self,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError }
+    fn import_snapshot_json(
+        mut store: Self,
+        json_payload: str,
+    ) -> () fails { kloks_blood.pandora_contract.PandoraError }
+}
+
+// --- Deterministic Durable-Contract Reference Store (with Snapshot Recovery & Fault Injection) ---
+
+@derive(Show)
+pub struct MemoryPandoraStore {
+    pub accounts: Vec<kloks_blood.pandora_contract.ProviderAccountRecord>
+    pub credentials: Vec<kloks_blood.pandora_contract.StoredCredentialRecord>
+    pub grants: Vec<kloks_blood.pandora_contract.ScopedAccessGrant>
+    pub services: Vec<kloks_blood.pandora_contract.ServicePrincipal>
+    pub audits: Vec<kloks_blood.pandora_contract.AuditRecord>
+    pub healthy: bool
+    pub fail_writes: bool
+    pub fail_reads: bool
+}
+
+pub fn MemoryPandoraStore.new() -> MemoryPandoraStore {
+    MemoryPandoraStore {
+        accounts: Vec.new()
+        credentials: Vec.new()
+        grants: Vec.new()
+        services: Vec.new()
+        audits: Vec.new()
+        healthy: true
+        fail_writes: false
+        fail_reads: false
+    }
+}
+
+pub fn MemoryPandoraStore.set_healthy(mut store: MemoryPandoraStore, healthy: bool) -> () {
+    store.healthy = healthy
+    ()
+}
+
+pub fn MemoryPandoraStore.set_fail_writes(mut store: MemoryPandoraStore, fail_writes: bool) -> () {
+    store.fail_writes = fail_writes
+    ()
+}
+
+pub fn MemoryPandoraStore.set_fail_reads(mut store: MemoryPandoraStore, fail_reads: bool) -> () {
+    store.fail_reads = fail_reads
+    ()
+}
+
+priv fn check_read_ok(store: MemoryPandoraStore) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    if !store.healthy || store.fail_reads {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .StorageFailure,
+            "Pandora durable store read unavailable",
+        )
+    }
+    ()
+}
+
+priv fn check_write_ok(store: MemoryPandoraStore) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    if !store.healthy || store.fail_writes {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .StorageFailure,
+            "Pandora durable store write unavailable",
+        )
+    }
+    ()
+}
+
+priv fn mem_pandora_store_save_account(
+    mut store: MemoryPandoraStore,
+    record: kloks_blood.pandora_contract.ProviderAccountRecord,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    for i in 0..store.accounts.len() {
+        if store.accounts[i].account_id == record.account_id {
+            store.accounts[i] = record.clone()
+            return ()
+        }
+    }
+    store.accounts.push(record.clone())
+    ()
+}

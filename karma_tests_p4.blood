@@ -1,0 +1,170 @@
+namespace kloks_blood.karma_tests
+
+priv fn make_resource(
+    id: str,
+    provider: str,
+    alias: str,
+    family: kloks_blood.karma.KarmaAdapterFamily,
+    healthy: bool,
+    quota: u64,
+    reliability: f64,
+    repo_only: bool,
+    edge_only: bool,
+) -> kloks_blood.karma_contract.KarmaResourceCandidate {
+    kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: id.clone()
+        provider: provider.clone()
+        account_alias: alias.clone()
+        profile_id: "profile-${provider}"
+        adapter_id: "adapter-${provider}-v1"
+        adapter_family: family
+        supported_kinds: all_kinds()
+        healthy: healthy
+        available_quota: quota
+        max_cpu_millicores: 4000u64
+        max_memory_mb: 8192u64
+        supports_gpu: false
+        repo_scoped_only: repo_only
+        lightweight_edge_only: edge_only
+        reliability_score: reliability
+        cost_score: 0.8f64
+        latency_score: 0.8f64
+    }
+}
+
+fn setup_karma_engine(
+    move dispatcher: kloks_blood.karma_adapters.KloksScriptedDispatcher<MockExternalAdapter>,
+    now_ms: u64,
+) -> kloks_blood.karma_engine.KarmaEngine<
+    kloks_blood.karma_storage.InMemoryKarmaStore,
+    kloks_blood.pandora_storage.MemoryPandoraStore,
+    kloks_blood.pandora_storage.InMemoryKms,
+    kloks_blood.pandora_storage.AuthenticatedStreamCipher,
+    kloks_blood.karma_adapters.KloksScriptedDispatcher<MockExternalAdapter>,
+> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let kstore = kloks_blood.karma_storage.InMemoryKarmaStore.new()
+    let gravity = try {
+        kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(.NoCompatibleResource, "gravity init failed", false)
+    }
+    let pandora = try {
+        setup_pandora_for_karma(now_ms)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(.UnauthorizedCaller, "pandora init failed", false)
+    }
+
+    let engine = kloks_blood.karma_engine.KarmaEngine.new(
+        move kstore,
+        move gravity,
+        move pandora,
+        move dispatcher,
+        "karma-engine",
+        "karma-pandora-tok",
+    )
+
+    // Register caller policy for consumer apps
+    let owners: Vec<str> = Vec.new()
+    owners.push("owner-1")
+    engine.register_caller(kloks_blood.karma_contract.KarmaCallerPolicy {
+        service_id: "techne-orchestrator"
+        auth_token: "techne-secret-tok"
+        allowed_owners: move owners
+        allowed_kinds: all_kinds()
+        max_timeout_ms: 600000u64
+        enabled: true
+    })?
+
+    // Register default execution workers
+    engine.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-primary"
+        supported_families: Vec.new()
+        supported_providers: Vec.new()
+        max_concurrency: 4u64
+        active_jobs: 0u64
+        healthy: true
+    })?
+    engine.register_worker(kloks_blood.karma_contract.KarmaWorkerDescriptor {
+        worker_id: "worker-backup"
+        supported_families: Vec.new()
+        supported_providers: Vec.new()
+        max_concurrency: 4u64
+        active_jobs: 0u64
+        healthy: true
+    })?
+
+    move engine
+}
+
+fn base_submission(owner_id: str) -> kloks_blood.karma_contract.WorkloadSubmission {
+    kloks_blood.karma_contract.WorkloadSubmission {
+        auth: kloks_blood.karma_contract.KarmaCallerAuth {
+            service_id: "techne-orchestrator"
+            owner_id: owner_id.clone()
+            auth_token: "techne-secret-tok"
+        }
+        idempotency_key: .None
+        workload_kind: .Code
+        runtime: "blood"
+        entrypoint: "main.blood"
+        source_code: .Some("fn main() { }")
+        input_refs: Vec.new()
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements.standard()
+        env_vars: Vec.new()
+        secret_refs: Vec.new()
+        required_provider_scopes: Vec.new()
+        expected_artifacts: Vec.new()
+        timeout_ms: 60000u64
+        async_preferred: false
+        max_retries: 2u64
+        routing: kloks_blood.karma_contract.KarmaRoutingConstraints.default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Test Suites
+// ---------------------------------------------------------------------------
+
+test "karma internal gravity routing selects highest-scoring healthy compatible resource without caller decision" {
+    let now = 10000u64
+    let disp = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(MockExternalAdapter.new())
+    let engine = setup_karma_engine(move disp, now)?
+
+    // Unhealthy high-score resource (must be excluded)
+    engine.register_resource(make_resource("res-e2b-down", "e2b", "E2B_MAIN", .CloudSandbox, false, 10u64, 0.99f64, false, false))?
+    // Quota-exhausted resource (must be excluded)
+    engine.register_resource(make_resource("res-daytona-empty", "daytona", "DAYTONA_MAIN", .CloudSandbox, true, 0u64, 0.99f64, false, false))?
+    // Lower-score healthy resource
+    engine.register_resource(make_resource("res-e2b-ok", "e2b", "E2B_MAIN", .CloudSandbox, true, 5u64, 0.50f64, false, false))?
+    // Highest-score healthy resource
+    engine.register_resource(make_resource("res-daytona-best", "daytona", "DAYTONA_MAIN", .CloudSandbox, true, 10u64, 0.95f64, false, false))?
+
+    let sub = base_submission("owner-1")
+    sub.required_provider_scopes.push("sandbox:run")
+
+    let res = engine.submit_workload(sub, now)?
+    assert res.accepted
+    assert res.status == .Succeeded
+    assert res.routing.candidate_id == "res-daytona-best"
+    assert res.routing.provider == "daytona"
+    assert res.routing.admitted_candidates == 2u64
+    assert res.exit_code == .Some(0i64)
+
+    // Verify Pandora grant was automatically revoked after terminal completion
+    let rec = engine.store.get_execution(res.execution_id)?
+    if rec is .Some(r) {
+        let val = engine.pandora.validate_grant(
+            kloks_blood.pandora_contract.ServiceAuthContext {
+                service_id: "karma-engine"
+                owner_id: "owner-1"
+                auth_token: "karma-pandora-tok"
+            },
+            r.grant_id,
+            now + 100u64,
+        )?
+        assert !val.valid
+        assert val.status == .Revoked
+    } else {
+        assert false
+    }
+}

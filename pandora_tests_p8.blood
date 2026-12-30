@@ -1,0 +1,102 @@
+namespace kloks_blood.pandora_tests
+
+// ============================================================================
+// 8. LAYER C: EXHAUSTIVE FINITE-STATE VERIFICATION OF ACCESS BROKER
+// ============================================================================
+
+test "state machine: exhaustive verification of pandora broker authorization matrix" {
+    // Exhaustively test all 2^4 = 16 combinations of:
+    //   (auth_ok, provider_allowed, scope_allowed, cred_not_expired)
+    // Invariant: request_account_access succeeds IFF all 4 predicates hold.
+    let checked = 0u64
+    let a_i = 0u64
+    while a_i < 2u64 {
+        let auth_ok = a_i == 1u64
+        let p_i = 0u64
+        while p_i < 2u64 {
+            let prov_ok = p_i == 1u64
+            let s_i = 0u64
+            while s_i < 2u64 {
+                let scope_ok = s_i == 1u64
+                let e_i = 0u64
+                while e_i < 2u64 {
+                    let cred_valid = e_i == 1u64
+
+                    let pandora = make_test_pandora()
+                    let acc = register_basic_account(
+                        mut pandora,
+                        "owner-fsm",
+                        "github",
+                        "fsm-acc",
+                        .SourceControl,
+                        .BearerToken,
+                        "Authorization",
+                        100u64,
+                    )?
+                    let exp_ms: u64 = if cred_valid { 10000u64 } else { 500u64 }
+                    let _ = pandora.register_credential(kloks_blood.pandora_contract.RegisterCredentialRequest {
+                        owner_id: "owner-fsm"
+                        account_id: acc.account_id.clone()
+                        secret_value: "ghp_fsm_${checked}"
+                        secondary_secret: .None
+                        scopes: ["repo:read"]
+                        expires_at_ms: .Some(exp_ms)
+                    }, 200u64)?
+
+                    let allowed_provs: Vec<str> = if prov_ok { ["github"] } else { ["gitlab"] }
+                    let allowed_sc: Vec<str> = if scope_ok { ["repo:read"] } else { ["read:user"] }
+                    let _ = pandora.register_service(kloks_blood.pandora_contract.RegisterServiceRequest {
+                        service_id: "svc-fsm"
+                        display_name: "FSM Consumer"
+                        owner_id: "owner-fsm"
+                        auth_token: "valid-fsm-token"
+                        allowed_providers: move allowed_provs
+                        allowed_categories: [.SourceControl]
+                        allowed_scopes: move allowed_sc
+                        max_grant_ttl_ms: 5000u64
+                    }, 300u64)?
+
+                    let tok = if auth_ok { "valid-fsm-token" } else { "invalid-fsm-token" }
+                    let res = try pandora.request_account_access(kloks_blood.pandora_contract.AccountAccessRequest {
+                        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+                            service_id: "svc-fsm"
+                            owner_id: "owner-fsm"
+                            auth_token: tok
+                        }
+                        provider_id: "github"
+                        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias("fsm-acc")
+                        purpose: "fsm verification"
+                        required_scopes: ["repo:read"]
+                        requested_ttl_ms: 1000u64
+                        idempotency_key: .None
+                    }, 1000u64)
+
+                    let should_succeed = auth_ok && prov_ok && scope_ok && cred_valid
+                    match res {
+                        .Ok(r) => {
+                            assert should_succeed
+                            assert r.authorized
+                            assert r.grant is .Some(_)
+                        }
+                        .Err(err) => {
+                            assert !should_succeed
+                            if !auth_ok || !prov_ok {
+                                assert err.kind == .ServiceUnauthorized
+                            } else if !scope_ok {
+                                assert err.kind == .InsufficientScope
+                            } else {
+                                assert err.kind == .CredentialExpired
+                            }
+                        }
+                    }
+                    checked = checked + 1u64
+                    e_i = e_i + 1u64
+                }
+                s_i = s_i + 1u64
+            }
+            p_i = p_i + 1u64
+        }
+        a_i = a_i + 1u64
+    }
+    assert checked == 16u64
+}

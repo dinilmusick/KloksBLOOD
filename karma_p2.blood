@@ -1,0 +1,173 @@
+namespace kloks_blood.karma
+
+pub fn classify_provider_family(provider: str) -> KarmaAdapterFamily {
+    let p = normalize_provider_name(provider)
+    if p == "atax_remote" || p == "local_worker" || p == "remote_native" {
+        return .AtaxRemoteNative
+    }
+    if p == "daytona" || p == "e2b" || p == "modal" || p == "blaxel" {
+        return .CloudSandbox
+    }
+    if p == "circleci" || p == "semaphore" || p == "buildkite" || p == "appveyor" {
+        return .NonRepoCi
+    }
+    if p == "github_actions" || p == "gitlab_ci" || p == "bitbucket_pipelines" || p == "gitea_actions" {
+        return .RepoHostedCi
+    }
+    if p == "cloudflare_workers" || p == "supabase_edge" || p == "supabase" {
+        return .EdgeServerless
+    }
+    .PersistentHosting
+}
+
+/// Reject plaintext secret keys or credential-like values in `env_vars`.
+/// Callers must pass Vault aliases via `secret_refs` instead.
+pub fn is_secret_like_env(key: str, value: str) -> bool {
+    if contains_ignore_ascii_case(key, "secret")
+        || contains_ignore_ascii_case(key, "token")
+        || contains_ignore_ascii_case(key, "password")
+        || contains_ignore_ascii_case(key, "api_key")
+        || contains_ignore_ascii_case(key, "apikey")
+        || contains_ignore_ascii_case(key, "private_key")
+        || contains_ignore_ascii_case(key, "credential")
+    {
+        return true
+    }
+    if value.starts_with("ghp_")
+        || value.starts_with("gho_")
+        || value.starts_with("sk-")
+        || value.starts_with("postgres://")
+        || value.starts_with("postgresql://")
+        || value.starts_with("Bearer ")
+    {
+        return true
+    }
+    false
+}
+
+pub fn redact_karma_secret(value: str) -> str {
+    if value.len() == 0u64 {
+        return ""
+    }
+    "[REDACTED]"
+}
+
+/// Enforce hard Karma policy boundaries:
+/// 1. GitHub Codespaces is categorically excluded.
+/// 2. FMRL requires explicit two-stage user authorization (never automatic fallback).
+/// 3. Supabase is limited to lightweight edge operations (no heavy compute/builds).
+/// 4. Repository-hosted CI is eligible only for repository-scoped build/test/release jobs.
+pub fn evaluate_policy_boundaries(req: KarmaExecutionRequest) -> () fails { KarmaError } {
+    let provider = normalize_provider_name(req.gravity_decision.provider)
+    if provider.len() == 0u64 {
+        fail .InvalidRequest
+    }
+    if is_excluded_provider(provider) {
+        fail .ExcludedProviderCodespaces
+    }
+    if is_fmrl_provider(provider) && !req.fmrl_explicit_approved {
+        fail .FmrlApprovalRequired
+    }
+    if is_supabase_provider(provider) && !req.lightweight_edge {
+        fail .SupabaseHeavyComputeForbidden
+    }
+    let family = classify_provider_family(provider)
+    if family == .RepoHostedCi && !req.repo_scoped {
+        fail .RepoCiScopeViolation
+    }
+    ()
+}
+
+pub fn validate_request(req: KarmaExecutionRequest) -> () fails { KarmaError } {
+    if req.execution_id.trim().len() == 0u64 || req.runtime.trim().len() == 0u64 {
+        fail .InvalidRequest
+    }
+    if req.owner_id.trim().len() == 0u64 {
+        fail .InvalidOwner
+    }
+    if req.inline_source_bytes > KARMA_MAX_INLINE_BYTES {
+        fail .InvalidRequest
+    }
+    for i in 0..req.env_vars.len() {
+        if is_secret_like_env(req.env_vars[i].key, req.env_vars[i].value) {
+            fail .SecretInEnvRejected
+        }
+    }
+    evaluate_policy_boundaries(req)?
+    ()
+}
+
+pub fn verify_artifact(artifact: KarmaArtifact, expected_owner_id: str) -> () fails { KarmaError } {
+    if artifact.artifact_id.trim().len() == 0u64 || artifact.sha256_hex.len() != 64u64 {
+        fail .ArtifactInvalid
+    }
+    if artifact.owner_id != expected_owner_id {
+        fail .OwnerAccessDenied
+    }
+    if artifact.size_bytes > KARMA_MAX_ARTIFACT_BYTES {
+        fail .ArtifactSizeExceeded
+    }
+    ()
+}
+
+fn adapter_supports_kind(adapter: KarmaAdapterDescriptor, kind: KarmaWorkloadKind) -> bool {
+    for i in 0..adapter.supported_kinds.len() {
+        if adapter.supported_kinds[i] == kind {
+            return true
+        }
+    }
+    false
+}
+
+/// Reusable Karma Engine Service for cross-app execution orchestration.
+/// Consumes Gravity placement decisions and enforces adapter qualification,
+/// owner isolation, idempotency, policy boundaries, and artifact verification.
+pub struct KarmaService {
+    pub adapters: Vec<KarmaAdapterDescriptor>
+    pub receipts: Vec<KarmaExecutionReceipt>
+    pub logs_exec_ids: Vec<str>
+    pub logs_lines: Vec<str>
+    pub artifacts_exec_ids: Vec<str>
+    pub artifacts: Vec<KarmaArtifact>
+}
+
+pub fn KarmaService.new() -> KarmaService {
+    KarmaService {
+        adapters: Vec.new()
+        receipts: Vec.new()
+        logs_exec_ids: Vec.new()
+        logs_lines: Vec.new()
+        artifacts_exec_ids: Vec.new()
+        artifacts: Vec.new()
+    }
+}
+
+pub fn KarmaService.register_adapter(
+    mut svc: KarmaService,
+    move adapter: KarmaAdapterDescriptor,
+) -> () fails { KarmaError } {
+    if is_excluded_provider(adapter.provider) {
+        fail .ExcludedProviderCodespaces
+    }
+    if adapter.adapter_id.trim().len() == 0u64 || adapter.provider.trim().len() == 0u64 {
+        fail .InvalidRequest
+    }
+    svc.adapters.push(move adapter)
+    ()
+}
+
+fn find_adapter_idx(
+    svc: KarmaService,
+    provider: str,
+    kind: KarmaWorkloadKind,
+) -> Option<u64> {
+    let norm = normalize_provider_name(provider)
+    for i in 0..svc.adapters.len() {
+        if normalize_provider_name(svc.adapters[i].provider) == norm {
+            if adapter_supports_kind(svc.adapters[i], kind) {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}

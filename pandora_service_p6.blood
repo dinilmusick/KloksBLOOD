@@ -1,0 +1,79 @@
+namespace kloks_blood.pandora_service
+
+// ============================================================================
+// SUBSYSTEM B: SECURE CREDENTIAL VAULT
+// ============================================================================
+
+pub fn PandoraService.encrypt_secret_payload<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    aad: str,
+    nonce_hex: str,
+    primary: str,
+    secondary: Option<str>,
+) -> kloks_blood.pandora_contract.EncryptedEnvelope fails { kloks_blood.pandora_contract.PandoraError } {
+    let secrets: Vec<str> = [primary.clone()]
+    if secondary is .Some(sec2) {
+        secrets.push(sec2.clone())
+    }
+    let key_id_res = try svc.kms.active_key_id()
+    let key_id = match key_id_res {
+        .Ok(kid) => kid
+        .Err(e) => fail sanitize_error_with_secrets(e, secrets)
+    }
+    let key_mat_res = try svc.kms.get_key_material(key_id)
+    let key_material = match key_mat_res {
+        .Ok(km) => km
+        .Err(e) => fail sanitize_error_with_secrets(e, secrets)
+    }
+    let payload = VaultSecretPayload {
+        primary: primary.clone()
+        secondary: opt_str_clone(secondary)
+    }
+    let plaintext = std.json.encode(payload)
+    let enc_res = try svc.cipher.encrypt(kloks_blood.pandora_storage.CipherEncryptInput {
+        key_id: key_id
+        key_material: key_material
+        aad: aad.clone()
+        nonce_hex: nonce_hex.clone()
+        plaintext: plaintext
+    })
+    match enc_res {
+        .Ok(env) => env
+        .Err(e) => fail sanitize_error_with_secrets(e, secrets)
+    }
+}
+
+pub fn PandoraService.decrypt_credential_record<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    rec: kloks_blood.pandora_contract.StoredCredentialRecord,
+) -> VaultSecretPayload fails { kloks_blood.pandora_contract.PandoraError } {
+    let key_material = svc.kms.get_key_material(rec.envelope.key_id)?
+    let aad = build_credential_aad(CredentialAadInput {
+        owner_id: rec.owner_id.clone()
+        account_id: rec.account_id.clone()
+        provider_id: rec.provider_id.clone()
+        credential_id: rec.credential_id.clone()
+        version: rec.version
+    })
+    let plaintext = svc.cipher.decrypt(kloks_blood.pandora_storage.CipherDecryptInput {
+        key_material: key_material
+        aad: aad
+        envelope: rec.envelope.clone()
+    })?
+    let decoded = try std.json.decode<VaultSecretPayload>(plaintext)
+    match decoded {
+        .Ok(payload) => payload
+        .Err(_) => fail kloks_blood.pandora_contract.PandoraError.new(
+            .DecryptionFailed,
+            "Decrypted vault payload is malformed",
+        )
+    }
+}

@@ -1,0 +1,131 @@
+namespace kloks_blood.pandora_storage
+
+priv fn mem_pandora_store_count_active_grants(store: MemoryPandoraStore, now_ms: u64) -> u64 {
+    let count = 0u64
+    for g in store.grants {
+        if g.effective_status(now_ms) == .Active {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+priv fn mem_pandora_store_save_service(
+    mut store: MemoryPandoraStore,
+    principal: kloks_blood.pandora_contract.ServicePrincipal,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    for i in 0..store.services.len() {
+        if store.services[i].service_id == principal.service_id {
+            store.services[i] = principal.clone()
+            return ()
+        }
+    }
+    store.services.push(principal.clone())
+    ()
+}
+
+priv fn mem_pandora_store_get_service(
+    store: MemoryPandoraStore,
+    service_id: str,
+) -> Option<kloks_blood.pandora_contract.ServicePrincipal> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    for s in store.services {
+        if s.service_id == service_id {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}
+
+priv fn mem_pandora_store_append_audit(
+    mut store: MemoryPandoraStore,
+    record: kloks_blood.pandora_contract.AuditRecord,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    store.audits.push(record.clone())
+    ()
+}
+
+priv fn mem_pandora_store_list_audits_by_owner(
+    store: MemoryPandoraStore,
+    owner_id: str,
+) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    let out: Vec<kloks_blood.pandora_contract.AuditRecord> = Vec.new()
+    for a in store.audits {
+        if a.owner_id == owner_id {
+            out.push(a.clone())
+        }
+    }
+    move out
+}
+
+priv fn mem_pandora_store_export_snapshot_json(
+    store: MemoryPandoraStore,
+) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    let snap = PandoraStoreSnapshot {
+        version: 1u64
+        accounts: store.accounts.clone()
+        credentials: store.credentials.clone()
+        grants: store.grants.clone()
+        services: store.services.clone()
+        audits: store.audits.clone()
+    }
+    std.json.encode(snap)
+}
+
+priv fn mem_pandora_store_import_snapshot_json(
+    mut store: MemoryPandoraStore,
+    json_payload: str,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    let parsed = try std.json.decode<PandoraStoreSnapshot>(json_payload)
+    match parsed {
+        .Ok(snap) => {
+            store.accounts = snap.accounts.clone()
+            store.credentials = snap.credentials.clone()
+            store.grants = snap.grants.clone()
+            store.services = snap.services.clone()
+            store.audits = snap.audits.clone()
+            ()
+        }
+        .Err(_) => fail kloks_blood.pandora_contract.PandoraError.new(
+            .StorageFailure,
+            "Failed to decode Pandora durable store snapshot JSON",
+        )
+    }
+}
+
+impl PandoraStore for MemoryPandoraStore {
+    fn is_healthy(store: MemoryPandoraStore) -> bool {
+        store.healthy && !store.fail_reads && !store.fail_writes
+    }
+    fn save_account( mut store: MemoryPandoraStore, record: kloks_blood.pandora_contract.ProviderAccountRecord, ) -> () fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_save_account(mut store, record)? }
+    fn get_account( store: MemoryPandoraStore, account_id: str, ) -> Option<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_get_account(store, account_id)? }
+    fn list_accounts_by_owner( store: MemoryPandoraStore, owner_id: str, ) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_list_accounts_by_owner(store, owner_id)? }
+    fn delete_account( mut store: MemoryPandoraStore, account_id: str, ) -> bool fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_delete_account(mut store, account_id)? }
+    fn count_accounts(store: MemoryPandoraStore) -> u64 {
+        store.accounts.len()
+    }
+    fn save_credential( mut store: MemoryPandoraStore, record: kloks_blood.pandora_contract.StoredCredentialRecord, ) -> () fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_save_credential(mut store, record)? }
+    fn get_credential( store: MemoryPandoraStore, credential_id: str, ) -> Option<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_get_credential(store, credential_id)? }
+    fn list_credentials_for_account( store: MemoryPandoraStore, account_id: str, ) -> Vec<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_list_credentials_for_account(store, account_id)? }
+    fn delete_credential( mut store: MemoryPandoraStore, credential_id: str, ) -> bool fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_delete_credential(mut store, credential_id)? }
+    fn count_active_credentials(store: MemoryPandoraStore) -> u64 { mem_pandora_store_count_active_credentials(store) }
+    fn save_grant( mut store: MemoryPandoraStore, grant: kloks_blood.pandora_contract.ScopedAccessGrant, ) -> () fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_save_grant(mut store, grant)? }
+    fn get_grant( store: MemoryPandoraStore, grant_id: str, ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_get_grant(store, grant_id)? }
+    fn find_grant_by_idempotency( store: MemoryPandoraStore, service_id: str, idempotency_key: str, ) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_find_grant_by_idempotency(store, service_id, idempotency_key)? }
+    fn list_grants_for_account( store: MemoryPandoraStore, account_id: str, ) -> Vec<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_list_grants_for_account(store, account_id)? }
+    fn count_active_grants(store: MemoryPandoraStore, now_ms: u64) -> u64 { mem_pandora_store_count_active_grants(store, now_ms) }
+    fn save_service( mut store: MemoryPandoraStore, principal: kloks_blood.pandora_contract.ServicePrincipal, ) -> () fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_save_service(mut store, principal)? }
+    fn get_service( store: MemoryPandoraStore, service_id: str, ) -> Option<kloks_blood.pandora_contract.ServicePrincipal> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_get_service(store, service_id)? }
+    fn append_audit( mut store: MemoryPandoraStore, record: kloks_blood.pandora_contract.AuditRecord, ) -> () fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_append_audit(mut store, record)? }
+    fn list_audits_by_owner( store: MemoryPandoraStore, owner_id: str, ) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_list_audits_by_owner(store, owner_id)? }
+    fn count_audits(store: MemoryPandoraStore) -> u64 {
+        store.audits.len()
+    }
+    fn export_snapshot_json( store: MemoryPandoraStore, ) -> str fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_export_snapshot_json(store)? }
+    fn import_snapshot_json( mut store: MemoryPandoraStore, json_payload: str, ) -> () fails { kloks_blood.pandora_contract.PandoraError } { mem_pandora_store_import_snapshot_json(mut store, json_payload)? }
+}

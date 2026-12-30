@@ -1,0 +1,171 @@
+namespace kloks_blood.provider_http
+
+/// Execute against an explicit absolute URL with optional provider-specific auth header override
+/// (used by Backblaze B2 for dynamic apiUrl/uploadUrl/downloadUrl session tokens).
+priv fn execute_url_retry_loop<T: HttpTransport, P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut client: ProviderClient<T, P>,
+    operation_id: str,
+    account_alias: str,
+    move account_id: str,
+    trace_id: str,
+    known_secret: Option<str>,
+    method: HttpMethod,
+    full_url: str,
+    headers: Vec<HttpHeader>,
+    body: Option<str>,
+    idempotency_key: Option<str>,
+    now_ms: u64,
+) -> HttpExecutionResult fails { kloks_blood.provider_contract.ProviderError } {
+    let max_attempts = if client.retry_policy.max_attempts == 0 {
+        1u64
+    } else {
+        client.retry_policy.max_attempts
+    }
+    let attempt: u64 = 0
+    let last_err: Option<kloks_blood.provider_contract.ProviderError> = .None
+
+    while attempt < max_attempts {
+        attempt += 1
+        let req_headers: Vec<HttpHeader> = Vec.new()
+        for h in headers {
+            req_headers.push(HttpHeader { name: h.name.clone(), value: h.value.clone() })
+        }
+        let req_body: Option<str> = match body {
+            .Some(b) => .Some(b.clone())
+            .None => .None
+        }
+        let req_ikey: Option<str> = match idempotency_key {
+            .Some(k) => .Some(k.clone())
+            .None => .None
+        }
+        let req = HttpRequest {
+            method: method
+            url: full_url.clone()
+            headers: move req_headers
+            body: move req_body
+            timeout_ms: client.default_timeout_ms
+            trace_id: trace_id.clone()
+            idempotency_key: move req_ikey
+        }
+
+        let send_res = try client.transport.send(req)
+        match send_res {
+            .Ok(resp) => {
+                let rl = parse_rate_limit_headers(resp.headers)
+                if resp.status_code >= 200 && resp.status_code < 300 {
+                    client.traces.push(RequestTrace {
+                        trace_id: trace_id.clone()
+                        provider_id: client.provider_id.clone()
+                        account_alias: account_alias.clone()
+                        method: method
+                        url: kloks_blood.provider_contract.sanitize_diagnostic_text(full_url, known_secret)
+                        status_code: .Some(resp.status_code)
+                        attempts: attempt
+                        latency_ms: resp.latency_ms
+                        redacted_headers: redact_headers(headers, known_secret)
+                        error_kind: .None
+                    })
+                    let op_ikey: Option<str> = match idempotency_key {
+                        .Some(k) => .Some(k.clone())
+                        .None => .None
+                    }
+                    let op_status = kloks_blood.provider_contract.OperationStatus {
+                        operation_id: operation_id.clone()
+                        provider_id: client.provider_id.clone()
+                        account_alias: account_alias.clone()
+                        state: .Succeeded
+                        attempts: attempt
+                        idempotency_key: move op_ikey
+                        trace_id: trace_id.clone()
+                        rate_limit: kloks_blood.provider_contract.RateLimitInfo {
+                            limit: rl.limit
+                            remaining: rl.remaining
+                            reset_at_ms: rl.reset_at_ms
+                            retry_after_ms: rl.retry_after_ms
+                        }
+                    }
+                    return HttpExecutionResult {
+                        response: move resp
+                        status: move op_status
+                        rate_limit: move rl
+                        account_id: account_id
+                    }
+                }
+
+                let err = normalize_http_error(
+                    client.provider_id,
+                    resp.status_code,
+                    resp.body,
+                    rl,
+                    trace_id,
+                    known_secret,
+                )
+                let should_retry = attempt < max_attempts
+                    && ((err.kind == .RateLimited && client.retry_policy.retry_on_rate_limit)
+                        || (err.kind == .ProviderUnavailable && client.retry_policy.retry_on_server_error)
+                        || (err.kind == .Timeout && client.retry_policy.retry_on_timeout))
+
+                if !should_retry {
+                    client.traces.push(RequestTrace {
+                        trace_id: trace_id.clone()
+                        provider_id: client.provider_id.clone()
+                        account_alias: account_alias.clone()
+                        method: method
+                        url: kloks_blood.provider_contract.sanitize_diagnostic_text(full_url, known_secret)
+                        status_code: .Some(resp.status_code)
+                        attempts: attempt
+                        latency_ms: resp.latency_ms
+                        redacted_headers: redact_headers(headers, known_secret)
+                        error_kind: .Some(err.kind)
+                    })
+                    fail move err
+                }
+                last_err = .Some(move err)
+            }
+            .Err(terr) => {
+                let ekind: kloks_blood.provider_contract.ProviderErrorKind = match terr {
+                    .Timeout => .Timeout
+                    _ => .NetworkFailure
+                }
+                let err = kloks_blood.provider_contract.ProviderError {
+                    kind: ekind
+                    provider_id: client.provider_id.clone()
+                    status_code: .None
+                    provider_code: .Some("transport_error")
+                    message: "Transport failure communicating with ${client.provider_id}"
+                    retryable: true
+                    retry_after_ms: .None
+                    trace_id: .Some(trace_id.clone())
+                }
+                let should_retry = attempt < max_attempts
+                    && ((ekind == .Timeout && client.retry_policy.retry_on_timeout)
+                        || (ekind == .NetworkFailure && client.retry_policy.retry_on_server_error))
+                if !should_retry {
+                    client.traces.push(RequestTrace {
+                        trace_id: trace_id.clone()
+                        provider_id: client.provider_id.clone()
+                        account_alias: account_alias.clone()
+                        method: method
+                        url: kloks_blood.provider_contract.sanitize_diagnostic_text(full_url, known_secret)
+                        status_code: .None
+                        attempts: attempt
+                        latency_ms: 0
+                        redacted_headers: redact_headers(headers, known_secret)
+                        error_kind: .Some(ekind)
+                    })
+                    fail move err
+                }
+                last_err = .Some(move err)
+            }
+        }
+    }
+
+    match last_err {
+        .Some(e) => fail move e
+        .None => fail kloks_blood.provider_contract.ProviderError.new(
+            .Unknown,
+            client.provider_id,
+            "Request failed after retries",
+        )
+    }
+}

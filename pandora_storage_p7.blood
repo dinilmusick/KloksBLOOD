@@ -1,0 +1,89 @@
+namespace kloks_blood.pandora_storage
+
+// --- Canonical Supabase / PostgreSQL Durable Schema Contract ---
+
+/// Canonical SQL DDL for deploying Pandora on Supabase/PostgreSQL.
+/// Enforces owner isolation via RLS and stores ONLY encrypted credential envelopes
+/// (never encryption key material).
+pub fn supabase_canonical_schema_ddl() -> str {
+    r#"CREATE TABLE IF NOT EXISTS public.pandora_accounts (
+    account_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    label TEXT NOT NULL,
+    status TEXT NOT NULL,
+    connection_status TEXT NOT NULL,
+    categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    auth_scheme TEXT NOT NULL,
+    header_name TEXT NOT NULL,
+    capability_refs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    external_account_id TEXT,
+    organization TEXT,
+    active_credential_id TEXT,
+    verified_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE (owner_id, provider_id, alias)
+);
+CREATE TABLE IF NOT EXISTS public.pandora_credentials (
+    credential_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES public.pandora_accounts(account_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    envelope_json JSONB NOT NULL,
+    expires_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    rotated_at_ms BIGINT,
+    revoked_at_ms BIGINT
+);
+CREATE TABLE IF NOT EXISTS public.pandora_service_principals (
+    service_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    allowed_providers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    max_grant_ttl_ms BIGINT NOT NULL,
+    active BOOLEAN NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS public.pandora_grants (
+    grant_id TEXT PRIMARY KEY,
+    credential_id TEXT NOT NULL REFERENCES public.pandora_credentials(credential_id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES public.pandora_accounts(account_id) ON DELETE CASCADE,
+    account_alias TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    service_id TEXT NOT NULL REFERENCES public.pandora_service_principals(service_id),
+    purpose TEXT NOT NULL,
+    granted_scopes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status TEXT NOT NULL,
+    issued_at_ms BIGINT NOT NULL,
+    expires_at_ms BIGINT NOT NULL,
+    revoked_at_ms BIGINT,
+    idempotency_key TEXT,
+    UNIQUE (service_id, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS public.pandora_audit_log (
+    audit_id TEXT PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    actor_service_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    provider_id TEXT,
+    account_id TEXT,
+    credential_id TEXT,
+    grant_id TEXT,
+    detail TEXT NOT NULL
+);
+ALTER TABLE public.pandora_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pandora_audit_log ENABLE ROW LEVEL SECURITY;"#
+}

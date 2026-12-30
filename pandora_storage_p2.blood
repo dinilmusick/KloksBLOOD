@@ -1,0 +1,178 @@
+namespace kloks_blood.pandora_storage
+
+impl KeyManagementService for InMemoryKms {
+    fn active_key_id(kms: InMemoryKms) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        if !kms.healthy {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "KMS is currently unhealthy",
+            )
+        }
+        if kms.fail_next_message is .Some(msg) {
+            fail kloks_blood.pandora_contract.PandoraError.new(.EncryptionFailed, msg)
+        }
+        match kms.active_id {
+            .Some(id) => id.clone()
+            .None => fail kloks_blood.pandora_contract.PandoraError.new(
+                .KeyNotFound,
+                "No active encryption key configured in KMS",
+            )
+        }
+    }
+
+    fn get_key_material(
+        kms: InMemoryKms,
+        key_id: str,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError } {
+        if !kms.healthy {
+            fail kloks_blood.pandora_contract.PandoraError.new(
+                .EncryptionFailed,
+                "KMS is currently unhealthy",
+            )
+        }
+        if kms.fail_next_message is .Some(msg) {
+            fail kloks_blood.pandora_contract.PandoraError.new(.EncryptionFailed, msg)
+        }
+        for k in kms.keys {
+            if k.key_id == key_id {
+                if k.status == .Revoked {
+                    fail kloks_blood.pandora_contract.PandoraError.new(
+                        .KeyRevoked,
+                        "Encryption key ${key_id} has been revoked",
+                    )
+                }
+                return k.material.clone()
+            }
+        }
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .KeyNotFound,
+            "Encryption key ${key_id} not found in KMS",
+        )
+    }
+
+    fn key_status(kms: InMemoryKms, key_id: str) -> kloks_blood.pandora_contract.KeyStatus {
+        for k in kms.keys {
+            if k.key_id == key_id {
+                return k.status
+            }
+        }
+        .Revoked
+    }
+
+    fn is_healthy(kms: InMemoryKms) -> bool {
+        kms.healthy && kms.active_id is .Some(_)
+    }
+}
+
+// --- Authenticated Encryption Boundary (VaultCipher) ---
+
+pub struct CipherEncryptInput {
+    pub key_id: str
+    pub key_material: str
+    pub aad: str
+    pub nonce_hex: str
+    pub plaintext: str
+}
+
+pub struct CipherDecryptInput {
+    pub key_material: str
+    pub aad: str
+    pub envelope: kloks_blood.pandora_contract.EncryptedEnvelope
+}
+
+pub trait VaultCipher {
+    fn algorithm_name(cipher: Self) -> str
+    fn encrypt(
+        cipher: Self,
+        input: CipherEncryptInput,
+    ) -> kloks_blood.pandora_contract.EncryptedEnvelope fails { kloks_blood.pandora_contract.PandoraError }
+    fn decrypt(
+        cipher: Self,
+        input: CipherDecryptInput,
+    ) -> str fails { kloks_blood.pandora_contract.PandoraError }
+}
+
+/// Pure-Blood deterministic AAD-bound authenticated cipher for sandboxed Blood execution and tests.
+/// Production deployments plug a native AES-256-GCM / ChaCha20-Poly1305 VaultCipher implementation
+/// behind the identical VaultCipher trait without changing PandoraService or persisted schema.
+@derive(Copy, Show)
+pub struct AuthenticatedStreamCipher {
+    pub fail_encrypt: bool
+    pub fail_decrypt: bool
+}
+
+pub fn AuthenticatedStreamCipher.new() -> AuthenticatedStreamCipher {
+    AuthenticatedStreamCipher {
+        fail_encrypt: false
+        fail_decrypt: false
+    }
+}
+
+priv fn hex_nibble(ch: u32) -> Option<u8> {
+    if ch >= 48u32 && ch <= 57u32 {
+        return .Some((ch - 48u32).to_u8())
+    }
+    if ch >= 97u32 && ch <= 102u32 {
+        return .Some((ch - 87u32).to_u8())
+    }
+    if ch >= 65u32 && ch <= 70u32 {
+        return .Some((ch - 55u32).to_u8())
+    }
+    .None
+}
+
+priv fn bytes_to_hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in data {
+        let hi = ((b >> 4u8) & 15u8).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push_char(std.text.Char(digits.byte(hi).to_u32()))
+        out.push_char(std.text.Char(digits.byte(lo).to_u32()))
+    }
+    out
+}
+
+priv fn hex_to_bytes(hex: str) -> Vec<u8> fails { kloks_blood.pandora_contract.PandoraError } {
+    if hex.len() % 2u64 != 0u64 {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .DecryptionFailed,
+            "Invalid hexadecimal ciphertext length",
+        )
+    }
+    let out: Vec<u8> = Vec.new()
+    let i = 0u64
+    while i < hex.len() {
+        let hi_opt = hex_nibble(hex.byte(i).to_u32())
+        let lo_opt = hex_nibble(hex.byte(i + 1u64).to_u32())
+        match hi_opt {
+            .Some(hi) => {
+                match lo_opt {
+                    .Some(lo) => out.push((hi << 4u8) | lo)
+                    .None => fail kloks_blood.pandora_contract.PandoraError.new(
+                        .DecryptionFailed,
+                        "Malformed hex character in ciphertext",
+                    )
+                }
+            }
+            .None => fail kloks_blood.pandora_contract.PandoraError.new(
+                .DecryptionFailed,
+                "Malformed hex character in ciphertext",
+            )
+        }
+        i = i + 2u64
+    }
+    move out
+}
+
+@overflow(wrap)
+priv fn keystream_byte(key_material: str, nonce_hex: str, aad: str, idx: u64) -> u8 {
+    let seed = "${key_material}|${nonce_hex}|${aad}|${idx}"
+    let hash: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    for b in std.bytes.of_str(seed) {
+        hash = (hash ^ b.to_u64()) * prime
+    }
+    let mixed = hash ^ (hash >> 32u64) ^ (hash >> 16u64)
+    (mixed & 255u64).to_u8()
+}

@@ -1,0 +1,185 @@
+namespace kloks_blood.mycelium
+
+// Mycelium Alpha: Fibers (discovery, routing, availability) and Pods (lifecycle, recovery, shutdown).
+
+pub struct MyceliumAlpha {
+    pub pods: Vec<kloks_blood.mycelium_contract.PodDescriptor>
+    pub instances: Vec<kloks_blood.mycelium_contract.ServiceInstanceDescriptor>
+    pub services: Vec<kloks_blood.mycelium_contract.ServiceManifest>
+}
+
+pub fn MyceliumAlpha.new() -> MyceliumAlpha {
+    MyceliumAlpha {
+        pods: Vec.new()
+        instances: Vec.new()
+        services: Vec.new()
+    }
+}
+
+fn find_pod_index(alpha: MyceliumAlpha, pod_id: str) -> Option<u64> {
+    for i in 0..alpha.pods.len() {
+        if alpha.pods[i].pod_id == pod_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn find_instance_index(alpha: MyceliumAlpha, instance_id: str) -> Option<u64> {
+    for i in 0..alpha.instances.len() {
+        if alpha.instances[i].instance_id == instance_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn MyceliumAlpha.register_pod(
+    mut alpha: MyceliumAlpha,
+    move pod: kloks_blood.mycelium_contract.PodDescriptor,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if pod.pod_id.trim().len() == 0u64 || pod.service_type.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    if find_pod_index(alpha, pod.pod_id) is .Some(_) {
+        fail .DuplicatePod
+    }
+    if pod.min_instances > pod.max_instances {
+        fail .InvalidPodCapacity
+    }
+    if pod.desired_instances < pod.min_instances || pod.desired_instances > pod.max_instances {
+        fail .InvalidDesiredInstances
+    }
+    alpha.pods.push(move pod)
+    ()
+}
+
+pub fn MyceliumAlpha.register_service(
+    mut alpha: MyceliumAlpha,
+    move manifest: kloks_blood.mycelium_contract.ServiceManifest,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if manifest.service_id.trim().len() == 0u64 || manifest.pod_id.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    if find_pod_index(alpha, manifest.pod_id) is .None {
+        fail .PodNotFound
+    }
+    for i in 0..alpha.services.len() {
+        if alpha.services[i].service_id == manifest.service_id {
+            fail .DuplicateService
+        }
+    }
+    alpha.services.push(move manifest)
+    ()
+}
+
+pub fn MyceliumAlpha.discover_service(
+    alpha: MyceliumAlpha,
+    service_id: str,
+) -> str fails { kloks_blood.mycelium_contract.MyceliumError } {
+    for i in 0..alpha.services.len() {
+        if alpha.services[i].service_id == service_id {
+            return alpha.services[i].pod_id.clone()
+        }
+    }
+    fail .ServiceNotFound
+}
+
+pub fn MyceliumAlpha.register_instance(
+    mut alpha: MyceliumAlpha,
+    move instance: kloks_blood.mycelium_contract.ServiceInstanceDescriptor,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if instance.instance_id.trim().len() == 0u64 || instance.pod_id.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    if find_instance_index(alpha, instance.instance_id) is .Some(_) {
+        fail .DuplicateInstance
+    }
+    let pod_idx = match find_pod_index(alpha, instance.pod_id) {
+        .Some(i) => i
+        .None => fail .PodNotFound
+    }
+    if alpha.pods[pod_idx].service_type != instance.service_type {
+        fail .InstanceNotRoutable
+    }
+    alpha.instances.push(move instance)
+    ()
+}
+
+pub fn MyceliumAlpha.set_pod_state(
+    mut alpha: MyceliumAlpha,
+    pod_id: str,
+    state: kloks_blood.mycelium_contract.PodState,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let idx = match find_pod_index(alpha, pod_id) {
+        .Some(i) => i
+        .None => fail .PodNotFound
+    }
+    alpha.pods[idx].state = state
+    ()
+}
+
+pub fn MyceliumAlpha.set_instance_state(
+    mut alpha: MyceliumAlpha,
+    instance_id: str,
+    state: kloks_blood.mycelium_contract.ServiceInstanceState,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let idx = match find_instance_index(alpha, instance_id) {
+        .Some(i) => i
+        .None => fail .InstanceNotFound
+    }
+    alpha.instances[idx].state = state
+    ()
+}
+
+pub fn MyceliumAlpha.route(
+    mut alpha: MyceliumAlpha,
+    service_type: str,
+) -> kloks_blood.mycelium_contract.FiberRoute fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if service_type.trim().len() == 0u64 {
+        fail .EmptyIdentifier
+    }
+    let selected: Option<u64> = .None
+    for i in 0..alpha.instances.len() {
+        let pod_idx = match find_pod_index(alpha, alpha.instances[i].pod_id) {
+            .Some(p) => p
+            .None => continue
+        }
+        if alpha.pods[pod_idx].state != .Ready || alpha.instances[i].state != .Ready {
+            continue
+        }
+        if alpha.instances[i].service_type != service_type || alpha.instances[i].in_flight >= alpha.instances[i].capacity {
+            continue
+        }
+        selected = match selected {
+            .Some(best) => if alpha.instances[i].in_flight < alpha.instances[best].in_flight { .Some(i) } else { .Some(best) }
+            .None => .Some(i)
+        }
+    }
+    let idx = match selected {
+        .Some(i) => i
+        .None => fail kloks_blood.mycelium_scaling.classify_unavailability(alpha, service_type)
+    }
+    alpha.instances[idx].in_flight += 1u64
+    kloks_blood.mycelium_contract.FiberRoute {
+        service_type: alpha.instances[idx].service_type.clone()
+        pod_id: alpha.instances[idx].pod_id.clone()
+        instance_id: alpha.instances[idx].instance_id.clone()
+        in_flight_after_route: alpha.instances[idx].in_flight
+    }
+}
+
+pub fn MyceliumAlpha.release(
+    mut alpha: MyceliumAlpha,
+    instance_id: str,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let idx = match find_instance_index(alpha, instance_id) {
+        .Some(i) => i
+        .None => fail .InstanceNotFound
+    }
+    if alpha.instances[idx].in_flight == 0u64 {
+        fail .InFlightUnderflow
+    }
+    alpha.instances[idx].in_flight -= 1u64
+    ()
+}

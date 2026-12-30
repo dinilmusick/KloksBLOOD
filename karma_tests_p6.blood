@@ -1,0 +1,95 @@
+namespace kloks_blood.karma_tests
+
+test "karma contract tests for all 6 adapter families and hard policy restrictions" {
+    let now = 40000u64
+    let disp = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(MockExternalAdapter.new())
+    let engine = setup_karma_engine(move disp, now)?
+
+    // Reject GitHub Codespaces registration
+    let cs_err = try {
+        engine.register_resource(make_resource("res-cs", "github_codespaces", "CS_1", .CloudSandbox, true, 5u64, 0.99f64, false, false))?
+        false
+    } catch {
+        e => e.code == .PolicyViolation
+    }
+    assert cs_err
+
+    // Register representatives of all remaining adapter families
+    engine.register_resource(make_resource("res-atax", "atax_remote", "ATAX_NATIVE_1", .AtaxRemoteNative, true, 10u64, 0.90f64, false, false))?
+    engine.register_resource(make_resource("res-day", "daytona", "DAYTONA_MAIN", .CloudSandbox, true, 10u64, 0.90f64, false, false))?
+    engine.register_resource(make_resource("res-ci", "circleci", "CIRCLE_MAIN", .NonRepoCi, true, 10u64, 0.90f64, false, false))?
+    engine.register_resource(make_resource("res-gitea", "gitea_actions", "GITEA_MAIN", .RepoHostedCi, true, 10u64, 0.90f64, true, false))?
+    engine.register_resource(make_resource("res-render", "render", "RENDER_MAIN", .PersistentHosting, true, 10u64, 0.90f64, false, false))?
+    engine.register_resource(make_resource("res-fmrl", "fmrl", "FMRL_EXPLICIT_1", .PersistentHosting, true, 10u64, 0.95f64, false, false))?
+
+    // 1. AtaxRemoteNative
+    let s1 = base_submission("owner-1")
+    s1.routing.preferred_family = .Some(.AtaxRemoteNative)
+    let r1 = engine.submit_workload(s1, now)?
+    assert r1.status == .Succeeded && r1.routing.adapter_family == .AtaxRemoteNative
+
+    // 2. CloudSandbox
+    let s2 = base_submission("owner-1")
+    s2.routing.preferred_family = .Some(.CloudSandbox)
+    let r2 = engine.submit_workload(s2, now + 10u64)?
+    assert r2.status == .Succeeded && r2.routing.adapter_family == .CloudSandbox
+
+    // 3. NonRepoCi
+    let s3 = base_submission("owner-1")
+    s3.routing.preferred_family = .Some(.NonRepoCi)
+    let r3 = engine.submit_workload(s3, now + 20u64)?
+    assert r3.status == .Succeeded && r3.routing.adapter_family == .NonRepoCi
+
+    // 4. RepoHostedCi (blocked when repo_scoped=false, allowed when repo_scoped=true)
+    let s4_bad = base_submission("owner-1")
+    s4_bad.routing.preferred_provider = .Some("gitea_actions")
+    let repo_blocked = try {
+        let _ = engine.submit_workload(s4_bad, now + 30u64)?
+        false
+    } catch {
+        e => e.code == .PolicyViolation
+    }
+    assert repo_blocked
+
+    let s4_ok = base_submission("owner-1")
+    s4_ok.resources.repo_scoped = true
+    s4_ok.routing.preferred_provider = .Some("gitea_actions")
+    let r4 = engine.submit_workload(s4_ok, now + 35u64)?
+    assert r4.status == .Succeeded && r4.routing.adapter_family == .RepoHostedCi
+
+    // 5. PersistentHosting (Render)
+    let s5 = base_submission("owner-1")
+    s5.routing.preferred_provider = .Some("render")
+    let r5 = engine.submit_workload(s5, now + 40u64)?
+    assert r5.status == .Succeeded && r5.routing.adapter_family == .PersistentHosting
+
+    // 6. FMRL blocked without explicit approval + account choice, allowed when both set
+    let fmrl_blocked = try {
+        let s6 = base_submission("owner-1")
+        s6.routing.preferred_provider = .Some("fmrl")
+        let _ = engine.submit_workload(s6, now + 50u64)?
+        false
+    } catch {
+        e => e.code == .PolicyViolation
+    }
+    assert fmrl_blocked
+
+    let s6_ok = base_submission("owner-1")
+    s6_ok.routing.preferred_provider = .Some("fmrl")
+    s6_ok.routing.fmrl_explicit_approved = true
+    s6_ok.routing.fmrl_account_alias = .Some("FMRL_EXPLICIT_1")
+    let r6 = engine.submit_workload(s6_ok, now + 55u64)?
+    assert r6.status == .Succeeded && r6.routing.provider == "fmrl"
+
+    // 7. Supabase heavy compute rejected
+    let sb_blocked = try {
+        let s7 = base_submission("owner-1")
+        s7.routing.preferred_provider = .Some("supabase")
+        s7.resources.lightweight_edge = false
+        let _ = engine.submit_workload(s7, now + 60u64)?
+        false
+    } catch {
+        e => e.code == .PolicyViolation
+    }
+    assert sb_blocked
+}

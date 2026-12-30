@@ -1,0 +1,168 @@
+namespace kloks_blood.karma_engine
+
+pub fn KarmaEngine.worker_claim_and_execute<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    worker_id: str,
+    now_ms: u64,
+) -> Option<kloks_blood.karma_contract.KarmaExecutionResult> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let widx = for i in 0..engine.workers.len() {
+        if engine.workers[i].worker_id == worker_id {
+            break Option<u64>.Some(i)
+        }
+    } else {
+        .None
+    }
+    let worker_idx = match widx {
+        .Some(idx) => idx
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(.WorkerUnavailable, "Worker ${worker_id} is not registered", false)
+    }
+    if !engine.workers[worker_idx].healthy || engine.workers[worker_idx].active_jobs >= engine.workers[worker_idx].max_concurrency {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(.WorkerUnavailable, "Worker ${worker_id} is unhealthy or at capacity", true)
+    }
+
+    let pending = engine.store.list_pending_events()?
+    let chosen_evt_opt: Option<kloks_blood.karma_contract.KarmaQueueEvent> = .None
+    for i in 0..pending.len() {
+        if worker_can_handle(engine.workers[worker_idx], pending[i].provider, pending[i].adapter_family) {
+            chosen_evt_opt = .Some(kloks_blood.karma_storage.clone_queue_event(pending[i]))
+            break
+        }
+    }
+
+    let evt = match chosen_evt_opt {
+        .Some(e) => e
+        .None => return .None
+    }
+
+    // Claim queue event & reserve worker slot
+    evt.status = .Claimed
+    evt.claimed_by_worker = .Some(worker_id.clone())
+    evt.lease_expires_at_ms = now_ms + engine.worker_lease_ms
+    evt.attempt = evt.attempt + 1u64
+    evt.updated_at_ms = now_ms
+    engine.store.update_event(evt)?
+    engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs + 1u64
+
+    let rec = match engine.store.get_execution(evt.execution_id)? {
+        .Some(r) => r
+        .None => {
+            engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs - 1u64
+            fail kloks_blood.karma_contract.KarmaEngineError.new(.ExecutionNotFound, "Execution ${evt.execution_id} missing from store", false)
+        }
+    }
+
+    // Check if already cancelled or terminal
+    if rec.status.is_terminal() {
+        evt.status = .Completed
+        evt.updated_at_ms = now_ms
+        engine.store.update_event(evt)?
+        engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs - 1u64
+        return .Some(build_result(engine, rec)?)
+    }
+
+    // Check timeout before dispatch
+    if now_ms >= rec.timeout_at_ms {
+        transition_record_status(mut rec, .TimedOut, now_ms)?
+        rec.error_code = .Some(.Timeout)
+        rec.error_message = .Some("Execution timed out before dispatch")
+        engine.store.save_execution(rec)?
+        evt.status = .DeadLetter
+        evt.updated_at_ms = now_ms
+        engine.store.update_event(evt)?
+        revoke_grant_quiet(mut engine, rec.owner_id, rec.grant_id, now_ms)
+        engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs - 1u64
+        return .Some(build_result(engine, rec)?)
+    }
+
+    // Transition Queued -> Preparing
+    transition_record_status(mut rec, .Preparing, now_ms)?
+    rec.attempt_count = evt.attempt
+    rec.worker_id = .Some(worker_id.clone())
+    engine.store.save_execution(rec)?
+
+    // Resolve single-grant resolver from Pandora (never bulk vault access)
+    let auth_ctx = kloks_blood.pandora_contract.ServiceAuthContext {
+        service_id: engine.karma_service_id.clone()
+        owner_id: rec.owner_id.clone()
+        auth_token: engine.karma_pandora_token.clone()
+    }
+    let resolver_res = try {
+        Option<kloks_blood.pandora_service.PandoraSingleGrantResolver>.Some(
+            engine.pandora.resolver_for_grant(auth_ctx, rec.grant_id, now_ms)?
+        )
+    } catch {
+        pe => {
+            let kerr = map_pandora_error(rec.routing.provider, pe)
+            transition_record_status(mut rec, .Failed, now_ms)?
+            rec.error_code = .Some(kerr.code)
+            rec.error_message = .Some(kerr.message.clone())
+            engine.store.save_execution(rec)?
+            evt.status = .DeadLetter
+            evt.updated_at_ms = now_ms
+            engine.store.update_event(evt)?
+            engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs - 1u64
+            record_audit(
+                mut engine,
+                rec.execution_id,
+                rec.owner_id,
+                worker_id,
+                "workload.grant_resolution",
+                "failed",
+                .Some(rec.routing.provider.clone()),
+                kerr.message,
+                now_ms,
+            )?
+            return .Some(build_result(engine, rec)?)
+        }
+    }
+
+    let resolver = match resolver_res {
+        .Some(r) => move r
+        .None => {
+            engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs - 1u64
+            fail kloks_blood.karma_contract.KarmaEngineError.new(.ExpiredOrRevokedGrant, "Failed to resolve scoped grant", false)
+        }
+    }
+
+    let pidx = match find_payload_idx(engine, rec.execution_id) {
+        .Some(i) => i
+        .None => {
+            engine.workers[worker_idx].active_jobs = engine.workers[worker_idx].active_jobs - 1u64
+            fail kloks_blood.karma_contract.KarmaEngineError.new(.PersistenceFailure, "Execution payload missing for ${rec.execution_id}", false)
+        }
+    }
+    let payload = engine.payloads[pidx]
+
+    let dispatch_req = kloks_blood.karma_adapters.KarmaDispatchRequest {
+        execution_id: rec.execution_id.clone()
+        owner_id: rec.owner_id.clone()
+        provider: rec.routing.provider.clone()
+        account_alias: rec.routing.account_alias.clone()
+        adapter_id: rec.routing.adapter_id.clone()
+        adapter_family: rec.routing.adapter_family
+        grant_id: rec.grant_id.clone()
+        workload_kind: payload.workload_kind
+        runtime: payload.runtime.clone()
+        entrypoint: payload.entrypoint.clone()
+        source_code: clone_opt_str(payload.source_code)
+        repo_scoped: payload.repo_scoped
+        lightweight_edge: payload.lightweight_edge
+        repo_owner: clone_opt_str(payload.repo_owner)
+        repo_name: clone_opt_str(payload.repo_name)
+        git_ref: clone_opt_str(payload.git_ref)
+        workflow_id: clone_opt_str(payload.workflow_id)
+        project_ref: clone_opt_str(payload.project_ref)
+        timeout_ms: payload.timeout_ms
+        now_ms: now_ms
+    }
+
+    dispatch_and_finalize_claimed(
+        mut engine, worker_id, worker_idx, move rec, move evt, payload, dispatch_req, move resolver, now_ms,
+    )?
+}

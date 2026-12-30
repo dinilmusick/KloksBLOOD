@@ -1,0 +1,167 @@
+namespace kloks_blood.karma_storage
+
+priv fn mem_karma_store_list_audits(
+    store: InMemoryKarmaStore,
+    owner_id: str,
+) -> Vec<kloks_blood.karma_contract.KarmaAuditEntry> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if store.fail_reads {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Injected read failure listing audit logs",
+            true,
+        )
+    }
+    let out: Vec<kloks_blood.karma_contract.KarmaAuditEntry> = Vec.new()
+    for i in 0..store.audits.len() {
+        if store.audits[i].owner_id == owner_id {
+            out.push(clone_audit_entry(store.audits[i]))
+        }
+    }
+    move out
+}
+
+impl KarmaStore for InMemoryKarmaStore {
+    fn save_execution( mut store: Self, record: kloks_blood.karma_contract.KarmaExecutionRecord, ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_save_execution(mut store, record)? }
+    fn get_execution( store: Self, execution_id: str, ) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_get_execution(store, execution_id)? }
+    fn find_by_idempotency( store: Self, owner_id: str, idempotency_key: str, ) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_find_by_idempotency(store, owner_id, idempotency_key)? }
+    fn list_executions_by_owner( store: Self, owner_id: str, ) -> Vec<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_list_executions_by_owner(store, owner_id)? }
+    fn count_executions(store: Self) -> u64 fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_count_executions(store)? }
+    fn append_log( mut store: Self, entry: kloks_blood.karma_contract.KarmaLogEntry, ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_append_log(mut store, entry)? }
+    fn list_logs( store: Self, execution_id: str, ) -> Vec<kloks_blood.karma_contract.KarmaLogEntry> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_list_logs(store, execution_id)? }
+    fn save_artifact( mut store: Self, artifact: kloks_blood.karma_contract.KarmaArtifactRecord, ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_save_artifact(mut store, artifact)? }
+    fn list_artifacts( store: Self, execution_id: str, ) -> Vec<kloks_blood.karma_contract.KarmaArtifactRecord> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_list_artifacts(store, execution_id)? }
+    fn enqueue_event( mut store: Self, event: kloks_blood.karma_contract.KarmaQueueEvent, ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_enqueue_event(mut store, event)? }
+    fn get_event_for_execution( store: Self, execution_id: str, ) -> Option<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_get_event_for_execution(store, execution_id)? }
+    fn update_event( mut store: Self, event: kloks_blood.karma_contract.KarmaQueueEvent, ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_update_event(mut store, event)? }
+    fn list_pending_events( store: Self, ) -> Vec<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_list_pending_events(store)? }
+    fn list_claimed_events( store: Self, ) -> Vec<kloks_blood.karma_contract.KarmaQueueEvent> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_list_claimed_events(store)? }
+    fn append_audit( mut store: Self, entry: kloks_blood.karma_contract.KarmaAuditEntry, ) -> () fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_append_audit(mut store, entry)? }
+    fn list_audits( store: Self, owner_id: str, ) -> Vec<kloks_blood.karma_contract.KarmaAuditEntry> fails { kloks_blood.karma_contract.KarmaEngineError } { mem_karma_store_list_audits(store, owner_id)? }
+}
+
+@derive(Show, std.Json)
+pub struct SupabaseKarmaRow {
+    pub execution_id: str
+    pub owner_id: str
+    pub status: str
+    pub payload_json: str
+}
+
+pub struct SupabaseKarmaPersistenceClient<T: kloks_blood.provider_http.HttpTransport> {
+    pub rest_base_url: str
+    pub service_api_key: str
+    pub transport: T
+}
+
+pub fn SupabaseKarmaPersistenceClient.new<T: kloks_blood.provider_http.HttpTransport>(
+    rest_base_url: str,
+    service_api_key: str,
+    move transport: T,
+) -> SupabaseKarmaPersistenceClient<T> {
+    SupabaseKarmaPersistenceClient {
+        rest_base_url: rest_base_url.clone()
+        service_api_key: service_api_key.clone()
+        transport: move transport
+    }
+}
+
+fn supabase_headers(api_key: str) -> Vec<kloks_blood.provider_http.HttpHeader> {
+    let hdrs: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    hdrs.push(kloks_blood.provider_http.HttpHeader { name: "apikey", value: api_key.clone() })
+    hdrs.push(kloks_blood.provider_http.HttpHeader { name: "Authorization", value: "Bearer ${api_key}" })
+    hdrs.push(kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "application/json" })
+    hdrs.push(kloks_blood.provider_http.HttpHeader { name: "Prefer", value: "resolution=merge-duplicates" })
+    move hdrs
+}
+
+pub fn SupabaseKarmaPersistenceClient.upsert_execution<T: kloks_blood.provider_http.HttpTransport>(
+    mut client: SupabaseKarmaPersistenceClient<T>,
+    record: kloks_blood.karma_contract.KarmaExecutionRecord,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let row = SupabaseKarmaRow {
+        execution_id: record.execution_id.clone()
+        owner_id: record.owner_id.clone()
+        status: "${record.status}"
+        payload_json: std.json.encode(record)
+    }
+    let req = kloks_blood.provider_http.HttpRequest {
+        method: .Post
+        url: "${client.rest_base_url}/rest/v1/karma_executions"
+        headers: supabase_headers(client.service_api_key)
+        body: .Some(std.json.encode(row))
+        timeout_ms: 15000u64
+        trace_id: "karma-sb-upsert-${record.execution_id}"
+        idempotency_key: .Some("upsert-${record.execution_id}-${record.updated_at_ms}")
+    }
+    let resp = try {
+        client.transport.send(req)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Supabase REST transport error upserting Karma execution record",
+            true,
+        )
+    }
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Supabase REST rejected Karma execution upsert with status ${resp.status_code}",
+            resp.status_code >= 500u64,
+        )
+    }
+    ()
+}
+
+pub fn SupabaseKarmaPersistenceClient.fetch_execution<T: kloks_blood.provider_http.HttpTransport>(
+    mut client: SupabaseKarmaPersistenceClient<T>,
+    execution_id: str,
+) -> Option<kloks_blood.karma_contract.KarmaExecutionRecord> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let enc = kloks_blood.provider_http.url_encode_segment(execution_id)
+    let req = kloks_blood.provider_http.HttpRequest {
+        method: .Get
+        url: "${client.rest_base_url}/rest/v1/karma_executions?execution_id=eq.${enc}&select=execution_id,owner_id,status,payload_json"
+        headers: supabase_headers(client.service_api_key)
+        body: .None
+        timeout_ms: 15000u64
+        trace_id: "karma-sb-fetch-${execution_id}"
+        idempotency_key: .None
+    }
+    let resp = try {
+        client.transport.send(req)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Supabase REST transport error fetching Karma execution record",
+            true,
+        )
+    }
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Supabase REST error fetching Karma execution record (${resp.status_code})",
+            resp.status_code >= 500u64,
+        )
+    }
+    let rows = try {
+        std.json.decode<Vec<SupabaseKarmaRow>>(resp.body)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Failed to decode Supabase Karma execution row",
+            false,
+        )
+    }
+    if rows.len() == 0u64 {
+        return .None
+    }
+    let rec = try {
+        std.json.decode<kloks_blood.karma_contract.KarmaExecutionRecord>(rows[0u64].payload_json)?
+    } catch {
+        _ => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .PersistenceFailure,
+            "Failed to decode KarmaExecutionRecord payload from Supabase row",
+            false,
+        )
+    }
+    .Some(move rec)
+}

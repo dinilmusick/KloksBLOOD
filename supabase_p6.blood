@@ -1,0 +1,158 @@
+namespace kloks_blood.supabase
+
+// --- Storage Management (Management API, distinct from Storage Object Data API) ---
+
+pub fn SupabaseService.get_storage_config<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabaseStorageConfig> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.get_storage_config",
+        account_alias,
+        scopes_one("storage:read"),
+        .Get,
+        "/projects/$project_ref/config/storage",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabaseStorageConfig>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.list_storage_buckets<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseStorageBucket>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_storage_buckets",
+        account_alias,
+        scopes_one("storage:read"),
+        .Get,
+        "/projects/$project_ref/storage/buckets",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseStorageBucket>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+// --- Branching ---
+
+pub fn SupabaseService.list_branches<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseBranch>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_branches",
+        account_alias,
+        scopes_one("branches:read"),
+        .Get,
+        "/projects/$project_ref/branches",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseBranch>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.create_branch<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    input: CreateSupabaseBranchInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabaseBranch> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "supabase.create_branch",
+        account_alias,
+        scopes_one("branches:write"),
+        .Post,
+        "/projects/$project_ref/branches",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabaseBranch>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.delete_branch<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    branch_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.delete_branch",
+        account_alias,
+        scopes_one("branches:write"),
+        .Delete,
+        "/branches/$branch_id",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}

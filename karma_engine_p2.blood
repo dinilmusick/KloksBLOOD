@@ -1,0 +1,146 @@
+namespace kloks_blood.karma_engine
+
+pub fn KarmaEngine.register_worker<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    move worker: kloks_blood.karma_contract.KarmaWorkerDescriptor,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if worker.worker_id.trim().len() == 0u64 || worker.max_concurrency == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Worker descriptor requires non-empty worker_id and max_concurrency > 0",
+            false,
+        )
+    }
+    engine.workers.push(move worker)
+    ()
+}
+
+pub fn KarmaEngine.register_caller<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    move policy: kloks_blood.karma_contract.KarmaCallerPolicy,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if policy.service_id.trim().len() == 0u64 || policy.auth_token.trim().len() == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Caller policy requires service_id and auth_token",
+            false,
+        )
+    }
+    engine.caller_policies.push(move policy)
+    ()
+}
+
+// ---------------------------------------------------------------------------
+// 5. Internal Helpers (Auth, Compatibility, Lifecycle, Pandora Mapping)
+// ---------------------------------------------------------------------------
+
+priv fn next_id<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    prefix: str,
+) -> str {
+    engine.seq_counter = engine.seq_counter + 1u64
+    "${prefix}-${engine.seq_counter}"
+}
+
+priv fn str_vec_contains(vs: Vec<str>, target: str) -> bool {
+    for i in 0..vs.len() {
+        if vs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn kind_vec_contains(
+    vs: Vec<kloks_blood.karma.KarmaWorkloadKind>,
+    target: kloks_blood.karma.KarmaWorkloadKind,
+) -> bool {
+    for i in 0..vs.len() {
+        if vs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn family_vec_contains(
+    vs: Vec<kloks_blood.karma.KarmaAdapterFamily>,
+    target: kloks_blood.karma.KarmaAdapterFamily,
+) -> bool {
+    for i in 0..vs.len() {
+        if vs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn authenticate_caller<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    engine: KarmaEngine<S, PS, PK, PC, D>,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+    effective_timeout_ms: u64,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    for i in 0..engine.caller_policies.len() {
+        let p = engine.caller_policies[i]
+        if p.service_id == sub.auth.service_id {
+            if !p.enabled || p.auth_token != sub.auth.auth_token {
+                fail kloks_blood.karma_contract.KarmaEngineError.new(
+                    .UnauthorizedCaller,
+                    "Caller authentication failed for service ${sub.auth.service_id}",
+                    false,
+                )
+            }
+            if p.allowed_owners.len() > 0u64 && !str_vec_contains(p.allowed_owners, sub.auth.owner_id) {
+                fail kloks_blood.karma_contract.KarmaEngineError.new(
+                    .OwnerAccessDenied,
+                    "Caller ${sub.auth.service_id} is not authorized to submit workloads for owner ${sub.auth.owner_id}",
+                    false,
+                )
+            }
+            if p.allowed_kinds.len() > 0u64 && !kind_vec_contains(p.allowed_kinds, sub.workload_kind) {
+                fail kloks_blood.karma_contract.KarmaEngineError.new(
+                    .UnauthorizedCaller,
+                    "Caller ${sub.auth.service_id} is not authorized for workload kind ${sub.workload_kind}",
+                    false,
+                )
+            }
+            if p.max_timeout_ms > 0u64 && effective_timeout_ms > p.max_timeout_ms {
+                fail kloks_blood.karma_contract.KarmaEngineError.new(
+                    .PolicyViolation,
+                    "Requested timeout exceeds caller policy maximum",
+                    false,
+                )
+            }
+            return ()
+        }
+    }
+    fail kloks_blood.karma_contract.KarmaEngineError.new(
+        .UnauthorizedCaller,
+        "Unknown caller service ${sub.auth.service_id}",
+        false,
+    )
+}

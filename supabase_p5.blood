@@ -1,0 +1,157 @@
+namespace kloks_blood.supabase
+
+pub fn SupabaseService.list_migrations<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseMigration>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_migrations",
+        account_alias,
+        scopes_one("database:read"),
+        .Get,
+        "/projects/$project_ref/database/migrations",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseMigration>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.get_postgres_config<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabasePostgresConfig> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.get_postgres_config",
+        account_alias,
+        scopes_one("database:read"),
+        .Get,
+        "/projects/$project_ref/config/database/postgres",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabasePostgresConfig>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+// --- Edge Functions ---
+
+pub fn SupabaseService.list_edge_functions<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseEdgeFunction>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_edge_functions",
+        account_alias,
+        scopes_one("functions:read"),
+        .Get,
+        "/projects/$project_ref/functions",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<SupabaseEdgeFunction>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.deploy_edge_function<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    input: DeployEdgeFunctionInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabaseEdgeFunction> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "supabase.deploy_edge_function",
+        account_alias,
+        scopes_one("functions:write"),
+        .Post,
+        "/projects/$project_ref/functions",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabaseEdgeFunction>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.delete_edge_function<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    slug: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.OperationStatus fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.delete_edge_function",
+        account_alias,
+        scopes_one("functions:write"),
+        .Delete,
+        "/projects/$project_ref/functions/$slug",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    move exec.status
+}

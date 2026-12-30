@@ -1,0 +1,171 @@
+namespace kloks_blood.gravity
+
+pub fn compute_yangz_probabilities(
+    items: Vec<MagniScoredItem>,
+    inverse: bool,
+    norm: YangZNormConfig,
+) -> Vec<YangZProbabilityEntry> {
+    let entries: Vec<YangZProbabilityEntry> = Vec.new()
+    if items.len() == 0u64 {
+        return move entries
+    }
+
+    let weights: Vec<f64> = Vec.new()
+    match norm.strategy {
+        .Softmax => {
+            let max_logit = -1000000000.0f64
+            let logits: Vec<f64> = Vec.new()
+            for i in 0..items.len() {
+                let signed = if inverse { 0.0f64 - items[i].score } else { items[i].score }
+                let logit = signed / norm.temperature
+                if logit > max_logit {
+                    max_logit = logit
+                }
+                logits.push(logit)
+            }
+            for i in 0..logits.len() {
+                weights.push(std.f64.exp(logits[i] - max_logit))
+            }
+        }
+        .Epsilon => {
+            for i in 0..items.len() {
+                let s = if items[i].score < 0.0f64 { 0.0f64 } else { items[i].score }
+                let w = if inverse {
+                    1.0f64 / (s + norm.epsilon)
+                } else {
+                    if s > norm.epsilon { s } else { norm.epsilon }
+                }
+                weights.push(w)
+            }
+        }
+    }
+
+    let total = 0.0f64
+    for i in 0..weights.len() {
+        total = total + weights[i]
+    }
+
+    for i in 0..items.len() {
+        let prob = if total > 0.0f64 {
+            weights[i] / total
+        } else {
+            1.0f64 / items.len().to_f64()
+        }
+        entries.push(YangZProbabilityEntry {
+            id: items[i].id.clone()
+            score: items[i].score
+            weight: weights[i]
+            probability: prob
+        })
+    }
+    move entries
+}
+
+pub fn YangZRouter.select(
+    mut router: YangZRouter,
+    items: Vec<MagniScoredItem>,
+    sample_unit: f64,
+) -> YangZSelectionResult {
+    let empty_probs: Vec<YangZProbabilityEntry> = Vec.new()
+    if items.len() == 0u64 {
+        return YangZSelectionResult {
+            mode: router.mode
+            selected: .None
+            probabilities: move empty_probs
+            round_robin_index: .None
+        }
+    }
+
+    match router.mode {
+        .HighestScore => {
+            let best_idx = 0u64
+            for i in 1..items.len() {
+                if items[i].score > items[best_idx].score {
+                    best_idx = i
+                }
+            }
+            YangZSelectionResult {
+                mode: .HighestScore
+                selected: .Some(MagniScoredItem { id: items[best_idx].id.clone(), score: items[best_idx].score })
+                probabilities: move empty_probs
+                round_robin_index: .None
+            }
+        }
+        .LowestScore => {
+            let best_idx = 0u64
+            for i in 1..items.len() {
+                if items[i].score < items[best_idx].score {
+                    best_idx = i
+                }
+            }
+            YangZSelectionResult {
+                mode: .LowestScore
+                selected: .Some(MagniScoredItem { id: items[best_idx].id.clone(), score: items[best_idx].score })
+                probabilities: move empty_probs
+                round_robin_index: .None
+            }
+        }
+        .RoundRobin => {
+            let idx = router.rr_cursor % items.len()
+            router.rr_cursor = router.rr_cursor + 1u64
+            YangZSelectionResult {
+                mode: .RoundRobin
+                selected: .Some(MagniScoredItem { id: items[idx].id.clone(), score: items[idx].score })
+                probabilities: move empty_probs
+                round_robin_index: .Some(idx)
+            }
+        }
+        .ProbabilityProportional => {
+            let probs = compute_yangz_probabilities(items, false, router.norm)
+            let clamped = if sample_unit < 0.0f64 {
+                0.0f64
+            } else if sample_unit >= 1.0f64 {
+                0.999999999f64
+            } else {
+                sample_unit
+            }
+            let cumulative = 0.0f64
+            let chosen = probs.len() - 1u64
+            for i in 0..probs.len() {
+                cumulative = cumulative + probs[i].probability
+                if clamped < cumulative {
+                    chosen = i
+                    break
+                }
+            }
+            let picked = MagniScoredItem { id: probs[chosen].id.clone(), score: probs[chosen].score }
+            YangZSelectionResult {
+                mode: .ProbabilityProportional
+                selected: .Some(move picked)
+                probabilities: move probs
+                round_robin_index: .None
+            }
+        }
+        .ProbabilityInverse => {
+            let probs = compute_yangz_probabilities(items, true, router.norm)
+            let clamped = if sample_unit < 0.0f64 {
+                0.0f64
+            } else if sample_unit >= 1.0f64 {
+                0.999999999f64
+            } else {
+                sample_unit
+            }
+            let cumulative = 0.0f64
+            let chosen = probs.len() - 1u64
+            for i in 0..probs.len() {
+                cumulative = cumulative + probs[i].probability
+                if clamped < cumulative {
+                    chosen = i
+                    break
+                }
+            }
+            let picked = MagniScoredItem { id: probs[chosen].id.clone(), score: probs[chosen].score }
+            YangZSelectionResult {
+                mode: .ProbabilityInverse
+                selected: .Some(move picked)
+                probabilities: move probs
+                round_robin_index: .None
+            }
+        }
+    }
+}

@@ -1,0 +1,151 @@
+namespace kloks_blood.neon
+
+pub fn NeonService.create_endpoint<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    input: CreateEndpointBody,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<NeonEndpoint> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(CreateEndpointRequest { endpoint: input.clone() })
+    let exec = svc.client.execute(
+        "neon.create_endpoint",
+        account_alias,
+        scopes_one("neon:write"),
+        .Post,
+        "/projects/$project_id/endpoints",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonEndpointEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.endpoint
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn NeonService.update_endpoint_compute<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    endpoint_id: str,
+    compute: UpdateComputeBody,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<NeonEndpoint> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(UpdateComputeRequest { endpoint: compute })
+    let exec = svc.client.execute(
+        "neon.update_endpoint_compute",
+        account_alias,
+        scopes_one("neon:write"),
+        .Patch,
+        "/projects/$project_id/endpoints/$endpoint_id",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonEndpointEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.endpoint
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+/// Retrieves PostgreSQL connection metadata via the Neon Management API,
+/// returning a password-redacted URI so credentials are never leaked in diagnostics.
+pub fn NeonService.get_connection_metadata<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    branch_id: str,
+    database_name: str,
+    role_name: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<NeonConnectionMetadata> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_db = kloks_blood.provider_http.url_encode_segment(database_name)
+    let enc_role = kloks_blood.provider_http.url_encode_segment(role_name)
+    let exec = svc.client.execute(
+        "neon.get_connection_metadata",
+        account_alias,
+        scopes_one("neon:read"),
+        .Get,
+        "/projects/$project_id/connection_uri?branch_id=$branch_id&database_name=$enc_db&role_name=$enc_role",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonConnectionUriEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let safe_uri = redact_postgres_uri(env.uri)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: NeonConnectionMetadata {
+            project_id: project_id.clone()
+            branch_id: branch_id.clone()
+            database_name: database_name.clone()
+            role_name: role_name.clone()
+            access_plane: .DirectPostgresWire
+            redacted_uri: move safe_uri
+            ssl_required: true
+        }
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn NeonService.list_databases<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: NeonService<T, P>,
+    account_alias: str,
+    project_id: str,
+    branch_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<NeonDatabase>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "neon.list_databases",
+        account_alias,
+        scopes_one("neon:read"),
+        .Get,
+        "/projects/$project_id/branches/$branch_id/databases",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = kloks_blood.provider_http.decode_json<NeonDatabasesEnvelope>(
+        NEON_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.databases
+        status: move exec.status
+        page_info: .None
+    }
+}

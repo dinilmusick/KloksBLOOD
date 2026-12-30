@@ -1,0 +1,141 @@
+namespace kloks_blood.github
+
+pub fn GitHubService.get_repository<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubRepository> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "github.get_repository",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        "/repos/$owner/$repo",
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubRepository>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitHubService.create_repository<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    input: CreateRepositoryInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubRepository> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "github.create_repository",
+        account_alias,
+        scopes_one("repo"),
+        .Post,
+        "/user/repos",
+        github_headers(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubRepository>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn GitHubService.list_branches<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<GitHubBranch>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/repos/$owner/$repo/branches",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "github.list_branches",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        path,
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<Vec<GitHubBranch>>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let pi = build_page_info(exec.response.headers, page, .None)
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .Some(move pi)
+    }
+}
+
+pub fn GitHubService.get_branch<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: GitHubService<T, P>,
+    account_alias: str,
+    owner: str,
+    repo: str,
+    branch: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<GitHubBranch> fails { kloks_blood.provider_contract.ProviderError } {
+    let enc_branch = kloks_blood.provider_http.url_encode_segment(branch)
+    let exec = svc.client.execute(
+        "github.get_branch",
+        account_alias,
+        scopes_one("repo"),
+        .Get,
+        "/repos/$owner/$repo/branches/$enc_branch",
+        github_headers(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<GitHubBranch>(
+        GITHUB_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}

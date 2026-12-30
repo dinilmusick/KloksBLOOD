@@ -1,0 +1,36 @@
+namespace kloks_blood.provider_contract_tests
+
+test "multi-account selection isolates credentials per account" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move make_grant("github", "acct-alpha", "tok_alpha_111", .BearerToken, "Authorization", ["read:user", "repo"], .None))
+    pandora.register_grant(move make_grant("github", "acct-beta", "tok_beta_222", .BearerToken, "Authorization", ["read:user", "repo"], .None))
+
+    transport.enqueue_json(200u64, "{\"login\":\"alpha\",\"id\":1,\"name\":\"Alpha\"}")
+    transport.enqueue_json(200u64, "{\"login\":\"beta\",\"id\":2,\"name\":\"Beta\"}")
+
+    let gh = kloks_blood.github.GitHubService.new(move transport, move pandora)
+    let h1 = gh.check_health("acct-alpha", 1000u64)?
+    let h2 = gh.check_health("acct-beta", 1000u64)?
+
+    assert h1.status == .Healthy
+    assert h1.account_alias == "acct-alpha"
+    assert h2.status == .Healthy
+    assert h2.account_alias == "acct-beta"
+
+    assert gh.client.transport.recorded.len() == 2u64
+    let saw_alpha = false
+    for hdr in gh.client.transport.recorded[0u64].headers {
+        if hdr.name == "Authorization" && hdr.value == "Bearer tok_alpha_111" {
+            saw_alpha = true
+        }
+    }
+    let saw_beta = false
+    for hdr in gh.client.transport.recorded[1u64].headers {
+        if hdr.name == "Authorization" && hdr.value == "Bearer tok_beta_222" {
+            saw_beta = true
+        }
+    }
+    assert saw_alpha
+    assert saw_beta
+}

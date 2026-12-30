@@ -1,0 +1,103 @@
+namespace kloks_blood.pandora_service
+
+// ============================================================================
+// SUBSYSTEM C: ACCOUNT ACCESS BROKER
+// ============================================================================
+
+pub fn PandoraService.register_service<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    req: kloks_blood.pandora_contract.RegisterServiceRequest,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ServicePrincipal fails { kloks_blood.pandora_contract.PandoraError } {
+    let sid = kloks_blood.pandora_contract.normalize_id(req.service_id)
+    let owner_id = req.owner_id.trim()
+    if sid.is_empty() || owner_id.is_empty() || req.auth_token.len() < 8u64 {
+        fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .InvalidRequest,
+            "service_id, owner_id, and auth_token (>= 8 chars) are required",
+            [req.auth_token.clone()],
+        )
+    }
+    let max_ttl = if req.max_grant_ttl_ms == 0u64 {
+        kloks_blood.pandora_contract.PANDORA_DEFAULT_GRANT_TTL_MS
+    } else if req.max_grant_ttl_ms > kloks_blood.pandora_contract.PANDORA_MAX_GRANT_TTL_MS {
+        kloks_blood.pandora_contract.PANDORA_MAX_GRANT_TTL_MS
+    } else {
+        req.max_grant_ttl_ms
+    }
+
+    let principal = kloks_blood.pandora_contract.ServicePrincipal {
+        service_id: sid.clone()
+        display_name: if req.display_name.trim().is_empty() { sid.clone() } else { req.display_name.trim() }
+        owner_id: owner_id.clone()
+        token_hash: kloks_blood.pandora_contract.fnv1a64_hex("svc|${sid}|${req.auth_token}")
+        allowed_providers: normalize_vec(req.allowed_providers)
+        allowed_categories: req.allowed_categories.clone()
+        allowed_scopes: req.allowed_scopes.clone()
+        max_grant_ttl_ms: max_ttl
+        active: true
+    }
+
+    svc.store.save_service(principal.clone())?
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: owner_id
+            action: .ServiceRegistered
+            outcome: .Allowed
+            provider_id: .None
+            account_id: .None
+            credential_id: .None
+            grant_id: .None
+            detail: "Registered consumer service principal ${sid}"
+        },
+        [req.auth_token.clone()],
+    )?
+    principal
+}
+
+pub fn PandoraService.authenticate_service<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+) -> kloks_blood.pandora_contract.ServicePrincipal fails { kloks_blood.pandora_contract.PandoraError } {
+    let sid = kloks_blood.pandora_contract.normalize_id(auth.service_id)
+    let found = svc.store.get_service(sid)?
+    let principal = match found {
+        .Some(p) => p
+        .None => fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .ServiceUnauthorized,
+            "Service ${sid} is not registered with Pandora",
+            [auth.auth_token.clone()],
+        )
+    }
+    if !principal.active {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .ServiceUnauthorized,
+            "Service ${sid} is disabled",
+        )
+    }
+    let expected_hash = kloks_blood.pandora_contract.fnv1a64_hex("svc|${sid}|${auth.auth_token}")
+    if principal.token_hash != expected_hash {
+        fail kloks_blood.pandora_contract.PandoraError.sanitized(
+            .ServiceUnauthorized,
+            "Invalid service authentication token for ${sid}",
+            [auth.auth_token.clone()],
+        )
+    }
+    if principal.owner_id != auth.owner_id.trim() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .OwnerAccessDenied,
+            "Service ${sid} is not authorized for owner ${auth.owner_id}",
+        )
+    }
+    principal
+}

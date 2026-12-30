@@ -1,0 +1,56 @@
+namespace kloks_blood.mycelium_omega_tests
+
+test "mycelium alpha scaling backpressure graceful shutdown and differentiated errors" {
+    let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
+    let pod = kloks_blood.mycelium_contract.PodDescriptor {
+        pod_id: "pod-clock"
+        service_type: "clock"
+        state: .Starting
+        min_instances: 1u64
+        max_instances: 3u64
+        desired_instances: 1u64
+    }
+    kloks_blood.mycelium.MyceliumAlpha.register_pod(mut alpha, move pod)?
+    let starting_err = try {
+        let _ = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "clock")?
+        false
+    } catch {
+        kloks_blood.mycelium_contract.MyceliumError.ServiceStarting => true
+        e => fail e
+    }
+    assert starting_err
+
+    kloks_blood.mycelium.MyceliumAlpha.set_pod_state(mut alpha, "pod-clock", .Ready)?
+    let policy = kloks_blood.mycelium_contract.ScalingPolicy {
+        scale_up_queue_threshold: 2u64
+        max_queue_depth: 4u64
+        default_instance_capacity: 2u64
+    }
+    let queue = kloks_blood.mycelium_scaling.FiberQueue.new(policy)
+    kloks_blood.mycelium_scaling.FiberQueue.enqueue(mut queue, kloks_blood.mycelium_scaling.QueuedJob {
+        job_id: "j1", service_type: "clock", correlation_id: "c1", payload: "tick", idempotent: true
+    })?
+    kloks_blood.mycelium_scaling.FiberQueue.enqueue(mut queue, kloks_blood.mycelium_scaling.QueuedJob {
+        job_id: "j2", service_type: "clock", correlation_id: "c2", payload: "tick", idempotent: true
+    })?
+    let pending = kloks_blood.mycelium_scaling.FiberQueue.pending_for(queue, "clock")
+    let added = kloks_blood.mycelium_scaling.scale_pod_for_backlog(mut alpha, "pod-clock", pending, policy)?
+    assert added == 1u64
+    let route = kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, "clock")?
+    assert route.pod_id == "pod-clock"
+    kloks_blood.mycelium.MyceliumAlpha.release(mut alpha, route.instance_id)?
+    let drained = kloks_blood.mycelium_scaling.graceful_shutdown_pod(mut alpha, "pod-clock")?
+    assert drained == 1u64
+}
+
+test "mycelium omega bridges apps preserves namespaces and composes three-hop calls" {
+    let omega = kloks_blood.mycelium_omega.MyceliumOmega.new("appZ")
+    kloks_blood.mycelium_omega.MyceliumOmega.connect_application(mut omega, "appX", "mcps://appx.internal/mcp")?
+    kloks_blood.mycelium_omega.MyceliumOmega.connect_application(mut omega, "appY", "https://appy.internal/rpc")?
+    let res = kloks_blood.mycelium_omega.MyceliumOmega.compose_three_hop(
+        omega, "appX", "service-B", "appY", "service-C", "appX", "service-D", "seed", "corr-99",
+    )?
+    assert res.target == "appX/service-D"
+    assert res.hops == 3u64
+    assert res.protocol == .Mcp
+}

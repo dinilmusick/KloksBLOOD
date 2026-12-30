@@ -1,0 +1,125 @@
+namespace kloks_blood.gravity
+
+@derive(Copy, Eq, Show)
+pub enum YangZNormStrategy {
+    Epsilon
+    Softmax
+}
+
+@derive(Copy, Show)
+pub struct YangZNormConfig {
+    pub strategy: YangZNormStrategy
+    pub epsilon: f64
+    pub temperature: f64
+}
+
+pub fn YangZNormConfig.default_epsilon() -> YangZNormConfig {
+    YangZNormConfig {
+        strategy: .Epsilon
+        epsilon: 0.000001f64
+        temperature: 1.0f64
+    }
+}
+
+pub fn YangZNormConfig.softmax(temperature: f64) -> YangZNormConfig fails { GravityError } {
+    if temperature <= 0.0f64 {
+        fail .InvalidNormalization
+    }
+    YangZNormConfig {
+        strategy: .Softmax
+        epsilon: 0.000001f64
+        temperature: temperature
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum YangZFallbackBehaviour {
+    None
+    RetryExponentialDecay
+    RetryNextRanked
+    RetryReroute
+}
+
+@derive(Copy, Show)
+pub struct YangZFallbackConfig {
+    pub behaviour: YangZFallbackBehaviour
+    pub max_attempts: u64
+    pub base_delay_ms: f64
+    pub max_delay_ms: f64
+    pub decay_factor: f64
+    pub exclude_failed_on_reroute: bool
+}
+
+pub fn YangZFallbackConfig.none() -> YangZFallbackConfig {
+    YangZFallbackConfig {
+        behaviour: .None
+        max_attempts: 1u64
+        base_delay_ms: 50.0f64
+        max_delay_ms: 5000.0f64
+        decay_factor: 2.0f64
+        exclude_failed_on_reroute: false
+    }
+}
+
+pub fn YangZFallbackConfig.compute_delay_ms(cfg: YangZFallbackConfig, attempt_index: u64) -> f64 {
+    if attempt_index == 0u64 || cfg.base_delay_ms <= 0.0f64 {
+        return 0.0f64
+    }
+    let delay = cfg.base_delay_ms
+    let step = 1u64
+    while step < attempt_index {
+        delay = delay * cfg.decay_factor
+        step += 1u64
+    }
+    if delay > cfg.max_delay_ms {
+        return cfg.max_delay_ms
+    }
+    delay
+}
+
+@derive(Show)
+pub struct YangZProbabilityEntry {
+    pub id: str
+    pub score: f64
+    pub weight: f64
+    pub probability: f64
+}
+
+@derive(Show)
+pub struct YangZSelectionResult {
+    pub mode: YangZRoutingMode
+    pub selected: Option<MagniScoredItem>
+    pub probabilities: Vec<YangZProbabilityEntry>
+    pub round_robin_index: Option<u64>
+}
+
+pub struct YangZRouter {
+    pub mode: YangZRoutingMode
+    pub norm: YangZNormConfig
+    pub fallback: YangZFallbackConfig
+    pub rr_cursor: u64
+}
+
+pub fn YangZRouter.new(
+    mode: YangZRoutingMode,
+    norm: YangZNormConfig,
+    fallback: YangZFallbackConfig,
+) -> YangZRouter fails { GravityError } {
+    if norm.epsilon <= 0.0f64 || norm.temperature <= 0.0f64 {
+        fail .InvalidNormalization
+    }
+    if fallback.max_attempts == 0u64 || fallback.max_attempts > 100u64 || fallback.decay_factor < 1.0f64 {
+        fail .InvalidFallbackConfig
+    }
+    YangZRouter {
+        mode: mode
+        norm: norm
+        fallback: fallback
+        rr_cursor: 0u64
+    }
+}
+
+pub fn YangZRouter.reset_round_robin(mut router: YangZRouter) -> () {
+    router.rr_cursor = 0u64
+    ()
+}

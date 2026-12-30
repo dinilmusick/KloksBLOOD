@@ -1,0 +1,177 @@
+namespace kloks_blood.hydra
+
+pub fn HydraStore.reassign_main_head(
+    mut store: HydraStore,
+    folder_id: str,
+    owner_id: str,
+    target_head_id: str,
+    allow_stale_promotion: bool,
+    now_ms: u64,
+) -> HydraHead fails { HydraError } {
+    let fidx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[fidx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let tidx = match store.find_head_idx(target_head_id) {
+        .Some(i) => i
+        .None => fail .HeadNotFound
+    }
+    if store.heads[tidx].folder_id != folder_id {
+        fail .HeadDoesNotBelongToFolder
+    }
+    if store.heads[tidx].role == .Main {
+        return store.heads[tidx].clone()
+    }
+    let is_up_to_date = store.heads[tidx].sync_state == .Synced
+        && store.heads[tidx].version == store.folders[fidx].version
+    if !is_up_to_date && !allow_stale_promotion {
+        fail .StaleMainHeadPromotionBlocked
+    }
+
+    // Demote current Main Head and promote target Head explicitly
+    for h in mut store.heads {
+        if h.folder_id == folder_id && h.role == .Main {
+            h.role = .Secondary
+        }
+    }
+    store.heads[tidx].role = .Main
+    store.heads[tidx].sync_state = .Synced
+    store.heads[tidx].last_error = .None
+    store.heads[tidx].checkpoint = .None
+    store.folders[fidx].main_head_id = .Some(target_head_id.clone())
+    store.folders[fidx].version = store.heads[tidx].version
+    store.folders[fidx].checksum = store.heads[tidx].checksum.clone()
+    store.folders[fidx].updated_ms = now_ms
+
+    // Any secondary head whose version differs from the new Main Head becomes Stale
+    let new_ver = store.folders[fidx].version
+    for h in mut store.heads {
+        if h.folder_id == folder_id && h.role == .Secondary && h.version != new_ver {
+            h.sync_state = .Stale
+        }
+    }
+    store.heads[tidx].clone()
+}
+
+pub fn HydraStore.get_main_head(store: HydraStore, folder_id: str, owner_id: str) -> HydraHead fails { HydraError } {
+    let fidx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[fidx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let mid = match store.folders[fidx].main_head_id {
+        .Some(id) => id.clone()
+        .None => fail .NoMainHeadConfigured
+    }
+    let hidx = match store.find_head_idx(mid) {
+        .Some(i) => i
+        .None => fail .HeadNotFound
+    }
+    store.heads[hidx].clone()
+}
+
+pub fn HydraStore.list_heads(store: HydraStore, folder_id: str, owner_id: str) -> Vec<HydraHead> fails { HydraError } {
+    let fidx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[fidx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let out: Vec<HydraHead> = Vec.new()
+    for h in store.heads {
+        if h.folder_id == folder_id {
+            out.push(h.clone())
+        }
+    }
+    out
+}
+
+pub fn HydraStore.list_stale_or_failed_heads(
+    store: HydraStore,
+    folder_id: str,
+    owner_id: str,
+) -> Vec<HydraHead> fails { HydraError } {
+    let all = store.list_heads(folder_id, owner_id)?
+    let out: Vec<HydraHead> = Vec.new()
+    for h in all {
+        if h.sync_state == .Stale || h.sync_state == .Failed || h.sync_state == .Interrupted || h.sync_state == .Pending {
+            out.push(h.clone())
+        }
+    }
+    out
+}
+
+// Authoritative write: writes strictly to the designated Main Head, advances version & checksum,
+// and marks all Secondary Heads as Stale until synchronized.
+pub fn HydraStore.write_asset_to_main_head(
+    mut store: HydraStore,
+    folder_id: str,
+    owner_id: str,
+    asset: HydraAsset,
+    now_ms: u64,
+) -> HydraFolder fails { HydraError } {
+    if asset.asset_id.is_empty() || asset.logical_path.is_empty() { fail .EmptyId }
+    let fidx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+    if store.folders[fidx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    let mid = match store.folders[fidx].main_head_id {
+        .Some(id) => id.clone()
+        .None => fail .NoMainHeadConfigured
+    }
+    let aidx = match store.find_folder_assets_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .FolderNotFound
+    }
+
+    // Upsert asset in authoritative manifest
+    let replaced = false
+    for existing in mut store.folder_assets[aidx].assets {
+        if existing.asset_id == asset.asset_id {
+            existing.logical_path = asset.logical_path.clone()
+            existing.size_bytes = asset.size_bytes
+            existing.content_checksum = asset.content_checksum.clone()
+            existing.updated_ms = now_ms
+            replaced = true
+        }
+    }
+    if !replaced {
+        store.folder_assets[aidx].assets.push(HydraAsset {
+            asset_id: asset.asset_id.clone()
+            logical_path: asset.logical_path.clone()
+            size_bytes: asset.size_bytes
+            content_checksum: asset.content_checksum.clone()
+            updated_ms: now_ms
+        })
+    }
+
+    let next_ver = store.folders[fidx].version + 1u64
+    let next_cs = compute_manifest_checksum(store.folder_assets[aidx].assets)
+    store.folders[fidx].version = next_ver
+    store.folders[fidx].checksum = .Some(next_cs.clone())
+    store.folders[fidx].updated_ms = now_ms
+
+    for h in mut store.heads {
+        if h.folder_id == folder_id {
+            if h.head_id == mid {
+                h.version = next_ver
+                h.checksum = .Some(next_cs.clone())
+                h.sync_state = .Synced
+                h.last_synced_ms = .Some(now_ms)
+            } else {
+                h.sync_state = .Stale
+            }
+        }
+    }
+
+    store.folders[fidx].clone()
+}

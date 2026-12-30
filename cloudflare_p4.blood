@@ -1,0 +1,157 @@
+namespace kloks_blood.cloudflare
+
+pub fn CloudflareService.list_dns_records<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    zone_id: str,
+    page: Option<kloks_blood.provider_contract.PageRequest>,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareDnsRecord>> fails { kloks_blood.provider_contract.ProviderError } {
+    let path = kloks_blood.provider_http.append_query(
+        "/zones/$zone_id/dns_records",
+        kloks_blood.provider_http.build_page_query(page),
+    )
+    let exec = svc.client.execute(
+        "cloudflare.list_dns_records",
+        account_alias,
+        scopes_one("dns:read"),
+        .Get,
+        path,
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareDnsRecord>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: page_from_result_info(env.result_info)
+    }
+}
+
+pub fn CloudflareService.create_dns_record<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    zone_id: str,
+    input: CreateDnsRecordInput,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<CloudflareDnsRecord> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(input)
+    let exec = svc.client.execute(
+        "cloudflare.create_dns_record",
+        account_alias,
+        scopes_one("dns:edit"),
+        .Post,
+        "/zones/$zone_id/dns_records",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareDnsRecord>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+// --- Workers Operations ---
+
+pub fn CloudflareService.list_workers<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<CloudflareWorkerScript>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "cloudflare.workers.list",
+        account_alias,
+        scopes_one("workers:read"),
+        .Get,
+        "/accounts/$account_id/workers/scripts",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<Vec<CloudflareWorkerScript>>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.get_worker_script<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    script_name: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<str> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "cloudflare.workers.get_script",
+        account_alias,
+        scopes_one("workers:read"),
+        .Get,
+        "/accounts/$account_id/workers/scripts/$script_name",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: exec.response.body.clone()
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn CloudflareService.put_worker_script<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: CloudflareService<T, P>,
+    account_alias: str,
+    account_id: str,
+    script_name: str,
+    script_body: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<CloudflareWorkerScript> fails { kloks_blood.provider_contract.ProviderError } {
+    let hdrs: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    hdrs.push(kloks_blood.provider_http.HttpHeader {
+        name: "Content-Type"
+        value: "application/javascript+module"
+    })
+    let exec = svc.client.execute(
+        "cloudflare.workers.put_script",
+        account_alias,
+        scopes_one("workers:edit"),
+        .Put,
+        "/accounts/$account_id/workers/scripts/$script_name",
+        hdrs,
+        .Some(script_body.clone()),
+        .None,
+        now_ms,
+    )?
+    let env = decode_cf_envelope<CloudflareWorkerScript>(exec.response.body, exec.status.trace_id)?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move env.result
+        status: move exec.status
+        page_info: .None
+    }
+}

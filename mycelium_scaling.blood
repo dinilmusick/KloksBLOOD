@@ -1,0 +1,145 @@
+namespace kloks_blood.mycelium_scaling
+
+// Mycelium Alpha queue coordination, backpressure, Pod auto-scaling, and retry guardrails.
+
+@derive(Show)
+pub struct QueuedJob {
+    pub job_id: str
+    pub service_type: str
+    pub correlation_id: str
+    pub payload: str
+    pub idempotent: bool
+}
+
+pub struct FiberQueue {
+    pub jobs: Vec<QueuedJob>
+    pub policy: kloks_blood.mycelium_contract.ScalingPolicy
+}
+
+pub fn FiberQueue.new(policy: kloks_blood.mycelium_contract.ScalingPolicy) -> FiberQueue {
+    FiberQueue { jobs: Vec.new(), policy }
+}
+
+pub fn FiberQueue.enqueue(
+    mut queue: FiberQueue,
+    move job: QueuedJob,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    if job.job_id.trim().len() == 0u64 || job.service_type.trim().len() == 0u64 {
+        fail .InvalidRequest
+    }
+    if queue.jobs.len() >= queue.policy.max_queue_depth {
+        fail .QueueSaturated
+    }
+    queue.jobs.push(move job)
+    ()
+}
+
+pub fn FiberQueue.pending_for(queue: FiberQueue, service_type: str) -> u64 {
+    let count = 0u64
+    for i in 0..queue.jobs.len() {
+        if queue.jobs[i].service_type == service_type {
+            count += 1u64
+        }
+    }
+    count
+}
+
+pub fn scale_pod_for_backlog(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    pod_id: str,
+    pending_jobs: u64,
+    policy: kloks_blood.mycelium_contract.ScalingPolicy,
+) -> u64 fails { kloks_blood.mycelium_contract.MyceliumError } {
+    let pod_idx: Option<u64> = .None
+    for i in 0..alpha.pods.len() {
+        if alpha.pods[i].pod_id == pod_id {
+            pod_idx = .Some(i)
+            break
+        }
+    }
+    let idx = match pod_idx {
+        .Some(i) => i
+        .None => fail .PodNotFound
+    }
+    let current = 0u64
+    for i in 0..alpha.instances.len() {
+        if alpha.instances[i].pod_id == pod_id && alpha.instances[i].state != .Stopped {
+            current += 1u64
+        }
+    }
+    if pending_jobs < policy.scale_up_queue_threshold || current >= alpha.pods[idx].max_instances {
+        return 0u64
+    }
+    let next_num = current + 1u64
+    let new_inst = kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+        instance_id: "${pod_id}-inst-${next_num}"
+        pod_id: pod_id.clone()
+        service_type: alpha.pods[idx].service_type.clone()
+        state: .Ready
+        in_flight: 0u64
+        capacity: policy.default_instance_capacity
+    }
+    alpha.pods[idx].desired_instances = next_num
+    kloks_blood.mycelium.MyceliumAlpha.register_instance(mut alpha, move new_inst)?
+    1u64
+}
+
+pub fn graceful_shutdown_pod(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    pod_id: str,
+) -> u64 fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.set_pod_state(mut alpha, pod_id, .Stopping)?
+    let drained = 0u64
+    for i in 0..alpha.instances.len() {
+        if alpha.instances[i].pod_id == pod_id {
+            alpha.instances[i].state = if alpha.instances[i].in_flight == 0u64 { .Stopped } else { .Draining }
+            drained += 1u64
+        }
+    }
+    kloks_blood.mycelium.MyceliumAlpha.set_pod_state(mut alpha, pod_id, .Stopped)?
+    drained
+}
+
+pub fn should_retry_alpha_error(
+    err: kloks_blood.mycelium_contract.MyceliumError,
+    attempt: u64,
+    idempotent: bool,
+    policy: kloks_blood.mycelium_contract.RetryPolicy,
+) -> bool {
+    if attempt >= policy.max_attempts {
+        return false
+    }
+    if !idempotent && !policy.retry_non_idempotent {
+        return false
+    }
+    match err {
+        .ServiceStarting | .ServiceRestarting | .RequestTimeout | .QueueSaturated => true
+        _ => false
+    }
+}
+
+pub fn classify_unavailability(alpha: kloks_blood.mycelium.MyceliumAlpha, service_type: str) -> kloks_blood.mycelium_contract.MyceliumError {
+    let saw_starting = false
+    let saw_restarting = false
+    let saw_failed = false
+    let saw_saturated = false
+    for i in 0..alpha.pods.len() {
+        if alpha.pods[i].service_type == service_type {
+            if alpha.pods[i].state == .Starting { saw_starting = true }
+            if alpha.pods[i].state == .Restarting { saw_restarting = true }
+        }
+    }
+    for i in 0..alpha.instances.len() {
+        if alpha.instances[i].service_type == service_type {
+            if alpha.instances[i].state == .Failed { saw_failed = true }
+            if alpha.instances[i].state == .Ready && alpha.instances[i].in_flight >= alpha.instances[i].capacity {
+                saw_saturated = true
+            }
+        }
+    }
+    if saw_saturated { return .QueueSaturated }
+    if saw_restarting { return .ServiceRestarting }
+    if saw_starting { return .ServiceStarting }
+    if saw_failed { return .ServiceCrashed }
+    .NoAvailableInstance
+}

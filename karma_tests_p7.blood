@@ -1,0 +1,106 @@
+namespace kloks_blood.karma_tests
+
+test "karma async worker dispatch, retries, lease crash recovery, idempotency, cancel, and timeout" {
+    let now = 50000u64
+    let ext = MockExternalAdapter.new()
+    ext.fail_first_n = 1u64
+    ext.fail_retryable = true
+    ext.async_mode = true
+    ext.emit_artifact = true
+    ext.emit_secret_in_log = true
+    let disp = kloks_blood.karma_adapters.KloksScriptedDispatcher.new(move ext)
+    let engine = setup_karma_engine(move disp, now)?
+    engine.register_resource(make_resource("res-day", "daytona", "DAYTONA_MAIN", .CloudSandbox, true, 10u64, 0.90f64, false, false))?
+
+    // Submit async workload with idempotency key
+    let sub = base_submission("owner-1")
+    sub.async_preferred = true
+    sub.idempotency_key = .Some("idem-async-1")
+    sub.max_retries = 2u64
+    let queued = engine.submit_workload(sub, now)?
+    assert queued.status == .Queued
+
+    // Duplicate idempotent submission returns same execution_id without extra queue event
+    let dup = base_submission("owner-1")
+    dup.async_preferred = true
+    dup.idempotency_key = .Some("idem-async-1")
+    let replayed = engine.submit_workload(dup, now + 5u64)?
+    assert replayed.execution_id == queued.execution_id
+    assert engine.store.list_pending_events()?.len() == 1u64
+
+    // Attempt 1: transient retryable failure -> requeued safely
+    let attempt1 = engine.worker_claim_and_execute("worker-primary", now + 100u64)?
+    if attempt1 is .Some(r1) {
+        assert r1.status == .Queued
+        assert r1.attempt_count == 1u64
+    } else {
+        assert false
+    }
+
+    // Attempt 2: succeeds dispatch -> Dispatched (async)
+    let attempt2 = engine.worker_claim_and_execute("worker-backup", now + 200u64)?
+    if attempt2 is .Some(r2) {
+        assert r2.status == .Dispatched
+        assert r2.attempt_count == 2u64
+        // Verify secret line from provider log was redacted
+        let found_secret = false
+        for i in 0..r2.logs.len() {
+            if r2.logs[i].message.contains("super_secret_token_999") {
+                found_secret = true
+            }
+        }
+        assert !found_secret
+    } else {
+        assert false
+    }
+
+    // Poll 1 -> Running, Poll 2 -> Succeeded with verified artifact
+    let p1 = engine.poll_execution(queued.execution_id, "owner-1", now + 1000u64)?
+    assert p1.status == .Running
+    let p2 = engine.poll_execution(queued.execution_id, "owner-1", now + 2000u64)?
+    assert p2.status == .Succeeded
+    assert p2.artifacts.len() == 1u64
+    assert p2.artifacts[0u64].verified
+
+    // Cannot cancel already-succeeded execution (InvalidTransition)
+    let cancel_term_err = try {
+        let _ = engine.cancel_execution(queued.execution_id, "owner-1", "late cancel", now + 2500u64)?
+        false
+    } catch {
+        e => e.code == .InvalidTransition
+    }
+    assert cancel_term_err
+
+    // Test cancellation of a queued workload
+    let sub_c = base_submission("owner-1")
+    sub_c.async_preferred = true
+    let q_c = engine.submit_workload(sub_c, now + 3000u64)?
+    let cancelled = engine.cancel_execution(q_c.execution_id, "owner-1", "user requested abort", now + 3100u64)?
+    assert cancelled.status == .Cancelled
+
+    // Test timeout enforcement
+    let sub_t = base_submission("owner-1")
+    sub_t.async_preferred = true
+    sub_t.timeout_ms = 5000u64
+    let q_t = engine.submit_workload(sub_t, now + 4000u64)?
+    let timed_out = engine.poll_execution(q_t.execution_id, "owner-1", now + 10000u64)?
+    assert timed_out.status == .TimedOut
+    assert timed_out.error_code == .Some(.Timeout)
+
+    // Test stale worker lease crash recovery
+    let sub_r = base_submission("owner-1")
+    sub_r.async_preferred = true
+    let q_r = engine.submit_workload(sub_r, now + 20000u64)?
+    // Simulate a worker claiming the event and crashing before finishing
+    if engine.store.get_event_for_execution(q_r.execution_id)? is .Some(ev) {
+        ev.status = .Claimed
+        ev.claimed_by_worker = .Some("worker-primary")
+        ev.attempt = 1u64
+        ev.lease_expires_at_ms = now + 25000u64
+        engine.store.update_event(ev)?
+    }
+    let recovered = engine.recover_stale_workers(now + 26000u64)?
+    assert recovered == 1u64
+    let pending_after = engine.store.list_pending_events()?
+    assert pending_after.len() >= 1u64
+}

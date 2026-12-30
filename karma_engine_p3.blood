@@ -1,0 +1,177 @@
+namespace kloks_blood.karma_engine
+
+priv fn resource_is_compatible(
+    cand: kloks_blood.karma_contract.KarmaResourceCandidate,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+) -> bool {
+    let prov = kloks_blood.karma.normalize_provider_name(cand.provider)
+    // Hard policy exclusions — never silently fall back to policy-violating providers
+    if kloks_blood.karma.is_excluded_provider(prov) {
+        return false
+    }
+    if !cand.healthy || cand.available_quota == 0u64 {
+        return false
+    }
+    if !kind_vec_contains(cand.supported_kinds, sub.workload_kind) {
+        return false
+    }
+    if sub.resources.cpu_millicores > cand.max_cpu_millicores
+        || sub.resources.memory_mb > cand.max_memory_mb
+    {
+        return false
+    }
+    if sub.resources.requires_gpu && !cand.supports_gpu {
+        return false
+    }
+    // FMRL is strictly last-resort and requires explicit user approval + account choice
+    if kloks_blood.karma.is_fmrl_provider(prov) {
+        if !sub.routing.fmrl_explicit_approved {
+            return false
+        }
+        match sub.routing.fmrl_account_alias {
+            .Some(alias) => if cand.account_alias != alias { return false }
+            .None => return false
+        }
+    }
+    // Supabase cannot run heavy compute
+    if (kloks_blood.karma.is_supabase_provider(prov) || cand.lightweight_edge_only)
+        && !sub.resources.lightweight_edge
+    {
+        return false
+    }
+    // Repository CI is restricted to repo-scoped workloads
+    if (cand.adapter_family == .RepoHostedCi || cand.repo_scoped_only) && !sub.resources.repo_scoped {
+        return false
+    }
+    // Caller routing constraints
+    if sub.routing.preferred_provider is .Some(pref) {
+        let norm_pref = kloks_blood.karma_adapters.normalize_canonical_provider(pref)
+        let norm_cand = kloks_blood.karma_adapters.normalize_canonical_provider(prov)
+        if norm_pref != norm_cand && kloks_blood.karma.normalize_provider_name(pref) != prov {
+            return false
+        }
+    }
+    if sub.routing.preferred_family is .Some(pfam) {
+        if cand.adapter_family != pfam {
+            return false
+        }
+    }
+    if sub.routing.preferred_account_alias is .Some(palias) {
+        if cand.account_alias != palias {
+            return false
+        }
+    }
+    for i in 0..sub.routing.excluded_providers.len() {
+        let ex = kloks_blood.karma.normalize_provider_name(sub.routing.excluded_providers[i])
+        if ex == prov || kloks_blood.karma_adapters.normalize_canonical_provider(ex) == kloks_blood.karma_adapters.normalize_canonical_provider(prov) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn map_pandora_error(
+    provider: str,
+    err: kloks_blood.pandora_contract.PandoraError,
+) -> kloks_blood.karma_contract.KarmaEngineError {
+    match err.kind {
+        .AccountNotFound | .CredentialNotFound =>
+            kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .MissingAccount,
+                "Pandora could not resolve an active account or credential",
+                false,
+                provider,
+                err.message,
+            )
+        .InsufficientScope =>
+            kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .MissingCredentialScope,
+                "Pandora denied requested provider scopes",
+                false,
+                provider,
+                err.message,
+            )
+        .GrantExpired | .GrantRevoked | .CredentialExpired | .CredentialRevoked =>
+            kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .ExpiredOrRevokedGrant,
+                "Pandora credential grant is expired or revoked",
+                false,
+                provider,
+                err.message,
+            )
+        .ServiceUnauthorized | .OwnerAccessDenied =>
+            kloks_blood.karma_contract.KarmaEngineError.with_provider(
+                .UnauthorizedCaller,
+                "Pandora rejected Karma service authorization",
+                false,
+                provider,
+                err.message,
+            )
+        _ => kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .DispatchFailure,
+            "Pandora access request failed",
+            false,
+            provider,
+            err.message,
+        )
+    }
+}
+
+priv fn transition_record_status(
+    mut rec: kloks_blood.karma_contract.KarmaExecutionRecord,
+    next: kloks_blood.karma_contract.KarmaLifecycleState,
+    now_ms: u64,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if rec.status == next {
+        rec.updated_at_ms = now_ms
+        return ()
+    }
+    if !rec.status.can_transition_to(next) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidTransition,
+            "Invalid Karma lifecycle transition from ${rec.status} to ${next}",
+            false,
+        )
+    }
+    rec.status = next
+    rec.updated_at_ms = now_ms
+    if next == .Running && rec.started_at_ms is .None {
+        rec.started_at_ms = .Some(now_ms)
+    }
+    if next.is_terminal() {
+        rec.completed_at_ms = .Some(now_ms)
+    }
+    ()
+}
+
+priv fn record_audit<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    execution_id: str,
+    owner_id: str,
+    actor_service_id: str,
+    action: str,
+    outcome: str,
+    provider: Option<str>,
+    detail: str,
+    now_ms: u64,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let aid = next_id(mut engine, "kaud")
+    engine.store.append_audit(kloks_blood.karma_contract.KarmaAuditEntry {
+        audit_id: move aid
+        timestamp_ms: now_ms
+        execution_id: execution_id.clone()
+        owner_id: owner_id.clone()
+        actor_service_id: actor_service_id.clone()
+        action: action.clone()
+        outcome: outcome.clone()
+        provider: clone_opt_str(provider)
+        detail: kloks_blood.karma_contract.redact_sensitive_text(detail)
+    })?
+    ()
+}

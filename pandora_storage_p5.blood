@@ -1,0 +1,176 @@
+namespace kloks_blood.pandora_storage
+
+priv fn mem_pandora_store_get_account(
+    store: MemoryPandoraStore,
+    account_id: str,
+) -> Option<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    for a in store.accounts {
+        if a.account_id == account_id {
+            return .Some(a.clone())
+        }
+    }
+    .None
+}
+
+priv fn mem_pandora_store_list_accounts_by_owner(
+    store: MemoryPandoraStore,
+    owner_id: str,
+) -> Vec<kloks_blood.pandora_contract.ProviderAccountRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    let out: Vec<kloks_blood.pandora_contract.ProviderAccountRecord> = Vec.new()
+    for a in store.accounts {
+        if a.owner_id == owner_id {
+            out.push(a.clone())
+        }
+    }
+    move out
+}
+
+priv fn mem_pandora_store_delete_account(
+    mut store: MemoryPandoraStore,
+    account_id: str,
+) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    let next: Vec<kloks_blood.pandora_contract.ProviderAccountRecord> = Vec.new()
+    let removed = false
+    for a in store.accounts {
+        if a.account_id == account_id {
+            removed = true
+        } else {
+            next.push(a.clone())
+        }
+    }
+    store.accounts = move next
+    removed
+}
+
+priv fn mem_pandora_store_save_credential(
+    mut store: MemoryPandoraStore,
+    record: kloks_blood.pandora_contract.StoredCredentialRecord,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    for i in 0..store.credentials.len() {
+        if store.credentials[i].credential_id == record.credential_id {
+            store.credentials[i] = record.clone()
+            return ()
+        }
+    }
+    store.credentials.push(record.clone())
+    ()
+}
+
+priv fn mem_pandora_store_get_credential(
+    store: MemoryPandoraStore,
+    credential_id: str,
+) -> Option<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    for c in store.credentials {
+        if c.credential_id == credential_id {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn mem_pandora_store_list_credentials_for_account(
+    store: MemoryPandoraStore,
+    account_id: str,
+) -> Vec<kloks_blood.pandora_contract.StoredCredentialRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    let out: Vec<kloks_blood.pandora_contract.StoredCredentialRecord> = Vec.new()
+    for c in store.credentials {
+        if c.account_id == account_id {
+            out.push(c.clone())
+        }
+    }
+    move out
+}
+
+priv fn mem_pandora_store_delete_credential(
+    mut store: MemoryPandoraStore,
+    credential_id: str,
+) -> bool fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    let next: Vec<kloks_blood.pandora_contract.StoredCredentialRecord> = Vec.new()
+    let removed = false
+    for c in store.credentials {
+        if c.credential_id == credential_id {
+            removed = true
+        } else {
+            next.push(c.clone())
+        }
+    }
+    store.credentials = move next
+    removed
+}
+
+priv fn mem_pandora_store_count_active_credentials(store: MemoryPandoraStore) -> u64 {
+    let count = 0u64
+    for c in store.credentials {
+        if c.status == .Active {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+priv fn mem_pandora_store_save_grant(
+    mut store: MemoryPandoraStore,
+    grant: kloks_blood.pandora_contract.ScopedAccessGrant,
+) -> () fails { kloks_blood.pandora_contract.PandoraError } {
+    check_write_ok(store)?
+    for i in 0..store.grants.len() {
+        if store.grants[i].grant_id == grant.grant_id {
+            store.grants[i] = grant.clone()
+            return ()
+        }
+    }
+    store.grants.push(grant.clone())
+    ()
+}
+
+priv fn mem_pandora_store_get_grant(
+    store: MemoryPandoraStore,
+    grant_id: str,
+) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    for g in store.grants {
+        if g.grant_id == grant_id {
+            return .Some(g.clone())
+        }
+    }
+    .None
+}
+
+priv fn mem_pandora_store_find_grant_by_idempotency(
+    store: MemoryPandoraStore,
+    service_id: str,
+    idempotency_key: str,
+) -> Option<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    for g in store.grants {
+        if g.service_id == service_id {
+            if g.idempotency_key is .Some(ik) {
+                if ik == idempotency_key {
+                    return .Some(g.clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn mem_pandora_store_list_grants_for_account(
+    store: MemoryPandoraStore,
+    account_id: str,
+) -> Vec<kloks_blood.pandora_contract.ScopedAccessGrant> fails { kloks_blood.pandora_contract.PandoraError } {
+    check_read_ok(store)?
+    let out: Vec<kloks_blood.pandora_contract.ScopedAccessGrant> = Vec.new()
+    for g in store.grants {
+        if g.account_id == account_id {
+            out.push(g.clone())
+        }
+    }
+    move out
+}

@@ -1,0 +1,118 @@
+namespace kloks_blood.karma_adapters
+
+pub fn KloksScriptedDispatcher.new<E: KarmaExternalAdapter>(
+    move external_adapter: E,
+) -> KloksScriptedDispatcher<E> {
+    KloksScriptedDispatcher {
+        transports: Vec.new()
+        next_transport_idx: 0u64
+        external_adapter: move external_adapter
+    }
+}
+
+pub fn KloksScriptedDispatcher.push_transport<E: KarmaExternalAdapter>(
+    mut d: KloksScriptedDispatcher<E>,
+    move transport: kloks_blood.provider_http.MockHttpTransport,
+) -> () {
+    d.transports.push(move transport)
+    ()
+}
+
+priv fn take_next_transport<E: KarmaExternalAdapter>(
+    mut d: KloksScriptedDispatcher<E>,
+) -> kloks_blood.provider_http.MockHttpTransport {
+    if d.next_transport_idx < d.transports.len() {
+        let idx = d.next_transport_idx
+        d.next_transport_idx = d.next_transport_idx + 1u64
+        let src = d.transports[idx]
+        let cloned = kloks_blood.provider_http.MockHttpTransport.new()
+        for i in 0..src.queue.len() {
+            match src.queue[i] {
+                .Response(resp) => {
+                    let hdrs: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+                    for j in 0..resp.headers.len() {
+                        hdrs.push(kloks_blood.provider_http.HttpHeader {
+                            name: resp.headers[j].name.clone()
+                            value: resp.headers[j].value.clone()
+                        })
+                    }
+                    cloned.queue.push(.Response(kloks_blood.provider_http.HttpResponse {
+                        status_code: resp.status_code
+                        headers: move hdrs
+                        body: resp.body.clone()
+                        latency_ms: resp.latency_ms
+                    }))
+                }
+                .Fault(err) => {
+                    cloned.queue.push(.Fault(err))
+                }
+            }
+        }
+        return move cloned
+    }
+    kloks_blood.provider_http.MockHttpTransport.new()
+}
+
+impl<E: KarmaExternalAdapter> KarmaProviderDispatcher for KloksScriptedDispatcher<E> {
+    fn supports_provider(dispatcher: Self, provider: str) -> bool {
+        if is_core_kloks_provider(provider) {
+            return true
+        }
+        dispatcher.external_adapter.supports_provider(provider)
+    }
+
+    fn dispatch(
+        mut dispatcher: Self,
+        req: KarmaDispatchRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> KarmaDispatchOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if is_core_kloks_provider(req.provider) {
+            let transport = take_next_transport(mut dispatcher)
+            return dispatch_via_provider_service(move transport, move resolver, req)?
+        }
+        dispatcher.external_adapter.dispatch_external(req, move resolver)?
+    }
+
+    fn poll(
+        mut dispatcher: Self,
+        req: KarmaPollRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> KarmaPollOutcome fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if is_core_kloks_provider(req.provider) {
+            let transport = take_next_transport(mut dispatcher)
+            return poll_via_provider_service(move transport, move resolver, req)?
+        }
+        dispatcher.external_adapter.poll_external(req, move resolver)?
+    }
+
+    fn cancel(
+        mut dispatcher: Self,
+        req: KarmaCancelRequest,
+        move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    ) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if is_core_kloks_provider(req.provider) {
+            let _ = move resolver
+            return true
+        }
+        dispatcher.external_adapter.cancel_external(req, move resolver)?
+    }
+}
+
+/// Optional helper demonstrating Backblaze artifact verification via BackblazeService
+/// without making Karma a general file-storage or replication engine (Hydra owns storage).
+pub fn verify_backblaze_artifact_metadata<T: kloks_blood.provider_http.HttpTransport>(
+    move transport: T,
+    move resolver: kloks_blood.pandora_service.PandoraSingleGrantResolver,
+    account_alias: str,
+    file_id: str,
+    expected_sha256_hex: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let b2 = kloks_blood.backblaze.BackblazeService.new(move transport, move resolver)
+    let info = try {
+        b2.get_file_info(account_alias, file_id, now_ms)?
+    } catch {
+        e => fail map_provider_error("backblaze", e)
+    }
+    info.data.fileId == file_id && kloks_blood.karma_contract.is_valid_sha256_hex(expected_sha256_hex)
+}

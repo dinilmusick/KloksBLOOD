@@ -1,0 +1,104 @@
+namespace kloks_blood.pandora_service
+
+pub fn PandoraService.validate_grant<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    auth: kloks_blood.pandora_contract.ServiceAuthContext,
+    grant_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.GrantValidationResult fails { kloks_blood.pandora_contract.PandoraError } {
+    let principal = svc.authenticate_service(auth)?
+    let grant_opt = svc.store.get_grant(grant_id)?
+    let grant = match grant_opt {
+        .Some(g) => g
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .GrantNotFound,
+            "Grant ${grant_id} not found",
+        )
+    }
+    if grant.owner_id != principal.owner_id || grant.service_id != principal.service_id {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .ServiceUnauthorized,
+            "Service ${principal.service_id} is not the holder of grant ${grant_id}",
+        )
+    }
+    let eff = grant.effective_status(now_ms)
+    if eff == .Revoked {
+        return kloks_blood.pandora_contract.GrantValidationResult {
+            grant_id: grant.grant_id.clone()
+            valid: false
+            status: .Revoked
+            remaining_ttl_ms: 0u64
+            granted_scopes: grant.granted_scopes.clone()
+            reason: .Some("Grant has been revoked")
+        }
+    }
+    if eff == .Expired {
+        return kloks_blood.pandora_contract.GrantValidationResult {
+            grant_id: grant.grant_id.clone()
+            valid: false
+            status: .Expired
+            remaining_ttl_ms: 0u64
+            granted_scopes: grant.granted_scopes.clone()
+            reason: .Some("Grant has expired")
+        }
+    }
+    let rem = if grant.expires_at_ms > now_ms { grant.expires_at_ms - now_ms } else { 0u64 }
+    kloks_blood.pandora_contract.GrantValidationResult {
+        grant_id: grant.grant_id.clone()
+        valid: true
+        status: .Active
+        remaining_ttl_ms: rem
+        granted_scopes: grant.granted_scopes.clone()
+        reason: .None
+    }
+}
+
+pub fn PandoraService.revoke_grant<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    mut svc: PandoraService<S, K, C>,
+    owner_id: str,
+    grant_id: str,
+    now_ms: u64,
+) -> kloks_blood.pandora_contract.ScopedAccessGrant fails { kloks_blood.pandora_contract.PandoraError } {
+    let grant_opt = svc.store.get_grant(grant_id)?
+    let grant = match grant_opt {
+        .Some(g) => g
+        .None => fail kloks_blood.pandora_contract.PandoraError.new(
+            .GrantNotFound,
+            "Grant ${grant_id} not found",
+        )
+    }
+    if grant.owner_id != owner_id.trim() {
+        fail kloks_blood.pandora_contract.PandoraError.new(
+            .OwnerAccessDenied,
+            "Owner isolation violation for grant ${grant_id}",
+        )
+    }
+    grant.status = .Revoked
+    grant.revoked_at_ms = .Some(now_ms)
+    svc.store.save_grant(grant.clone())?
+
+    let _ = svc.record_audit(
+        AuditWriteInput {
+            timestamp_ms: now_ms
+            actor_service_id: "owner"
+            owner_id: grant.owner_id.clone()
+            action: .GrantRevoked
+            outcome: .Allowed
+            provider_id: .Some(grant.provider_id.clone())
+            account_id: .Some(grant.account_id.clone())
+            credential_id: .Some(grant.credential_id.clone())
+            grant_id: .Some(grant.grant_id.clone())
+            detail: "Revoked access grant ${grant.grant_id}"
+        },
+        Vec.new(),
+    )?
+    grant
+}

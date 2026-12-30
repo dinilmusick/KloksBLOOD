@@ -1,0 +1,82 @@
+namespace kloks_blood.supabase
+
+priv fn make_cap(
+    id: str,
+    cat: kloks_blood.provider_contract.CapabilityCategory,
+    desc: str,
+    mutating: bool,
+    paginated: bool,
+    scope: str,
+) -> kloks_blood.provider_contract.CapabilityDescriptor {
+    let scopes: Vec<str> = Vec.new()
+    if !scope.is_empty() {
+        scopes.push(scope.clone())
+    }
+    kloks_blood.provider_contract.CapabilityDescriptor {
+        operation_id: id.clone()
+        category: cat
+        description: desc.clone()
+        mutating: mutating
+        supports_pagination: paginated
+        supports_idempotency: false
+        required_scopes: move scopes
+    }
+}
+
+priv fn build_supabase_capabilities() -> kloks_blood.provider_contract.ProviderCapabilities {
+    let caps: Vec<kloks_blood.provider_contract.CapabilityDescriptor> = Vec.new()
+    caps.push(make_cap("supabase.list_organizations", .Identity, "Discover accessible Supabase organizations", false, false, "organizations:read"))
+    caps.push(make_cap("supabase.list_projects", .DatabaseManagement, "Discover Supabase projects", false, false, "projects:read"))
+    caps.push(make_cap("supabase.get_project", .DatabaseManagement, "Inspect a Supabase project by ref", false, false, "projects:read"))
+    caps.push(make_cap("supabase.create_project", .DatabaseManagement, "Create a new Supabase project", true, false, "projects:write"))
+    caps.push(make_cap("supabase.get_project_status", .DatabaseManagement, "Inspect project service health via Management API", false, false, "projects:read"))
+    caps.push(make_cap("supabase.pause_project", .DatabaseManagement, "Pause a Supabase project", true, false, "projects:write"))
+    caps.push(make_cap("supabase.restore_project", .DatabaseManagement, "Restore a paused Supabase project", true, false, "projects:write"))
+    caps.push(make_cap("supabase.run_management_sql", .DatabaseManagement, "Execute administrative SQL via Management API", true, false, "database:write"))
+    caps.push(make_cap("supabase.list_migrations", .DatabaseManagement, "List database migrations via Management API", false, false, "database:read"))
+    caps.push(make_cap("supabase.get_postgres_config", .Configuration, "Read Postgres config via Management API", false, false, "database:read"))
+    caps.push(make_cap("supabase.list_edge_functions", .EdgeCompute, "List deployed Edge Functions", false, false, "functions:read"))
+    caps.push(make_cap("supabase.deploy_edge_function", .EdgeCompute, "Create/deploy an Edge Function", true, false, "functions:write"))
+    caps.push(make_cap("supabase.delete_edge_function", .EdgeCompute, "Delete an Edge Function by slug", true, false, "functions:write"))
+    caps.push(make_cap("supabase.get_storage_config", .ObjectStorage, "Inspect Storage configuration via Management API", false, false, "storage:read"))
+    caps.push(make_cap("supabase.list_storage_buckets", .ObjectStorage, "List Storage buckets via Management API", false, false, "storage:read"))
+    caps.push(make_cap("supabase.list_branches", .Branching, "List preview database branches", false, false, "branches:read"))
+    caps.push(make_cap("supabase.create_branch", .Branching, "Create a preview database branch", true, false, "branches:write"))
+    caps.push(make_cap("supabase.delete_branch", .Branching, "Delete a preview database branch", true, false, "branches:write"))
+    caps.push(make_cap("supabase.get_postgrest_config", .Configuration, "Read PostgREST Data API configuration", false, false, "api:read"))
+    caps.push(make_cap("supabase.update_postgrest_config", .Configuration, "Update PostgREST Data API configuration", true, false, "api:write"))
+    caps.push(make_cap("supabase.list_api_keys_metadata", .Configuration, "List project API key metadata with values redacted", false, false, "api:read"))
+
+    let req_scopes: Vec<str> = Vec.new()
+    req_scopes.push("organizations:read")
+
+    let exts: Vec<str> = Vec.new()
+    exts.push("supabase.management_api_v1")
+    exts.push("supabase.edge_functions")
+    exts.push("supabase.branching")
+    exts.push("boundary.distinguishes_management_api_from_direct_db_storage_and_data_api")
+
+    kloks_blood.provider_contract.ProviderCapabilities {
+        contract_version: kloks_blood.provider_contract.PROVIDER_CONTRACT_VERSION
+        provider_id: SUPABASE_PROVIDER_ID
+        api_version: SUPABASE_API_VERSION
+        auth_requirement: kloks_blood.provider_contract.AuthRequirement {
+            scheme: .BearerToken
+            header_name: "Authorization"
+            required_scopes: move req_scopes
+            supports_token_refresh: true
+            supports_multi_account: true
+        }
+        supports_pagination: false
+        supports_idempotency: false
+        supports_multi_account: true
+        capabilities: move caps
+        extensions: move exts
+    }
+}
+
+priv fn scopes_one(scope: str) -> Vec<str> {
+    let s: Vec<str> = Vec.new()
+    s.push(scope.clone())
+    move s
+}

@@ -1,0 +1,115 @@
+namespace kloks_blood.pandora_service
+
+impl kloks_blood.provider_contract.PandoraCredentialResolver for PandoraSingleGrantResolver {
+    fn resolve_grant(
+        resolver: PandoraSingleGrantResolver,
+        cred_ref: kloks_blood.provider_contract.PandoraCredentialRef,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.PandoraCredentialGrant fails { kloks_blood.provider_contract.ProviderError } {
+        let req_provider = kloks_blood.pandora_contract.normalize_id(cred_ref.provider_id)
+        let grant_provider = kloks_blood.pandora_contract.normalize_id(resolver.grant.provider_id)
+        if req_provider != grant_provider || cred_ref.account_alias != resolver.grant.account_alias {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .AccountNotFound,
+                cred_ref.provider_id,
+                "Scoped Pandora grant does not authorize account ${cred_ref.account_alias}",
+            )
+        }
+        if resolver.grant.revoked {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .CredentialRevoked,
+                cred_ref.provider_id,
+                "Scoped Pandora grant ${resolver.grant.grant_id} has been revoked",
+            )
+        }
+        if resolver.grant.is_expired(now_ms) {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .AuthExpired,
+                cred_ref.provider_id,
+                "Scoped Pandora grant ${resolver.grant.grant_id} has expired",
+            )
+        }
+        if !resolver.grant.has_all_scopes(cred_ref.requested_scopes) {
+            fail kloks_blood.provider_contract.ProviderError.new(
+                .PermissionDenied,
+                cred_ref.provider_id,
+                "Scoped Pandora grant ${resolver.grant.grant_id} lacks required scopes",
+            )
+        }
+        kloks_blood.provider_contract.PandoraCredentialGrant {
+            grant_id: resolver.grant.grant_id.clone()
+            provider_id: resolver.grant.provider_id.clone()
+            account_alias: resolver.grant.account_alias.clone()
+            account_id: resolver.grant.account_id.clone()
+            scheme: resolver.grant.scheme
+            header_name: resolver.grant.header_name.clone()
+            secret_value: resolver.grant.secret_value.clone()
+            secondary_secret: opt_str_clone(resolver.grant.secondary_secret)
+            granted_scopes: resolver.grant.granted_scopes.clone()
+            issued_at_ms: resolver.grant.issued_at_ms
+            expires_at_ms: resolver.grant.expires_at_ms
+            revoked: resolver.grant.revoked
+        }
+    }
+
+    fn list_account_aliases(
+        resolver: PandoraSingleGrantResolver,
+        provider_id: str,
+    ) -> Vec<str> {
+        let out: Vec<str> = Vec.new()
+        let req_p = kloks_blood.pandora_contract.normalize_id(provider_id)
+        let grant_p = kloks_blood.pandora_contract.normalize_id(resolver.grant.provider_id)
+        if req_p == grant_p && !resolver.grant.revoked {
+            out.push(resolver.grant.account_alias.clone())
+        }
+        move out
+    }
+}
+
+// --- Provider Verification Integration Boundary ---
+
+/// Clean verification boundary delegating account checks to existing KloksBLOOD provider
+/// services without duplicating their API logic or coupling Pandora to unavailable providers.
+pub trait ProviderVerifier {
+    fn supported_providers(verifier: Self) -> Vec<str>
+    fn supports_provider(verifier: Self, provider_id: str) -> bool
+    fn verify_with_grant(
+        mut verifier: Self,
+        move grant: kloks_blood.provider_contract.PandoraCredentialGrant,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.AccountIdentity fails { kloks_blood.provider_contract.ProviderError }
+}
+
+/// Standard verifier integrating all six KloksBLOOD provider services:
+/// github.blood, gitlab.blood, backblaze.blood, cloudflare.blood, neon.blood, supabase.blood.
+/// Uses a transport factory or single transport passed by the host/test harness.
+pub struct KloksProviderVerifier<T: kloks_blood.provider_http.HttpTransport + std.Storable> {
+    pub transport: Option<T>
+    pub enabled_providers: Vec<str>
+}
+
+pub fn KloksProviderVerifier.new<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    move transport: T,
+) -> KloksProviderVerifier<T> {
+    KloksProviderVerifier {
+        transport: .Some(move transport)
+        enabled_providers: [
+            "github",
+            "gitlab",
+            "backblaze",
+            "cloudflare",
+            "neon",
+            "supabase",
+        ]
+    }
+}
+
+pub fn KloksProviderVerifier.with_providers<T: kloks_blood.provider_http.HttpTransport + std.Storable>(
+    move transport: T,
+    enabled_providers: Vec<str>,
+) -> KloksProviderVerifier<T> {
+    KloksProviderVerifier {
+        transport: .Some(move transport)
+        enabled_providers: normalize_vec(enabled_providers)
+    }
+}

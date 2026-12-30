@@ -1,0 +1,110 @@
+namespace kloks_blood.supabase
+
+// --- API Configuration (Management API, distinct from Application Data API) ---
+
+pub fn SupabaseService.get_postgrest_config<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabasePostgrestConfig> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.get_postgrest_config",
+        account_alias,
+        scopes_one("api:read"),
+        .Get,
+        "/projects/$project_ref/postgrest",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabasePostgrestConfig>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+pub fn SupabaseService.update_postgrest_config<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    config: SupabasePostgrestConfig,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<SupabasePostgrestConfig> fails { kloks_blood.provider_contract.ProviderError } {
+    let payload = std.json.encode(config)
+    let exec = svc.client.execute(
+        "supabase.update_postgrest_config",
+        account_alias,
+        scopes_one("api:write"),
+        .Patch,
+        "/projects/$project_ref/postgrest",
+        Vec.new(),
+        .Some(move payload),
+        .None,
+        now_ms,
+    )?
+    let data = kloks_blood.provider_http.decode_json<SupabasePostgrestConfig>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move data
+        status: move exec.status
+        page_info: .None
+    }
+}
+
+/// Lists project API key metadata with raw secret values strictly redacted.
+pub fn SupabaseService.list_api_keys_metadata<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut svc: SupabaseService<T, P>,
+    account_alias: str,
+    project_ref: str,
+    now_ms: u64,
+) -> kloks_blood.provider_contract.ProviderResponse<Vec<SupabaseApiKeyMetadata>> fails { kloks_blood.provider_contract.ProviderError } {
+    let exec = svc.client.execute(
+        "supabase.list_api_keys_metadata",
+        account_alias,
+        scopes_one("api:read"),
+        .Get,
+        "/projects/$project_ref/api-keys",
+        Vec.new(),
+        .None,
+        .None,
+        now_ms,
+    )?
+    let raw_keys = kloks_blood.provider_http.decode_json<Vec<RawSupabaseApiKey>>(
+        SUPABASE_PROVIDER_ID,
+        exec.response.body,
+        exec.status.trace_id,
+    )?
+    let safe: Vec<SupabaseApiKeyMetadata> = Vec.new()
+    for k in raw_keys {
+        safe.push(SupabaseApiKeyMetadata {
+            name: k.name.clone()
+            access_plane: .ApplicationDataApi
+            key_redacted: kloks_blood.provider_contract.redact_secret(k.api_key)
+        })
+    }
+    kloks_blood.provider_contract.ProviderResponse {
+        data: move safe
+        status: move exec.status
+        page_info: .None
+    }
+}

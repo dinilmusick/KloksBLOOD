@@ -1,0 +1,40 @@
+namespace kloks_blood.pandora_service
+
+// ============================================================================
+// AUDITING & HEALTH
+// ============================================================================
+
+pub fn PandoraService.list_audit_records<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    owner_id: str,
+) -> Vec<kloks_blood.pandora_contract.AuditRecord> fails { kloks_blood.pandora_contract.PandoraError } {
+    svc.store.list_audits_by_owner(owner_id.trim())?
+}
+
+pub fn PandoraService.health<
+    S: kloks_blood.pandora_storage.PandoraStore,
+    K: kloks_blood.pandora_storage.KeyManagementService,
+    C: kloks_blood.pandora_storage.VaultCipher,
+>(
+    svc: PandoraService<S, K, C>,
+    now_ms: u64,
+    supported_verifiers: Vec<str>,
+) -> kloks_blood.pandora_contract.PandoraHealthStatus {
+    let storage_ok = svc.store.is_healthy()
+    let kms_ok = svc.kms.is_healthy()
+    kloks_blood.pandora_contract.PandoraHealthStatus {
+        contract_version: kloks_blood.pandora_contract.PANDORA_CONTRACT_VERSION
+        healthy: storage_ok && kms_ok
+        storage_ok: storage_ok
+        kms_ok: kms_ok
+        account_count: svc.store.count_accounts()
+        active_credential_count: svc.store.count_active_credentials()
+        active_grant_count: svc.store.count_active_grants(now_ms)
+        audit_count: svc.store.count_audits()
+        supported_verifiers: supported_verifiers.clone()
+    }
+}

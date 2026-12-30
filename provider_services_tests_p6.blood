@@ -1,0 +1,77 @@
+namespace kloks_blood.provider_services_tests
+
+// ============================================================================
+// 6. SUPABASE SERVICE TESTS
+// ============================================================================
+
+test "supabase management API operations, branching, and API key redaction" {
+    let transport = kloks_blood.provider_http.MockHttpTransport.new()
+    let pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    pandora.register_grant(move grant_bearer("supabase", "sb-prod", "mock_sb_tok", ["*"]))
+
+    // 1. list_organizations
+    transport.enqueue_json(200u64, "[{\"id\":\"org_1\",\"name\":\"Kloks Org\",\"slug\":\"kloks-org\"}]")
+    // 2. list_projects
+    transport.enqueue_json(200u64, "[{\"id\":\"ref_abc\",\"organization_id\":\"org_1\",\"name\":\"kloks-app\",\"region\":\"us-east-1\",\"status\":\"ACTIVE_HEALTHY\"}]")
+    // 3. get_project_status
+    transport.enqueue_json(200u64, "[{\"name\":\"db\",\"healthy\":true,\"status\":\"ACTIVE_HEALTHY\"},{\"name\":\"rest\",\"healthy\":true,\"status\":\"ACTIVE_HEALTHY\"}]")
+    // 4. run_management_sql
+    transport.enqueue_json(200u64, "[{\"now\":\"2026-12-29T00:00:00Z\"}]")
+    // 5. list_edge_functions
+    transport.enqueue_json(200u64, "[{\"id\":\"fn_1\",\"slug\":\"webhook\",\"name\":\"webhook\",\"status\":\"ACTIVE\",\"version\":2,\"verify_jwt\":true}]")
+    // 6. list_storage_buckets
+    transport.enqueue_json(200u64, "[{\"id\":\"avatars\",\"name\":\"avatars\",\"public\":true}]")
+    // 7. create_branch
+    transport.enqueue_json(201u64, "{\"id\":\"sbr_1\",\"name\":\"feat-providers\",\"project_ref\":\"ref_abc\",\"git_branch\":\"feat/providers\",\"status\":\"RUNNING_MIGRATIONS\"}")
+    // 8. get_postgrest_config
+    transport.enqueue_json(200u64, "{\"db_schema\":\"public, storage\",\"max_rows\":1000}")
+    // 9. list_api_keys_metadata (raw api_key MUST be redacted)
+    transport.enqueue_json(200u64, "[{\"name\":\"service_role\",\"api_key\":\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock_secret_service_role_key\",\"description\":\"Service role key\"}]")
+
+    let sb = kloks_blood.supabase.SupabaseService.new(move transport, move pandora)
+
+    let orgs = sb.list_organizations("sb-prod", 1000u64)?
+    assert orgs.data.len() == 1u64
+    assert orgs.data[0u64].name == "Kloks Org"
+
+    let projs = sb.list_projects("sb-prod", 1000u64)?
+    assert projs.data.len() == 1u64
+    assert projs.data[0u64].id == "ref_abc"
+
+    let health = sb.get_project_status("sb-prod", "ref_abc", 1000u64)?
+    assert health.data.len() == 2u64
+    assert health.data[0u64].healthy
+
+    let sql_res = sb.run_management_sql("sb-prod", "ref_abc", "SELECT now();", 1000u64)?
+    assert sql_res.status.state == .Succeeded
+
+    let fns = sb.list_edge_functions("sb-prod", "ref_abc", 1000u64)?
+    assert fns.data.len() == 1u64
+    assert fns.data[0u64].slug == "webhook"
+
+    let buckets = sb.list_storage_buckets("sb-prod", "ref_abc", 1000u64)?
+    assert buckets.data.len() == 1u64
+    assert buckets.data[0u64].name == "avatars"
+
+    let branch = sb.create_branch(
+        "sb-prod",
+        "ref_abc",
+        kloks_blood.supabase.CreateSupabaseBranchInput {
+            branch_name: "feat-providers",
+            git_branch: .Some("feat/providers"),
+            persistent: false,
+        },
+        1000u64,
+    )?
+    assert branch.data.name == "feat-providers"
+
+    let pgrst = sb.get_postgrest_config("sb-prod", "ref_abc", 1000u64)?
+    assert pgrst.data.max_rows == 1000u64
+
+    let keys = sb.list_api_keys_metadata("sb-prod", "ref_abc", 1000u64)?
+    assert keys.data.len() == 1u64
+    assert keys.data[0u64].name == "service_role"
+    assert keys.data[0u64].access_plane == .ApplicationDataApi
+    assert !keys.data[0u64].key_redacted.contains("mock_secret_service_role_key")
+    assert keys.data[0u64].key_redacted.contains("[REDACTED")
+}
