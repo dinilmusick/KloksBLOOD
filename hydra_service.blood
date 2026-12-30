@@ -40,8 +40,8 @@ pub fn HydraServiceError.new(
 ) -> HydraServiceError {
     HydraServiceError {
         code: code
-        message: message
-        provider_family: provider_family
+        message: message.clone()
+        provider_family: provider_family.clone()
         retryable: retryable
     }
 }
