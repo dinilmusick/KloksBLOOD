@@ -1,0 +1,139 @@
+namespace kloks_blood.techne_dispatch
+
+// Stale-Lease / Worker-Loss Recovery with Monotonic Fencing Token Bump
+// and Distributed Cancellation Propagation.
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct RecoveryReport {
+    pub recovered_count: u64
+    pub expired_terminal_count: u64
+    pub skipped_non_idempotent_count: u64
+}
+
+fn redispatch_stale_record<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    move rec: WorkflowDispatchRecord,
+    now_ms: u64,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    rec.attempt = rec.attempt + 1u64
+    rec.fencing_token = rec.fencing_token + 1u64
+    rec.attempt_idempotency_key = make_attempt_idempotency_key(rec.run_id, rec.chunk_id, rec.attempt)
+    rec.status = .Accepted
+    rec.assigned_worker_id = .None
+    rec.lease_expires_at_ms = .None
+    rec.karma_submission_id = .Some("karma:${rec.attempt_idempotency_key}")
+    rec.last_error = .Some("recovered stale lease with incremented fencing token")
+    rec.updated_at_ms = now_ms
+    dstore.append_outbox(WorkflowOutboxEvent {
+        event_id: "${rec.dispatch_id}:recover:${rec.fencing_token}"
+        run_id: rec.run_id.clone()
+        chunk_id: rec.chunk_id.clone()
+        dispatch_id: rec.dispatch_id.clone()
+        owner_id: rec.owner_id.clone()
+        kind: .DispatchReady
+        fencing_token: rec.fencing_token
+        attempt: rec.attempt
+        payload_summary: "stale lease recovery redispatch"
+        created_at_ms: now_ms
+    })?
+    dstore.save_dispatch(clone_dispatch_record(rec))?
+}
+
+fn expire_stale_record<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    move rec: WorkflowDispatchRecord,
+    reason: str,
+    now_ms: u64,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    rec.status = .Expired
+    rec.last_error = .Some(reason.clone())
+    rec.updated_at_ms = now_ms
+    dstore.append_outbox(WorkflowOutboxEvent {
+        event_id: "${rec.dispatch_id}:expired:${rec.fencing_token}"
+        run_id: rec.run_id.clone()
+        chunk_id: rec.chunk_id.clone()
+        dispatch_id: rec.dispatch_id.clone()
+        owner_id: rec.owner_id.clone()
+        kind: .DispatchExpired
+        fencing_token: rec.fencing_token
+        attempt: rec.attempt
+        payload_summary: reason.clone()
+        created_at_ms: now_ms
+    })?
+    dstore.save_dispatch(clone_dispatch_record(rec))?
+}
+
+pub fn recover_stale_dispatches<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    run_id: str,
+    idempotent_safe: bool,
+    now_ms: u64,
+) -> RecoveryReport fails { kloks_blood.techne_contract.TechneError } {
+    let dispatches = dstore.list_dispatches_for_run(run_id)?
+    let recovered: u64 = 0u64
+    let expired_terminal: u64 = 0u64
+    let skipped_non_idem: u64 = 0u64
+    let i: u64 = 0u64
+    while i < dispatches.len() {
+        let rec = clone_dispatch_record(dispatches[i])
+        let is_active = rec.status == .Accepted || rec.status == .Running
+        let is_stale = match rec.lease_expires_at_ms {
+            .Some(exp) => now_ms >= exp
+            .None => false
+        }
+        if is_active && is_stale {
+            if !idempotent_safe {
+                expire_stale_record(mut dstore, move rec, "stale lease expired; automatic redispatch blocked for non-idempotent chunk", now_ms)?
+                skipped_non_idem = skipped_non_idem + 1u64
+            } else if rec.attempt < rec.max_attempts {
+                redispatch_stale_record(mut dstore, move rec, now_ms)?
+                recovered = recovered + 1u64
+            } else {
+                expire_stale_record(mut dstore, move rec, "dispatch exhausted max_attempts after stale lease", now_ms)?
+                expired_terminal = expired_terminal + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    RecoveryReport {
+        recovered_count: recovered
+        expired_terminal_count: expired_terminal
+        skipped_non_idempotent_count: skipped_non_idem
+    }
+}
+
+pub fn cancel_dispatches_for_run<D: WorkflowDispatchStore>(
+    mut dstore: D,
+    run_id: str,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.techne_contract.TechneError } {
+    let dispatches = dstore.list_dispatches_for_run(run_id)?
+    let cancelled: u64 = 0u64
+    let i: u64 = 0u64
+    while i < dispatches.len() {
+        let rec = clone_dispatch_record(dispatches[i])
+        if !kloks_blood.techne_contract.DispatchStatus.is_terminal(rec.status) {
+            rec.status = .Cancelled
+            rec.fencing_token = rec.fencing_token + 1u64
+            rec.lease_expires_at_ms = .None
+            rec.last_error = .Some("cancelled by workflow run cancellation")
+            rec.updated_at_ms = now_ms
+            dstore.save_dispatch(clone_dispatch_record(rec))?
+            dstore.append_outbox(WorkflowOutboxEvent {
+                event_id: "${rec.dispatch_id}:cancel:${rec.fencing_token}"
+                run_id: rec.run_id.clone()
+                chunk_id: rec.chunk_id.clone()
+                dispatch_id: rec.dispatch_id.clone()
+                owner_id: rec.owner_id.clone()
+                kind: .WorkflowCancelled
+                fencing_token: rec.fencing_token
+                attempt: rec.attempt
+                payload_summary: "dispatch cancelled and fencing token invalidated"
+                created_at_ms: now_ms
+            })?
+            cancelled = cancelled + 1u64
+        }
+        i = i + 1u64
+    }
+    cancelled
+}
