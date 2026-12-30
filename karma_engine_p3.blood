@@ -1,73 +1,67 @@
 namespace kloks_blood.karma_engine
 
-priv fn resource_is_compatible(
+priv fn resource_meets_capacity(
     cand: kloks_blood.karma_contract.KarmaResourceCandidate,
     sub: kloks_blood.karma_contract.WorkloadSubmission,
 ) -> bool {
-    let prov = kloks_blood.karma.normalize_provider_name(cand.provider)
-    // Hard policy exclusions — never silently fall back to policy-violating providers
-    if kloks_blood.karma.is_excluded_provider(prov) {
-        return false
-    }
     if !cand.healthy || cand.available_quota == 0u64 {
         return false
     }
     if !kind_vec_contains(cand.supported_kinds, sub.workload_kind) {
         return false
     }
-    if sub.resources.cpu_millicores > cand.max_cpu_millicores
-        || sub.resources.memory_mb > cand.max_memory_mb
-    {
+    if sub.resources.cpu_millicores > cand.max_cpu_millicores || sub.resources.memory_mb > cand.max_memory_mb {
         return false
     }
-    if sub.resources.requires_gpu && !cand.supports_gpu {
+    !(sub.resources.requires_gpu && !cand.supports_gpu)
+}
+
+priv fn resource_meets_policy(
+    prov: str,
+    cand: kloks_blood.karma_contract.KarmaResourceCandidate,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+) -> bool {
+    if kloks_blood.karma.is_excluded_provider(prov) {
         return false
     }
-    // FMRL is strictly last-resort and requires explicit user approval + account choice
     if kloks_blood.karma.is_fmrl_provider(prov) {
-        if !sub.routing.fmrl_explicit_approved {
-            return false
-        }
+        if !sub.routing.fmrl_explicit_approved { return false }
         match sub.routing.fmrl_account_alias {
             .Some(alias) => if cand.account_alias != alias { return false }
             .None => return false
         }
     }
-    // Supabase cannot run heavy compute
-    if (kloks_blood.karma.is_supabase_provider(prov) || cand.lightweight_edge_only)
-        && !sub.resources.lightweight_edge
-    {
+    if (kloks_blood.karma.is_supabase_provider(prov) || cand.lightweight_edge_only) && !sub.resources.lightweight_edge {
         return false
     }
-    // Repository CI is restricted to repo-scoped workloads
-    if (cand.adapter_family == .RepoHostedCi || cand.repo_scoped_only) && !sub.resources.repo_scoped {
-        return false
-    }
-    // Caller routing constraints
+    !((cand.adapter_family == .RepoHostedCi || cand.repo_scoped_only) && !sub.resources.repo_scoped)
+}
+
+priv fn resource_meets_routing(
+    prov: str,
+    cand: kloks_blood.karma_contract.KarmaResourceCandidate,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+) -> bool {
     if sub.routing.preferred_provider is .Some(pref) {
         let norm_pref = kloks_blood.karma_adapters.normalize_canonical_provider(pref)
         let norm_cand = kloks_blood.karma_adapters.normalize_canonical_provider(prov)
-        if norm_pref != norm_cand && kloks_blood.karma.normalize_provider_name(pref) != prov {
-            return false
-        }
+        if norm_pref != norm_cand && kloks_blood.karma.normalize_provider_name(pref) != prov { return false }
     }
-    if sub.routing.preferred_family is .Some(pfam) {
-        if cand.adapter_family != pfam {
-            return false
-        }
-    }
-    if sub.routing.preferred_account_alias is .Some(palias) {
-        if cand.account_alias != palias {
-            return false
-        }
-    }
+    if sub.routing.preferred_family is .Some(pfam) { if cand.adapter_family != pfam { return false } }
+    if sub.routing.preferred_account_alias is .Some(palias) { if cand.account_alias != palias { return false } }
     for i in 0..sub.routing.excluded_providers.len() {
         let ex = kloks_blood.karma.normalize_provider_name(sub.routing.excluded_providers[i])
-        if ex == prov || kloks_blood.karma_adapters.normalize_canonical_provider(ex) == kloks_blood.karma_adapters.normalize_canonical_provider(prov) {
-            return false
-        }
+        if ex == prov || kloks_blood.karma_adapters.normalize_canonical_provider(ex) == kloks_blood.karma_adapters.normalize_canonical_provider(prov) { return false }
     }
     true
+}
+
+priv fn resource_is_compatible(
+    cand: kloks_blood.karma_contract.KarmaResourceCandidate,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+) -> bool {
+    let prov = kloks_blood.karma.normalize_provider_name(cand.provider)
+    resource_meets_capacity(cand, sub) && resource_meets_policy(prov, cand, sub) && resource_meets_routing(prov, cand, sub)
 }
 
 priv fn map_pandora_error(
