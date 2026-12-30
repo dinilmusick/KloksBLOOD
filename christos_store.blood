@@ -1,0 +1,82 @@
+namespace kloks_blood.christos_store
+
+// Christos Store Part 1: Storage Trait, Per-Session Working Brain Bindings
+// (zero global active Brain), and In-Memory Store Structure.
+
+@derive(Show, std.Json)
+pub struct SessionWorkingBrainBinding {
+    pub owner_id: str
+    pub session_id: str
+    pub working_brain_id: str
+    pub bound_at_ms: u64
+}
+
+pub trait ChristosStore {
+    fn save_brain(
+        mut store: Self,
+        brain: kloks_blood.christos_contract.BrainDefinition,
+        expected_revision: Option<u64>,
+    ) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError }
+
+    fn get_brain(store: Self, brain_id: str) -> Option<kloks_blood.christos_contract.BrainDefinition> fails { kloks_blood.christos_contract.ChristosError }
+
+    fn list_brains_for_owner(store: Self, owner_id: str) -> Vec<kloks_blood.christos_contract.BrainDefinition> fails { kloks_blood.christos_contract.ChristosError }
+
+    fn delete_brain(mut store: Self, brain_id: str) -> () fails { kloks_blood.christos_contract.ChristosError }
+
+    fn bind_session_working_brain(
+        mut store: Self,
+        owner_id: str,
+        session_id: str,
+        working_brain_id: str,
+        now_ms: u64,
+    ) -> () fails { kloks_blood.christos_contract.ChristosError }
+
+    fn get_session_working_brain(store: Self, owner_id: str, session_id: str) -> Option<str> fails { kloks_blood.christos_contract.ChristosError }
+
+    fn unbind_session_working_brain(mut store: Self, owner_id: str, session_id: str) -> () fails { kloks_blood.christos_contract.ChristosError }
+
+    fn save_episodic_snapshot(
+        mut store: Self,
+        snap: kloks_blood.christos_contract.EpisodicSnapshot,
+    ) -> kloks_blood.christos_contract.EpisodicSnapshot fails { kloks_blood.christos_contract.ChristosError }
+
+    fn get_episodic_snapshot(store: Self, snapshot_id: str) -> Option<kloks_blood.christos_contract.EpisodicSnapshot> fails { kloks_blood.christos_contract.ChristosError }
+
+    fn list_episodic_snapshots(
+        store: Self,
+        owner_id: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.christos_contract.EpisodicSnapshot> fails { kloks_blood.christos_contract.ChristosError }
+
+    fn prune_expired_snapshots(mut store: Self, now_ms: u64) -> u64 fails { kloks_blood.christos_contract.ChristosError }
+}
+
+pub struct InMemoryChristosStore {
+    pub brains: Vec<kloks_blood.christos_contract.BrainDefinition>
+    pub session_bindings: Vec<SessionWorkingBrainBinding>
+    pub snapshots: Vec<kloks_blood.christos_contract.EpisodicSnapshot>
+    pub fail_reads: bool
+    pub fail_writes: bool
+}
+
+pub fn InMemoryChristosStore.new() -> InMemoryChristosStore {
+    InMemoryChristosStore {
+        brains: Vec.new()
+        session_bindings: Vec.new()
+        snapshots: Vec.new()
+        fail_reads: false
+        fail_writes: false
+    }
+}
+
+pub fn clone_snapshot(snap: kloks_blood.christos_contract.EpisodicSnapshot) -> kloks_blood.christos_contract.EpisodicSnapshot {
+    kloks_blood.christos_contract.EpisodicSnapshot {
+        snapshot_id: snap.snapshot_id.clone()
+        owner_id: snap.owner_id.clone()
+        source_brain_id: snap.source_brain_id.clone()
+        label: snap.label.clone()
+        brain: kloks_blood.christos_contract.clone_brain(snap.brain)
+        archived_at_ms: snap.archived_at_ms
+    }
+}
