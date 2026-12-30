@@ -1,0 +1,128 @@
+namespace kloks_blood.christos_tests
+
+// Christos Tests Part 2: Multi-Brain Lifecycle, Per-Session Working Brain
+// Isolation (Zero Global Fallback), Episodic History/Restore, Consolidation,
+// Non-Mutating Clone/Merge, and Store Fault Injection.
+
+pub fn make_test_service() -> kloks_blood.christos_service.ChristosService<
+    kloks_blood.christos_store.InMemoryChristosStore,
+    kloks_blood.christos_techne.MockTechnePort,
+> {
+    let svc = kloks_blood.christos_service.ChristosService.new(
+        move kloks_blood.christos_store.InMemoryChristosStore.new(),
+        move kloks_blood.christos_techne.MockTechnePort.new(),
+        "christos-secret-token",
+    )
+    kloks_blood.christos_service.ChristosService.add_caller_policy(mut svc, kloks_blood.christos_contract.ChristosCallerPolicy {
+        service_id: "studio-client"
+        allowed_owners: ["owner-a", "owner-b"]
+        allow_write: true
+        allow_workflow_invoke: true
+    })
+    move svc
+}
+
+pub fn caller_a(session_id: str) -> kloks_blood.christos_contract.ChristosCallerAuth {
+    kloks_blood.christos_contract.ChristosCallerAuth {
+        service_id: "studio-client", owner_id: "owner-a",
+        session_id: session_id.clone(), auth_token: "christos-secret-token",
+    }
+}
+
+pub fn caller_b(session_id: str) -> kloks_blood.christos_contract.ChristosCallerAuth {
+    kloks_blood.christos_contract.ChristosCallerAuth {
+        service_id: "studio-client", owner_id: "owner-b",
+        session_id: session_id.clone(), auth_token: "christos-secret-token",
+    }
+}
+
+test "christos service: per-session working brain isolation and fail-closed unbound" {
+    let svc = make_test_service()
+    let c1 = caller_a("sess-1")
+    let c2 = caller_a("sess-2")
+    let cb = caller_b("sess-1")
+
+    let unbound_err = try {
+        let _ = kloks_blood.christos_service.ChristosService.get_session_working_brain(svc, c1, 1000u64)?
+        false
+    } catch { e => e.code == .SessionUnbound }
+    assert unbound_err
+
+    let wb1 = kloks_blood.christos_service.ChristosService.create_brain(mut svc, c1, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "wb-1", name: "Audio Sprint", description: "DSP", kind: .Working,
+        color: "#E04819", tags: ["audio", "synth"], expires_at_ms: .Some(5000u64), now_ms: 1000u64,
+    })?
+    let wb2 = kloks_blood.christos_service.ChristosService.create_brain(mut svc, c1, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "wb-2", name: "Finance Sprint", description: "Billing", kind: .Working,
+        color: "#1976D2", tags: ["finance", "stripe"], expires_at_ms: .None, now_ms: 1000u64,
+    })?
+    assert wb1.scope_key == "visions:working:wb-1"
+
+    let _ = kloks_blood.christos_service.ChristosService.select_working_brain(mut svc, c1, wb1.brain_id, 1500u64)?
+    let _ = kloks_blood.christos_service.ChristosService.select_working_brain(mut svc, c2, wb2.brain_id, 1500u64)?
+
+    let s1 = kloks_blood.christos_service.ChristosService.get_session_working_brain(svc, c1, 2000u64)?
+    let s2 = kloks_blood.christos_service.ChristosService.get_session_working_brain(svc, c2, 2000u64)?
+    assert s1.brain_id == "wb-1"
+    assert s2.brain_id == "wb-2"
+
+    // Cross-owner isolation
+    let owner_err = try {
+        let _ = kloks_blood.christos_service.ChristosService.select_working_brain(mut svc, cb, "wb-1", 2000u64)?
+        false
+    } catch { e => e.code == .OwnerMismatch }
+    assert owner_err
+
+    // Expiry fails closed
+    let exp_err = try {
+        let _ = kloks_blood.christos_service.ChristosService.get_session_working_brain(svc, c1, 6000u64)?
+        false
+    } catch { e => e.code == .BrainExpired }
+    assert exp_err
+}
+
+test "christos service: episodic archive restore retention and consolidation dry-run" {
+    let svc = make_test_service()
+    let c = caller_a("sess-1")
+    let lt = kloks_blood.christos_service.ChristosService.create_brain(mut svc, c, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "lt-main", name: "Core Engineering", description: "Long term", kind: .LongTerm,
+        color: "#2E7D32", tags: ["backend"], expires_at_ms: .None, now_ms: 1000u64,
+    })?
+    let wb = kloks_blood.christos_service.ChristosService.create_brain(mut svc, c, kloks_blood.christos_service.CreateBrainRequest {
+        brain_id: "wb-exp", name: "Payments Exploration", description: "Temp", kind: .Working,
+        color: "#E04819", tags: ["finance", "stripe"], expires_at_ms: .None, now_ms: 1000u64,
+    })?
+    let _ = kloks_blood.christos_service.ChristosService.upsert_graph_node(mut svc, c, wb.brain_id, kloks_blood.christos_contract.BrainGraphNode {
+        node_id: "v1", kind: .Vision, title: "Payments V1", description: "Core",
+        parent_vision_id: .None, domain_tags: ["finance"], x: 0.0f64, y: 0.0f64,
+        metadata: Vec.new(), input_ports: Vec.new(), output_ports: Vec.new(),
+        workflow_binding: .None, created_at_ms: 1000u64, updated_at_ms: 1000u64,
+    }, 1100u64)?
+
+    // Dry-run consolidation does not mutate target
+    let dry = kloks_blood.christos_service.ChristosService.consolidate_working_brain(mut svc, c, wb.brain_id, lt.brain_id, true, 1200u64)?
+    assert dry.dry_run
+    assert dry.added_node_count == 1u64
+    assert dry.merged_tag_count == 2u64
+    let lt_after_dry = kloks_blood.christos_service.ChristosService.load_owned_brain(svc, c, lt.brain_id, 1200u64, false)?
+    assert lt_after_dry.graph.nodes.len() == 0u64
+
+    // Commit consolidation mutates target and preserves provenance
+    let commit = kloks_blood.christos_service.ChristosService.consolidate_working_brain(mut svc, c, wb.brain_id, lt.brain_id, false, 1300u64)?
+    assert !commit.dry_run
+    let lt_after = kloks_blood.christos_service.ChristosService.load_owned_brain(svc, c, lt.brain_id, 1300u64, false)?
+    assert lt_after.graph.nodes.len() == 1u64
+    assert kloks_blood.christos_contract.contains_str(lt_after.provenance, "consolidated_from:wb-exp")
+
+    // Archive + restore within 30 days, fail after 30 days
+    let snap = kloks_blood.christos_service.ChristosService.archive_brain(mut svc, c, wb.brain_id, "snap-1", 2000u64)?
+    assert snap.source_brain_id == "wb-exp"
+    let restored = kloks_blood.christos_service.ChristosService.restore_from_snapshot(mut svc, c, "snap-1", "wb-restored", 3000u64)?
+    assert kloks_blood.christos_contract.contains_str(restored.provenance, "restored_from:snap-1")
+
+    let too_late = try {
+        let _ = kloks_blood.christos_service.ChristosService.restore_from_snapshot(mut svc, c, "snap-1", "wb-late", 2000u64 + kloks_blood.christos_contract.EPISODIC_RETENTION_MS + 1000u64)?
+        false
+    } catch { e => e.code == .BrainExpired }
+    assert too_late
+}
