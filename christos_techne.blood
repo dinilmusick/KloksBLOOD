@@ -1,0 +1,150 @@
+namespace kloks_blood.christos_techne
+
+// Christos Techne Integration Part 1: Narrow Injectable Techne Port Trait,
+// Run Receipt & Status View Contracts, and Deterministic MockTechnePort.
+// Christos owns Goals and their workflow associations; Techne owns workflow
+// execution without duplicating workflow engine logic in Christos.
+
+@derive(Show, std.Json)
+pub struct GoalWorkflowInvokeInput {
+    pub run_id: str
+    pub workflow_id: str
+    pub owner_id: str
+    pub inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>
+    pub confirmed: bool
+    pub now_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct GoalWorkflowRunReceipt {
+    pub run_id: str
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub status: kloks_blood.techne_contract.WorkflowRunStatus
+    pub completed_node_count: u64
+    pub failure_message: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct GoalWorkflowStatusView {
+    pub run_id: str
+    pub workflow_id: str
+    pub workflow_revision: u64
+    pub status: kloks_blood.techne_contract.WorkflowRunStatus
+    pub completed_node_count: u64
+    pub checkpoint_count: u64
+    pub failure_message: Option<str>
+}
+
+pub trait ChristosTechnePort {
+    fn invoke_goal_workflow(
+        mut port: Self,
+        req: GoalWorkflowInvokeInput,
+    ) -> GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError }
+
+    fn inspect_goal_workflow_run(
+        port: Self,
+        owner_id: str,
+        run_id: str,
+    ) -> GoalWorkflowStatusView fails { kloks_blood.christos_contract.ChristosError }
+
+    fn cancel_goal_workflow_run(
+        mut port: Self,
+        owner_id: str,
+        run_id: str,
+        reason: str,
+        now_ms: u64,
+    ) -> GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError }
+}
+
+pub struct MockTechnePort {
+    pub runs: Vec<GoalWorkflowRunReceipt>
+    pub fail_next_invoke: bool
+    pub next_status: kloks_blood.techne_contract.WorkflowRunStatus
+}
+
+pub fn MockTechnePort.new() -> MockTechnePort {
+    MockTechnePort {
+        runs: Vec.new()
+        fail_next_invoke: false
+        next_status: .Completed
+    }
+}
+
+priv fn clone_receipt(r: GoalWorkflowRunReceipt) -> GoalWorkflowRunReceipt {
+    GoalWorkflowRunReceipt {
+        run_id: r.run_id.clone()
+        workflow_id: r.workflow_id.clone()
+        workflow_revision: r.workflow_revision
+        status: r.status
+        completed_node_count: r.completed_node_count
+        failure_message: kloks_blood.techne_contract.clone_opt_str(r.failure_message)
+    }
+}
+
+impl ChristosTechnePort for MockTechnePort {
+    fn invoke_goal_workflow(
+        mut port: MockTechnePort,
+        req: GoalWorkflowInvokeInput,
+    ) -> GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError } {
+        if port.fail_next_invoke {
+            fail kloks_blood.christos_contract.ChristosError.with_entity(.TechneDelegationFailed, req.workflow_id, "mock techne invoke failed", true)
+        }
+        let rec = GoalWorkflowRunReceipt {
+            run_id: req.run_id.clone()
+            workflow_id: req.workflow_id.clone()
+            workflow_revision: 1u64
+            status: port.next_status
+            completed_node_count: 1u64
+            failure_message: .None
+        }
+        port.runs.push(clone_receipt(rec))
+        move rec
+    }
+
+    fn inspect_goal_workflow_run(
+        port: MockTechnePort,
+        owner_id: str,
+        run_id: str,
+    ) -> GoalWorkflowStatusView fails { kloks_blood.christos_contract.ChristosError } {
+        let _ = owner_id
+        let i: u64 = 0u64
+        while i < port.runs.len() {
+            let r = port.runs[i]
+            if r.run_id == run_id {
+                return GoalWorkflowStatusView {
+                    run_id: r.run_id.clone()
+                    workflow_id: r.workflow_id.clone()
+                    workflow_revision: r.workflow_revision
+                    status: r.status
+                    completed_node_count: r.completed_node_count
+                    checkpoint_count: r.completed_node_count
+                    failure_message: kloks_blood.techne_contract.clone_opt_str(r.failure_message)
+                }
+            }
+            i = i + 1u64
+        }
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, run_id, "mock techne run not found", false)
+    }
+
+    fn cancel_goal_workflow_run(
+        mut port: MockTechnePort,
+        owner_id: str,
+        run_id: str,
+        reason: str,
+        now_ms: u64,
+    ) -> GoalWorkflowRunReceipt fails { kloks_blood.christos_contract.ChristosError } {
+        let _ = owner_id
+        let _ = now_ms
+        let i: u64 = 0u64
+        while i < port.runs.len() {
+            if port.runs[i].run_id == run_id {
+                port.runs[i].status = .Cancelled
+                port.runs[i].failure_message = .Some(reason.clone())
+                return clone_receipt(port.runs[i])
+            }
+            i = i + 1u64
+        }
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.NotFound, run_id, "mock techne run not found for cancel", false)
+    }
+}
