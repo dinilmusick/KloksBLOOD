@@ -1,0 +1,104 @@
+namespace kloks_blood.techne_store
+
+// Techne Store Part 4: WorkflowStore Trait Implementation for InMemoryWorkflowStore.
+
+impl WorkflowStore for InMemoryWorkflowStore {
+    fn save_definition(mut store: Self, def: kloks_blood.techne_contract.WorkflowDefinition, expected_revision: Option<u64>) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } { mem_save_definition(mut store, def, expected_revision)? }
+    fn get_definition(store: Self, workflow_id: str) -> Option<kloks_blood.techne_contract.WorkflowDefinition> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        for i in 0..store.definitions.len() {
+            if store.definitions[i].workflow_id == workflow_id { return .Some(kloks_blood.techne_contract.clone_workflow_definition(store.definitions[i])) }
+        }
+        .None
+    }
+    fn get_definition_revision(store: Self, workflow_id: str, revision: u64) -> Option<kloks_blood.techne_contract.WorkflowDefinition> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        for i in 0..store.revision_archive.len() {
+            if store.revision_archive[i].workflow_id == workflow_id && store.revision_archive[i].revision == revision {
+                return .Some(kloks_blood.techne_contract.clone_workflow_definition(store.revision_archive[i]))
+            }
+        }
+        .None
+    }
+    fn list_definitions_by_owner(store: Self, owner_id: str) -> Vec<kloks_blood.techne_contract.WorkflowDefinition> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        let out: Vec<kloks_blood.techne_contract.WorkflowDefinition> = Vec.new()
+        for i in 0..store.definitions.len() {
+            if store.definitions[i].owner_id == owner_id { out.push(kloks_blood.techne_contract.clone_workflow_definition(store.definitions[i])) }
+        }
+        move out
+    }
+    fn save_run(mut store: Self, run: kloks_blood.techne_contract.WorkflowRun) -> () fails { kloks_blood.techne_contract.TechneError } { mem_save_run(mut store, run)? }
+    fn get_run(store: Self, run_id: str) -> Option<kloks_blood.techne_contract.WorkflowRun> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        for i in 0..store.runs.len() {
+            if store.runs[i].run_id == run_id { return .Some(clone_workflow_run(store.runs[i])) }
+        }
+        .None
+    }
+    fn list_runs_by_owner(store: Self, owner_id: str) -> Vec<kloks_blood.techne_contract.WorkflowRun> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        let out: Vec<kloks_blood.techne_contract.WorkflowRun> = Vec.new()
+        for i in 0..store.runs.len() {
+            if store.runs[i].owner_id == owner_id { out.push(clone_workflow_run(store.runs[i])) }
+        }
+        move out
+    }
+    fn append_history(mut store: Self, entry: kloks_blood.techne_contract.WorkflowHistoryEntry) -> () fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_writes { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected write failure", true) }
+        store.history.push(kloks_blood.techne_contract.WorkflowHistoryEntry {
+            entry_id: entry.entry_id.clone()
+            run_id: entry.run_id.clone()
+            workflow_id: entry.workflow_id.clone()
+            owner_id: entry.owner_id.clone()
+            event_type: entry.event_type.clone()
+            node_id: kloks_blood.techne_contract.clone_opt_str(entry.node_id)
+            detail: kloks_blood.techne_contract.redact_techne_text(entry.detail)
+            timestamp_ms: entry.timestamp_ms
+        })
+        ()
+    }
+    fn list_history(store: Self, run_id: str) -> Vec<kloks_blood.techne_contract.WorkflowHistoryEntry> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        let out: Vec<kloks_blood.techne_contract.WorkflowHistoryEntry> = Vec.new()
+        for i in 0..store.history.len() {
+            if store.history[i].run_id == run_id {
+                out.push(kloks_blood.techne_contract.WorkflowHistoryEntry {
+                    entry_id: store.history[i].entry_id.clone()
+                    run_id: store.history[i].run_id.clone()
+                    workflow_id: store.history[i].workflow_id.clone()
+                    owner_id: store.history[i].owner_id.clone()
+                    event_type: store.history[i].event_type.clone()
+                    node_id: kloks_blood.techne_contract.clone_opt_str(store.history[i].node_id)
+                    detail: store.history[i].detail.clone()
+                    timestamp_ms: store.history[i].timestamp_ms
+                })
+            }
+        }
+        move out
+    }
+    fn save_checkpoint(mut store: Self, cp: kloks_blood.techne_contract.WorkflowCheckpoint) -> () fails { kloks_blood.techne_contract.TechneError } { mem_save_checkpoint(mut store, cp)? }
+    fn list_checkpoints(store: Self, run_id: str) -> Vec<kloks_blood.techne_contract.WorkflowCheckpoint> fails { kloks_blood.techne_contract.TechneError } {
+        if store.fail_reads { fail kloks_blood.techne_contract.TechneError.new(.PersistenceFailure, "Injected read failure", true) }
+        let out: Vec<kloks_blood.techne_contract.WorkflowCheckpoint> = Vec.new()
+        for i in 0..store.checkpoints.len() {
+            if store.checkpoints[i].run_id == run_id {
+                out.push(kloks_blood.techne_contract.WorkflowCheckpoint {
+                    checkpoint_id: store.checkpoints[i].checkpoint_id.clone()
+                    run_id: store.checkpoints[i].run_id.clone()
+                    workflow_id: store.checkpoints[i].workflow_id.clone()
+                    workflow_revision: store.checkpoints[i].workflow_revision
+                    owner_id: store.checkpoints[i].owner_id.clone()
+                    last_completed_node_id: store.checkpoints[i].last_completed_node_id.clone()
+                    completed_nodes: kloks_blood.techne_contract.clone_str_vec(store.checkpoints[i].completed_nodes)
+                    state_entries: kloks_blood.techne_contract.clone_kv_vec(store.checkpoints[i].state_entries)
+                    redacted: store.checkpoints[i].redacted
+                    payload_bytes: store.checkpoints[i].payload_bytes
+                    created_at_ms: store.checkpoints[i].created_at_ms
+                })
+            }
+        }
+        move out
+    }
+    fn cleanup_expired_temporary(mut store: Self, now_ms: u64) -> u64 fails { kloks_blood.techne_contract.TechneError } { mem_cleanup_expired(mut store, now_ms)? }
+}
