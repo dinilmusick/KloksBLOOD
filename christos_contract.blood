@@ -1,0 +1,136 @@
+namespace kloks_blood.christos_contract
+
+// Christos Brain Service (christos.v1) — Canonical Versioned Contracts,
+// Bounds, Error Types, Caller Auth, and Brain/Mount/Mask Models.
+
+pub const CHRISTOS_CONTRACT_VERSION: str = "christos.v1"
+pub const BRAIN_DEFINITION_VERSION: u64 = 1u64
+pub const SEMANTIC_FABRIC_DIMS: u64 = 64u64
+pub const EPISODIC_RETENTION_DAYS: u64 = 30u64
+pub const EPISODIC_RETENTION_MS: u64 = 2592000000u64
+pub const WORKING_BRAIN_SCOPE_PREFIX: str = "visions:working:"
+pub const MAX_WORKING_BRAIN_MOUNTS: u64 = 25u64
+pub const MIN_MOUNT_WEIGHT: f64 = 0.1f64
+pub const MAX_MOUNT_WEIGHT: f64 = 2.0f64
+pub const MIN_MASK_INTENSITY: f64 = 0.0f64
+pub const MAX_MASK_INTENSITY: f64 = 2.5f64
+pub const MIN_MASK_RADIUS: f64 = 0.1f64
+pub const MAX_MASK_RADIUS: f64 = 1.0f64
+pub const MAX_TOTAL_MASK_GAIN: f64 = 4.0f64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ChristosErrorCode {
+    InvalidInput
+    NotFound
+    AlreadyExists
+    Unauthorized
+    OwnerMismatch
+    SessionUnbound
+    BrainExpired
+    BrainArchived
+    RevisionConflict
+    MountLimitExceeded
+    GraphCycleDetected
+    InvalidHierarchy
+    TechneDelegationFailed
+    PersistenceFailure
+}
+
+@derive(Show, std.Json)
+pub struct ChristosError {
+    pub code: ChristosErrorCode
+    pub message: str
+    pub entity_id: Option<str>
+    pub retryable: bool
+}
+
+pub fn ChristosError.new(code: ChristosErrorCode, message: str, retryable: bool) -> ChristosError {
+    ChristosError {
+        code: code
+        message: kloks_blood.karma_contract.redact_sensitive_text(message)
+        entity_id: .None
+        retryable: retryable
+    }
+}
+
+pub fn ChristosError.with_entity(
+    code: ChristosErrorCode,
+    entity_id: str,
+    message: str,
+    retryable: bool,
+) -> ChristosError {
+    ChristosError {
+        code: code
+        message: kloks_blood.karma_contract.redact_sensitive_text(message)
+        entity_id: .Some(entity_id.clone())
+        retryable: retryable
+    }
+}
+
+@derive(Show, std.Json)
+pub struct ChristosCallerAuth {
+    pub service_id: str
+    pub owner_id: str
+    pub session_id: str
+    pub auth_token: str
+}
+
+@derive(Show, std.Json)
+pub struct ChristosCallerPolicy {
+    pub service_id: str
+    pub allowed_owners: Vec<str>
+    pub allow_write: bool
+    pub allow_workflow_invoke: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BrainKind {
+    LongTerm
+    Working
+    Episodic
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BrainStatus {
+    Active
+    Archived
+    Expired
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MountOp {
+    Add
+    Subtract
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MountSource {
+    Manual
+    Auto
+}
+
+@derive(Show, std.Json)
+pub struct BrainMount {
+    pub brain_id: str
+    pub name: str
+    pub color: str
+    pub op: MountOp
+    pub weight: f64
+    pub source: MountSource
+    pub resonance_score: Option<f64>
+    pub mounted_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct SemanticZoneMask {
+    pub id: str
+    pub name: str
+    pub anchor_tags: Vec<str>
+    pub intensity: f64
+    pub radius: f64
+    pub invert: bool
+    pub target_brain_id: Option<str>
+    pub enabled: bool
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
