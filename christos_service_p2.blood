@@ -1,0 +1,160 @@
+namespace kloks_blood.christos_service
+
+// Christos Brain Service Part 2: Listing, Archiving, Explicit Per-Session
+// Working Brain Selection (zero global fallback), Mounts, Masks, and Fabric Composition.
+
+pub fn ChristosService.list_brains<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    kind_filter: Option<kloks_blood.christos_contract.BrainKind>,
+) -> Vec<kloks_blood.christos_contract.BrainDefinition> fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    let all = svc.store.list_brains_for_owner(caller.owner_id)?
+    let out: Vec<kloks_blood.christos_contract.BrainDefinition> = Vec.new()
+    let i: u64 = 0u64
+    while i < all.len() {
+        let keep = match kind_filter {
+            .Some(k) => all[i].kind == k
+            .None => true
+        }
+        if keep { out.push(kloks_blood.christos_contract.clone_brain(all[i])) }
+        i = i + 1u64
+    }
+    move out
+}
+
+pub fn ChristosService.select_working_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    working_brain_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    if caller.session_id.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.InvalidInput, "caller session_id is required to select a Working Brain", false)
+    }
+    let wb = ChristosService.load_owned_brain(svc, caller, working_brain_id, now_ms, false)?
+    if wb.kind != .Working {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidInput, working_brain_id, "selected brain must have kind Working", false)
+    }
+    svc.store.bind_session_working_brain(caller.owner_id, caller.session_id, wb.brain_id, now_ms)?
+    move wb
+}
+
+pub fn ChristosService.get_session_working_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, false, false)?
+    if caller.session_id.trim().len() == 0u64 {
+        fail kloks_blood.christos_contract.ChristosError.new(.SessionUnbound, "caller session_id is empty; no Working Brain bound", false)
+    }
+    let wb_id = match svc.store.get_session_working_brain(caller.owner_id, caller.session_id)? {
+        .Some(id) => id
+        .None => fail kloks_blood.christos_contract.ChristosError.new(.SessionUnbound, "no Working Brain selected for this session", false)
+    }
+    ChristosService.load_owned_brain(svc, caller, wb_id, now_ms, false)?
+}
+
+pub fn ChristosService.mount_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    working_brain_id: str,
+    mount_brain_id: str,
+    op: kloks_blood.christos_contract.MountOp,
+    weight: f64,
+    source: kloks_blood.christos_contract.MountSource,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    if working_brain_id == mount_brain_id {
+        fail kloks_blood.christos_contract.ChristosError.with_entity(.InvalidInput, working_brain_id, "brain cannot mount itself", false)
+    }
+    let wb = ChristosService.load_owned_brain(svc, caller, working_brain_id, now_ms, false)?
+    let target = ChristosService.load_owned_brain(svc, caller, mount_brain_id, now_ms, false)?
+    let expected_rev = wb.revision
+    let mount = kloks_blood.christos_contract.normalize_brain_mount(kloks_blood.christos_contract.BrainMount {
+        brain_id: target.brain_id.clone(), name: target.name.clone(), color: target.color.clone(),
+        op: op, weight: weight, source: source, resonance_score: .None, mounted_at_ms: now_ms,
+    })?
+    let existing_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < wb.mounts.len() {
+        if wb.mounts[i].brain_id == mount.brain_id { existing_idx = .Some(i); break }
+        i = i + 1u64
+    }
+    match existing_idx {
+        .Some(idx) => { wb.mounts[idx] = mount }
+        .None => {
+            if wb.mounts.len() >= kloks_blood.christos_contract.MAX_WORKING_BRAIN_MOUNTS {
+                fail kloks_blood.christos_contract.ChristosError.with_entity(.MountLimitExceeded, working_brain_id, "working brain mount limit reached", false)
+            }
+            wb.mounts.push(mount)
+        }
+    }
+    wb.revision = expected_rev + 1u64
+    wb.updated_at_ms = now_ms
+    svc.store.save_brain(wb, .Some(expected_rev))?
+}
+
+pub fn ChristosService.unmount_brain<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    working_brain_id: str,
+    mounted_brain_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let wb = ChristosService.load_owned_brain(svc, caller, working_brain_id, now_ms, false)?
+    let expected_rev = wb.revision
+    let next: Vec<kloks_blood.christos_contract.BrainMount> = Vec.new()
+    let i: u64 = 0u64
+    while i < wb.mounts.len() {
+        if wb.mounts[i].brain_id != mounted_brain_id {
+            next.push(kloks_blood.christos_contract.BrainMount {
+                brain_id: wb.mounts[i].brain_id.clone(), name: wb.mounts[i].name.clone(), color: wb.mounts[i].color.clone(),
+                op: wb.mounts[i].op, weight: wb.mounts[i].weight, source: wb.mounts[i].source,
+                resonance_score: wb.mounts[i].resonance_score, mounted_at_ms: wb.mounts[i].mounted_at_ms,
+            })
+        }
+        i = i + 1u64
+    }
+    wb.mounts = next
+    wb.revision = expected_rev + 1u64
+    wb.updated_at_ms = now_ms
+    svc.store.save_brain(wb, .Some(expected_rev))?
+}
+
+pub fn ChristosService.eject_all_mounts<
+    S: kloks_blood.christos_store.ChristosStore,
+    T: kloks_blood.christos_techne.ChristosTechnePort,
+>(
+    mut svc: ChristosService<S, T>,
+    caller: kloks_blood.christos_contract.ChristosCallerAuth,
+    working_brain_id: str,
+    now_ms: u64,
+) -> kloks_blood.christos_contract.BrainDefinition fails { kloks_blood.christos_contract.ChristosError } {
+    ChristosService.authorize(svc, caller, true, false)?
+    let wb = ChristosService.load_owned_brain(svc, caller, working_brain_id, now_ms, false)?
+    let expected_rev = wb.revision
+    wb.mounts = Vec.new()
+    wb.revision = expected_rev + 1u64
+    wb.updated_at_ms = now_ms
+    svc.store.save_brain(wb, .Some(expected_rev))?
+}
