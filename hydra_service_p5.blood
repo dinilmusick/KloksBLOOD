@@ -57,7 +57,7 @@ fn to_gravity_candidate(c: HydraStorageCandidate) -> kloks_blood.gravity.MagniCa
     attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(c.latency_score) })
     attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .NumberVal(c.cost_score) })
     attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(c.healthy) })
-    kloks_blood.gravity.MagniCandidate { id: c.candidate_id, attrs: attrs }
+    kloks_blood.gravity.MagniCandidate { id: c.candidate_id.clone(), attrs: attrs }
 }
 
 pub fn HydraService.register_storage_candidate<
@@ -158,8 +158,8 @@ pub fn HydraService.select_mirror_destination<
         }
     }
     let req = HydraStorageSelectionRequest {
-        owner_id: owner_id
-        folder_id: .Some(folder_id)
+        owner_id: owner_id.clone()
+        folder_id: .Some(folder_id.clone())
         required_bytes: required_bytes
         exclude_provider_families: excluded
         preferred_provider_family: .None
