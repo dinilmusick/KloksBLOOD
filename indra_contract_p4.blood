@@ -1,0 +1,194 @@
+namespace kloks_blood.indra_contract
+
+// Indra Structured Output Schema Contracts & Deterministic JSON Validator.
+// Enables callers (including Techne workflow nodes) to declare a concrete
+// structured-output schema, pass it through Indra inference, and validate
+// returned JSON outputs before downstream consumption.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum StructuredFieldType {
+    String
+    Integer
+    Number
+    Boolean
+    Object
+    Array
+    Any
+}
+
+pub fn StructuredFieldType.json_type_name(ft: StructuredFieldType) -> str {
+    match ft {
+        .String => "string"
+        .Integer => "integer"
+        .Number => "number"
+        .Boolean => "boolean"
+        .Object => "object"
+        .Array => "array"
+        .Any => "string"
+    }
+}
+
+pub fn StructuredFieldType.from_name(raw: str) -> StructuredFieldType {
+    let norm = raw.trim().lower()
+    if norm == "string" || norm == "str" { return .String }
+    if norm == "integer" || norm == "int" { return .Integer }
+    if norm == "number" || norm == "float" { return .Number }
+    if norm == "boolean" || norm == "bool" { return .Boolean }
+    if norm == "object" || norm == "json" { return .Object }
+    if norm == "array" || norm == "list" { return .Array }
+    .Any
+}
+
+@derive(Show, std.Json)
+pub struct StructuredOutputFieldSpec {
+    pub name: str
+    pub field_type: StructuredFieldType
+    pub required: bool
+    pub description: str
+}
+
+@derive(Show, std.Json)
+pub struct StructuredOutputSchema {
+    pub schema_name: str
+    pub fields: Vec<StructuredOutputFieldSpec>
+    pub raw_json_schema: Option<str>
+    pub strict: bool
+}
+
+@derive(Show, std.Json)
+pub struct StructuredFieldValue {
+    pub name: str
+    pub value: str
+}
+
+@derive(Show, std.Json)
+pub struct ValidatedStructuredOutput {
+    pub schema_name: str
+    pub raw_json: str
+    pub fields: Vec<StructuredFieldValue>
+}
+
+@derive(Show)
+pub struct IndraStructuredInferenceOptions {
+    pub structured_output_schema: Option<StructuredOutputSchema>
+    pub timeout_ms: Option<u64>
+    pub cancelled: bool
+}
+
+pub fn IndraStructuredInferenceOptions.default_none() -> IndraStructuredInferenceOptions {
+    IndraStructuredInferenceOptions {
+        structured_output_schema: .None
+        timeout_ms: .None
+        cancelled: false
+    }
+}
+
+pub fn StructuredOutputSchema.to_json_schema_string(schema: StructuredOutputSchema) -> str {
+    if schema.raw_json_schema is .Some(raw) {
+        let trimmed = raw.trim()
+        if trimmed.len() > 0u64 {
+            return trimmed.clone()
+        }
+    }
+    let props = ""
+    let reqs = ""
+    let req_count: u64 = 0u64
+    for i in 0..schema.fields.len() {
+        let f = schema.fields[i]
+        let tname = f.field_type.json_type_name()
+        if i > 0u64 { props.push(",") }
+        props.push("\"${f.name}\":{\"type\":\"${tname}\"}")
+        if f.required {
+            if req_count > 0u64 { reqs.push(",") }
+            reqs.push("\"${f.name}\"")
+            req_count += 1u64
+        }
+    }
+    let addl = if schema.strict { "false" } else { "true" }
+    "{\"type\":\"object\",\"properties\":{${props}},\"required\":[${reqs}],\"additionalProperties\":${addl}}"
+}
+
+pub fn ValidatedStructuredOutput.find_field(out: ValidatedStructuredOutput, name: str) -> Option<str> {
+    for i in 0..out.fields.len() {
+        if out.fields[i].name == name {
+            return .Some(out.fields[i].value.clone())
+        }
+    }
+    .None
+}
+
+pub fn strip_json_code_fence(raw: str) -> str {
+    let s = raw.trim().clone()
+    if s.starts_with("```json") {
+        s = s[7u64..s.len()].trim().clone()
+    } else if s.starts_with("```") {
+        s = s[3u64..s.len()].trim().clone()
+    }
+    if s.ends_with("```") && s.len() >= 3u64 {
+        s = s[0u64..(s.len() - 3u64)].trim().clone()
+    }
+    s
+}
+
+priv fn skip_ws(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i += 1u64
+        } else {
+            return i
+        }
+    }
+    i
+}
+
+priv fn parse_json_string(s: str, start: u64) -> (str, u64) fails { IndraError } {
+    if start >= s.len() || s.byte(start) != 34u8 {
+        fail IndraError.new(.InvalidStructuredOutput, "Expected JSON string opening quote", .None, false)
+    }
+    let out = ""
+    let i = start + 1u64
+    let escaped = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if escaped {
+            if b == 110u8 { out.push("\n") } else if b == 116u8 { out.push("\t") } else { out.push_char(std.text.Char(b.to_u32())) }
+            escaped = false
+            i += 1u64
+        } else if b == 92u8 {
+            escaped = true
+            i += 1u64
+        } else if b == 34u8 {
+            return (out, i + 1u64)
+        } else {
+            out.push_char(std.text.Char(b.to_u32()))
+            i += 1u64
+        }
+    }
+    fail IndraError.new(.InvalidStructuredOutput, "Unterminated JSON string in structured output", .None, false)
+}
+
+priv fn scan_balanced_json(s: str, start: u64, open_b: u8, close_b: u8) -> (str, u64) fails { IndraError } {
+    let depth: u64 = 0u64
+    let i = start
+    let in_str = false
+    let esc = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if in_str {
+            if esc { esc = false } else if b == 92u8 { esc = true } else if b == 34u8 { in_str = false }
+        } else if b == 34u8 {
+            in_str = true
+        } else if b == open_b {
+            depth += 1u64
+        } else if b == close_b {
+            depth -= 1u64
+            if depth == 0u64 {
+                return (s[start..(i + 1u64)].clone(), i + 1u64)
+            }
+        }
+        i += 1u64
+    }
+    fail IndraError.new(.InvalidStructuredOutput, "Unbalanced nested JSON structure in structured output", .None, false)
+}
