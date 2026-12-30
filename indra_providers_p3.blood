@@ -3,7 +3,7 @@ namespace kloks_blood.indra_providers
 // Poseidon Public-Contract Snapshot Translator for Indra Model Catalogue
 
 priv fn build_poseidon_intel(
-    m: kloks_blood.poseidon_contract.PoseidonModelEntry,
+    m: kloks_blood.poseidon_contract.LocalModelRecord,
     now_ms: u64,
 ) -> kloks_blood.indra_contract.IntelligenceProfile {
     kloks_blood.indra_contract.IntelligenceProfile {
@@ -34,7 +34,7 @@ priv fn infer_poseidon_category(
 }
 
 priv fn translate_poseidon_model(
-    m: kloks_blood.poseidon_contract.PoseidonModelEntry,
+    m: kloks_blood.poseidon_contract.LocalModelRecord,
     instance_id: str,
     inst_healthy: bool,
     queue_depth: u64,
