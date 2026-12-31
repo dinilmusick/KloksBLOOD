@@ -86,24 +86,19 @@ test "gaia 10 & 11: Hydra-managed workspace delegates to Hydra and never bypasse
     })?
     let sec_shards: Vec<str> = Vec.new()
     sec_shards.push("shard-sec-ws-hydra")
-    let _ = svc.hydra_port.hydra_store.attach_head(
-        fid.clone(),
-        "alice",
-        "head-sec-ws-hydra",
-        "Secondary Head",
-        .Secondary,
-        move sec_shards,
-        2050u64,
-    )
+    let _ = svc.hydra_port.hydra_store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: fid.clone(), owner_id: "alice", head_id: "head-sec-ws-hydra",
+        label: "Secondary Head", shard_ids: move sec_shards, make_main: false, now_ms: 2050u64
+    })?
     let _ = svc.write_text_file("alice", "ws-hydra", "src/main.blood", "fn main() {}", 2100u64)?
     assert svc.read_text_file("alice", "ws-hydra", "src/main.blood", 2150u64)? == "fn main() {}"
     // Hydra Main Head advanced and Secondary Head was marked Stale by Hydra itself.
-    let stale_before = svc.hydra_port.hydra_store.list_stale_or_failed_heads(fid.clone(), "alice")
-    assert stale_before is .Ok(heads) && heads.len() == 1u64
+    let heads = svc.hydra_port.hydra_store.list_stale_or_failed_heads(fid.clone(), "alice")?
+    assert heads.len() == 1u64
     let sync_res = svc.sync("alice", "ws-hydra", 2200u64)?
     assert sync_res.success && sync_res.storage_mode == .HydraManaged
-    let stale_after = svc.hydra_port.hydra_store.list_stale_or_failed_heads(fid, "alice")
-    assert stale_after is .Ok(heads2) && heads2.len() == 0u64
+    let heads2 = svc.hydra_port.hydra_store.list_stale_or_failed_heads(fid, "alice")?
+    assert heads2.len() == 0u64
     // Proof: Hydra-managed mode delegated to Hydra and NEVER bypassed to direct provider port.
     assert svc.hydra_port.call_count > 0u64
     assert svc.hydra_port.sync_count == 1u64
