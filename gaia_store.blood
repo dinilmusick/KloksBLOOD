@@ -1,0 +1,117 @@
+namespace kloks_blood.gaia_store
+
+// Gaia Durable Workspace Metadata Store (Part 1):
+// Durable snapshot DTOs, deep-clone helpers, and snapshot import/export.
+
+@derive(Show, std.Json)
+pub struct GaiaDurableSnapshot {
+    pub schema_version: u64
+    pub workspaces: Vec<kloks_blood.gaia_contract.GaiaWorkspace>
+    pub clones: Vec<kloks_blood.gaia_contract.GaiaCloneDestination>
+}
+
+pub struct DurableGaiaWorkspaceStore {
+    pub workspaces: Vec<kloks_blood.gaia_contract.GaiaWorkspace>
+    pub clones: Vec<kloks_blood.gaia_contract.GaiaCloneDestination>
+}
+
+pub fn DurableGaiaWorkspaceStore.new() -> DurableGaiaWorkspaceStore {
+    DurableGaiaWorkspaceStore {
+        workspaces: Vec.new()
+        clones: Vec.new()
+    }
+}
+
+pub fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+pub fn clone_bytes(data: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for i in 0..data.len() {
+        out.push(data[i])
+    }
+    move out
+}
+
+pub fn clone_storage_selection(
+    s: kloks_blood.gaia_contract.GaiaStorageSelection,
+) -> kloks_blood.gaia_contract.GaiaStorageSelection {
+    kloks_blood.gaia_contract.GaiaStorageSelection {
+        mode: s.mode
+        provider_family: s.provider_family
+        account_ref: clone_opt_str(s.account_ref)
+        resource_ref: clone_opt_str(s.resource_ref)
+        hydra_folder_id: clone_opt_str(s.hydra_folder_id)
+    }
+}
+
+pub fn clone_workspace(
+    w: kloks_blood.gaia_contract.GaiaWorkspace,
+) -> kloks_blood.gaia_contract.GaiaWorkspace {
+    kloks_blood.gaia_contract.GaiaWorkspace {
+        workspace_id: w.workspace_id.clone()
+        owner_id: w.owner_id.clone()
+        name: w.name.clone()
+        kind: w.kind
+        state: w.state
+        storage: clone_storage_selection(w.storage)
+        root_path: w.root_path.clone()
+        created_ms: w.created_ms
+        updated_ms: w.updated_ms
+        expires_at_ms: w.expires_at_ms
+        sync_policy: w.sync_policy
+    }
+}
+
+pub fn clone_destination(
+    c: kloks_blood.gaia_contract.GaiaCloneDestination,
+) -> kloks_blood.gaia_contract.GaiaCloneDestination {
+    kloks_blood.gaia_contract.GaiaCloneDestination {
+        clone_id: c.clone_id.clone()
+        workspace_id: c.workspace_id.clone()
+        owner_id: c.owner_id.clone()
+        label: c.label.clone()
+        provider_family: c.provider_family
+        account_ref: c.account_ref.clone()
+        resource_ref: c.resource_ref.clone()
+        status: c.status
+        created_ms: c.created_ms
+        last_synced_ms: c.last_synced_ms
+        files_synced: c.files_synced
+    }
+}
+
+pub fn DurableGaiaWorkspaceStore.export_snapshot_json(
+    store: DurableGaiaWorkspaceStore,
+) -> str {
+    let ws: Vec<kloks_blood.gaia_contract.GaiaWorkspace> = Vec.new()
+    for w in store.workspaces {
+        ws.push(clone_workspace(w))
+    }
+    let cs: Vec<kloks_blood.gaia_contract.GaiaCloneDestination> = Vec.new()
+    for c in store.clones {
+        cs.push(clone_destination(c))
+    }
+    std.json.encode(GaiaDurableSnapshot {
+        schema_version: 1u64
+        workspaces: move ws
+        clones: move cs
+    })
+}
+
+pub fn DurableGaiaWorkspaceStore.from_snapshot_json(
+    raw: str,
+) -> DurableGaiaWorkspaceStore fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+    let parsed = match std.json.decode<GaiaDurableSnapshot>(raw) {
+        .Ok(snap) => snap
+        .Err(_) => fail .InvalidInput
+    }
+    DurableGaiaWorkspaceStore {
+        workspaces: move parsed.workspaces
+        clones: move parsed.clones
+    }
+}
