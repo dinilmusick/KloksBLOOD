@@ -1,0 +1,20 @@
+namespace kloks_blood.karma_client
+
+pub fn KarmaClient.submit_placed<T: KarmaClientTransport>(
+    mut client: KarmaClient<T>,
+    registry: kloks_blood.karma_site_registry.KarmaSiteRegistry,
+    mut gravity: kloks_blood.gravity.GravityEngine,
+    candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+    submission: kloks_blood.karma_contract.WorkloadSubmission,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let decision = kloks_blood.karma_site_registry.select_candidate_with_gravity(mut gravity, candidates)?
+    let shard = match registry.find_shard_for_candidate(decision.candidate_id) {
+        .Some(s) => s
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable,
+            "No registered Karma Server owns Gravity-selected candidate ${decision.candidate_id}",
+            true,
+        )
+    }
+    client.submit(shard, decision.candidate_id, submission)?
+}
