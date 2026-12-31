@@ -1,0 +1,155 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Service (Part 6): Clone Replication Engine (DirectProvider mode only).
+
+pub fn GaiaService.add_clone_destination<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    clone_id: str,
+    label: str,
+    provider_family: kloks_blood.gaia_contract.GaiaProviderFamily,
+    account_ref: str,
+    resource_ref: str,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaCloneDestination fails { GaiaServiceError } {
+    let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+    if ws.storage.mode == .HydraManaged {
+        fail GaiaServiceError.new(
+            .PersistenceUnsupported,
+            "Hydra-managed workspaces use Hydra Head/Shard replication rather than manual direct clones",
+            false,
+        )
+    }
+    if clone_id.trim().is_empty() || label.trim().is_empty()
+        || account_ref.trim().is_empty() || resource_ref.trim().is_empty()
+    {
+        fail GaiaServiceError.new(.InvalidInput, "Clone destination requires clone_id, label, account_ref, and resource_ref", false)
+    }
+    if kloks_blood.gaia_contract.contains_forbidden_credential(account_ref)
+        || kloks_blood.gaia_contract.contains_forbidden_credential(resource_ref)
+    {
+        fail GaiaServiceError.new(.InvalidInput, "Raw credentials are forbidden in clone destination metadata", false)
+    }
+    let dest = kloks_blood.gaia_contract.GaiaCloneDestination {
+        clone_id: clone_id.clone(), workspace_id: workspace_id.clone(), owner_id: owner_id.clone(),
+        label: label.clone(), provider_family: provider_family, account_ref: account_ref.clone(),
+        resource_ref: resource_ref.clone(), status: .Connected, created_ms: now_ms,
+        last_synced_ms: .None, files_synced: 0u64
+    }
+    service.store.upsert_clone(kloks_blood.gaia_store.clone_destination(dest))
+    dest
+}
+
+pub fn GaiaService.remove_clone_destination<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    clone_id: str,
+) -> bool fails { GaiaServiceError } {
+    let _ = resolve_owned_workspace(service, owner_id, workspace_id)?
+    service.store.remove_clone(owner_id, workspace_id, clone_id)
+}
+
+pub fn GaiaService.list_clone_destinations<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+) -> Vec<kloks_blood.gaia_contract.GaiaCloneDestination> fails { GaiaServiceError } {
+    let _ = resolve_owned_workspace(service, owner_id, workspace_id)?
+    service.store.list_clones(owner_id, workspace_id)
+}
+
+priv fn replicate_to_single_clone<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    dest: kloks_blood.gaia_contract.GaiaCloneDestination,
+    files: Vec<kloks_blood.gaia_store.GaiaWorkingFile>,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaCloneDestinationResult {
+    let ctx = kloks_blood.gaia_contract.GaiaStorageOperationContext {
+        owner_id: ws.owner_id.clone(), workspace_id: ws.workspace_id.clone(),
+        account_ref: .Some(dest.account_ref.clone()), now_ms: now_ms
+    }
+    let copied = 0u64
+    for f in files {
+        let full = match resolve_backend_path(ws, f.path, false) {
+            .Ok(p) => p
+            .Err(err) => return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
+                clone_id: dest.clone_id.clone(), label: dest.label.clone(),
+                provider_family: dest.provider_family, files_synced: copied,
+                status: .Error, error: .Some(err.message)
+            }
+        }
+        let wres = service.direct_port.write(
+            ctx, dest.resource_ref.clone(), full,
+            kloks_blood.gaia_store.clone_bytes(f.content),
+            kloks_blood.gaia_store.clone_opt_str(f.content_type),
+        )
+        if wres is .Err(_) {
+            return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
+                clone_id: dest.clone_id.clone(), label: dest.label.clone(),
+                provider_family: dest.provider_family, files_synced: copied,
+                status: .Error, error: .Some("Clone replication failed on destination '${dest.label}'")
+            }
+        }
+        copied += 1u64
+    }
+    kloks_blood.gaia_contract.GaiaCloneDestinationResult {
+        clone_id: dest.clone_id.clone(), label: dest.label.clone(),
+        provider_family: dest.provider_family, files_synced: copied, status: .Synced, error: .None
+    }
+}
+
+pub fn GaiaService.sync_clones<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaCloneSyncReport fails { GaiaServiceError } {
+    let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+    if ws.storage.mode == .HydraManaged {
+        fail GaiaServiceError.new(.PersistenceUnsupported, "Hydra-managed workspaces delegate replication to Hydra", false)
+    }
+    let clones = service.store.list_clones(owner_id, workspace_id)
+    let files = service.working_area.list_all_files(workspace_id)
+    let results: Vec<kloks_blood.gaia_contract.GaiaCloneDestinationResult> = Vec.new()
+    let total_files = 0u64
+    let ok_dests = 0u64
+    let fail_dests = 0u64
+    for c in clones {
+        let res = replicate_to_single_clone(mut service, ws, c, files, now_ms)
+        let updated = kloks_blood.gaia_store.clone_destination(c)
+        updated.status = res.status
+        if res.status == .Synced {
+            updated.last_synced_ms = .Some(now_ms)
+            updated.files_synced = res.files_synced
+            total_files += res.files_synced
+            ok_dests += 1u64
+        } else {
+            fail_dests += 1u64
+        }
+        service.store.upsert_clone(updated)
+        results.push(move res)
+    }
+    kloks_blood.gaia_contract.GaiaCloneSyncReport {
+        workspace_id: workspace_id.clone(), total_files_synced: total_files,
+        succeeded_destinations: ok_dests, failed_destinations: fail_dests,
+        results: move results, completed_ms: now_ms, success: fail_dests == 0u64
+    }
+}
