@@ -1,0 +1,98 @@
+namespace kloks_blood.gaia_service
+
+// Gaia service foundation. Implementations are supplied by the follow-on
+// implementation PR; this module defines the stable service boundary.
+
+@derive(Show, std.Json)
+pub struct GaiaServiceError {
+    pub code: kloks_blood.gaia_contract.GaiaErrorCode
+    pub message: str
+    pub retryable: bool
+}
+
+pub trait GaiaWorkspaceStore {
+    fn get(store: Self, owner_id: str, workspace_id: str) -> Option<kloks_blood.gaia_contract.GaiaWorkspace>
+    fn list(store: Self, owner_id: str) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace>
+    fn insert(mut store: Self, workspace: kloks_blood.gaia_contract.GaiaWorkspace) -> bool
+    fn replace(mut store: Self, workspace: kloks_blood.gaia_contract.GaiaWorkspace) -> bool
+    fn remove(mut store: Self, owner_id: str, workspace_id: str) -> bool
+}
+
+pub trait GaiaServicePort {
+    fn create_workspace(
+        mut service: Self,
+        input: kloks_blood.gaia_contract.GaiaWorkspaceCreateInput,
+    ) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError }
+
+    fn get_workspace(
+        service: Self,
+        owner_id: str,
+        workspace_id: str,
+    ) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError }
+
+    fn list_workspaces(
+        service: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace>
+
+    fn delete_workspace(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError }
+
+    fn list_files(
+        service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { GaiaServiceError }
+
+    fn read_file(
+        service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> Vec<u8> fails { GaiaServiceError }
+
+    fn write_file(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        content: Vec<u8>,
+        content_type: Option<str>,
+        now_ms: u64,
+    ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError }
+
+    fn mkdir(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError }
+
+    fn delete_file(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError }
+
+    fn sync(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.gaia_contract.GaiaSyncResult fails { GaiaServiceError }
+
+    fn expire_temporary_workspaces(
+        mut service: Self,
+        now_ms: u64,
+    ) -> u64
+}
