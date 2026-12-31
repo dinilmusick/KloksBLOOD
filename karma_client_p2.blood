@@ -7,7 +7,17 @@ pub fn KarmaClient.submit_placed<T: KarmaClientTransport>(
     candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
     submission: kloks_blood.karma_contract.WorkloadSubmission,
 ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
-    let decision = kloks_blood.karma_site_registry.select_candidate_with_gravity(mut gravity, candidates)?
+    // Language/environment capability is primary: filter to candidates hosted on ready
+    // Karma Servers that advertise support for the requested runtime before Gravity scores them.
+    let eligible = registry.filter_candidates_for_language(candidates, submission.runtime)
+    if eligible.len() == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "No ready Karma Server supports runtime/language '${submission.runtime}'",
+            false,
+        )
+    }
+    let decision = kloks_blood.karma_site_registry.select_candidate_with_gravity(mut gravity, eligible)?
     let shard = match registry.find_shard_for_candidate(decision.candidate_id) {
         .Some(s) => s
         .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
