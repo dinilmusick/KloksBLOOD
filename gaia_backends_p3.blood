@@ -99,7 +99,7 @@ pub fn hydra_create_folder_impl(
         port.hydra_store.register_shard(kloks_blood.hydra.HydraShard {
             shard_id: shard_id.clone()
             provider_family: "hydra_managed"
-            account_ref: acc
+            account_ref: acc.clone()
             namespace_ref: "gaia/${context.workspace_id}"
             label: "Gaia Workspace Main Shard"
             storage_class: "standard"

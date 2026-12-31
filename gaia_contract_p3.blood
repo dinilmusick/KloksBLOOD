@@ -13,6 +13,7 @@ pub fn provider_family_id(family: GaiaProviderFamily) -> str {
 
 pub fn redact_gaia_text(raw: str) -> str {
     let out = kloks_blood.karma_contract.redact_sensitive_text(raw)
+    out = out.replace("[REDACTED_SENSITIVE_CONTENT]", "[REDACTED]")
     out = out.replace("ya29.", "[REDACTED]")
     out = out.replace("K00", "[REDACTED]")
     out
