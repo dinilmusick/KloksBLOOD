@@ -1,0 +1,151 @@
+namespace kloks_blood.techne_orchestration
+
+// End-to-end Techne workflow orchestration consolidating existing KloksBLOOD services:
+//   Techne -> Klev (decomposition) -> Mycelium Beta (durable ledger/queue)
+//   -> Karma Client (language-first + Gravity placement) -> Karma Server (Acorn / other engines)
+//   -> Mycelium Beta (receipts/outbox) -> Techne (ordered reassembly).
+
+@derive(Show, std.Json)
+pub struct TechneScriptTask {
+    pub task_id: str
+    pub language: str
+    pub source_code: str
+    pub entrypoint: str
+}
+
+@derive(Show, std.Json)
+pub struct TechneWorkflowPlan {
+    pub run_id: str
+    pub workflow_id: str
+    pub owner_id: str
+    pub tasks: Vec<TechneScriptTask>
+    pub target_chunks: u64
+}
+
+@derive(Show, std.Json)
+pub struct TechneDecomposedChunk {
+    pub chunk_id: str
+    pub index: u64
+    pub span_start: u64
+    pub span_end: u64
+    pub language: str
+    pub task_ids: Vec<str>
+    pub combined_source: str
+    pub queue_name: str
+    pub job_id: str
+}
+
+@derive(Show, std.Json)
+pub struct TechneChunkResult {
+    pub chunk_id: str
+    pub index: u64
+    pub language: str
+    pub job_id: str
+    pub karma_execution_id: str
+    pub selected_candidate_id: str
+    pub provider: str
+    pub status: kloks_blood.karma_contract.KarmaLifecycleState
+    pub output: str
+}
+
+@derive(Show, std.Json)
+pub struct TechneOrchestrationResult {
+    pub run_id: str
+    pub workflow_id: str
+    pub chunk_count: u64
+    pub ledger_jobs_enqueued: u64
+    pub ledger_receipts_recorded: u64
+    pub outbox_events_emitted: u64
+    pub chunk_results: Vec<TechneChunkResult>
+    pub assembled_output: str
+    pub succeeded: bool
+}
+
+priv fn build_klev_candidates(tasks: Vec<TechneScriptTask>) -> Vec<kloks_blood.klev.KlevCandidatePoint> {
+    let out: Vec<kloks_blood.klev.KlevCandidatePoint> = Vec.new()
+    for i in 1..tasks.len() {
+        let prev_lang = kloks_blood.karma_contract.normalize_language_id(tasks[i - 1u64].language)
+        let cur_lang = kloks_blood.karma_contract.normalize_language_id(tasks[i].language)
+        let tags: Vec<str> = Vec.new()
+        tags.push("task_boundary")
+        if prev_lang != cur_lang { tags.push("lang_boundary") }
+        out.push(kloks_blood.klev.KlevCandidatePoint { position: i, tags: move tags, label: tasks[i].task_id.clone() })
+    }
+    move out
+}
+
+pub fn decompose_plan_with_klev(
+    plan: TechneWorkflowPlan,
+) -> Vec<TechneDecomposedChunk> fails { kloks_blood.techne_contract.TechneError } {
+    if plan.tasks.len() == 0u64 {
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "Techne workflow plan has no tasks", false)
+    }
+    let frag_count = if plan.target_chunks == 0u64 { 1u64 } else if plan.target_chunks > plan.tasks.len() { plan.tasks.len() } else { plan.target_chunks }
+    let cfg = kloks_blood.klev.KlevSymmetricConfig {
+        fragment_count: frag_count, selector_param: "tasks", allow_rule_fallback: true, max_boundary_search_ratio: 1.0f64,
+    }
+    let rules: Vec<kloks_blood.klev.KlevTagRule> = Vec.new()
+    rules.push(kloks_blood.klev.KlevTagRule { id: "prefer-lang-boundary", required_tag: "lang_boundary", priority: 100i64 })
+    rules.push(kloks_blood.klev.KlevTagRule { id: "task-boundary", required_tag: "task_boundary", priority: 10i64 })
+    let spans = try {
+        kloks_blood.klev.cleave_symmetric_span(plan.tasks.len(), cfg, build_klev_candidates(plan.tasks), rules)?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "Klev decomposition failed: ${err}", false)
+    }
+    let chunks: Vec<TechneDecomposedChunk> = Vec.new()
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        let lang = kloks_blood.karma_contract.normalize_language_id(plan.tasks[sp.start].language)
+        let tids: Vec<str> = Vec.new()
+        let src = ""
+        for j in sp.start..sp.end {
+            tids.push(plan.tasks[j].task_id.clone())
+            if j > sp.start { src.push("\n") }
+            src.push(plan.tasks[j].source_code.clone())
+        }
+        let cid = "chunk-${sp.index}-${lang}"
+        chunks.push(TechneDecomposedChunk {
+            chunk_id: cid.clone(), index: sp.index, span_start: sp.start, span_end: sp.end,
+            language: lang.clone(), task_ids: move tids, combined_source: src,
+            queue_name: "karma.chunks.${lang}", job_id: "job-${plan.run_id}-${cid}",
+        })
+    }
+    move chunks
+}
+
+pub fn enqueue_chunks_to_mycelium_beta<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    plan: TechneWorkflowPlan,
+    chunks: Vec<TechneDecomposedChunk>,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.techne_contract.TechneError } {
+    let events = 0u64
+    try {
+        kloks_blood.mycelium_beta_hub.hub_append_outbox_event(mut hub, caller, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+            event_id: "evt-${plan.run_id}-admitted", event_kind: "workflow.admitted",
+            aggregate_id: plan.run_id.clone(), target_application_id: .Some(caller.application_id.clone()),
+            idempotency_key: "wf:${plan.run_id}:admitted", payload_ref: "chunks:${chunks.len()}", created_at_ms: now_ms,
+        })?
+        events = events + 1u64
+        for i in 0..chunks.len() {
+            let ch = chunks[i]
+            kloks_blood.mycelium_beta_service.MyceliumBetaClient.enqueue(mut hub, caller, kloks_blood.mycelium_beta_contract.BetaJobSubmission {
+                job_id: ch.job_id.clone(), owner_id: plan.owner_id.clone(),
+                caller_application_id: caller.application_id.clone(), target_application_id: .Some("karma-client"),
+                queue_name: ch.queue_name.clone(), job_kind: "karma.script.${ch.language}",
+                payload_ref: ch.chunk_id.clone(), idempotency_key: "techne:${plan.run_id}:${ch.chunk_id}",
+                priority: 10u64, max_attempts: 3u64, available_at_ms: now_ms, expires_at_ms: .None,
+            })?
+            kloks_blood.mycelium_beta_hub.hub_append_outbox_event(mut hub, caller, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+                event_id: "evt-${plan.run_id}-${ch.chunk_id}-ready", event_kind: "dispatch.ready",
+                aggregate_id: ch.job_id.clone(), target_application_id: .Some("karma-client"),
+                idempotency_key: "wf:${plan.run_id}:${ch.chunk_id}:ready", payload_ref: ch.queue_name.clone(), created_at_ms: now_ms,
+            })?
+            events = events + 1u64
+        }
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(.DispatchFailed, "Mycelium Beta ledger enqueue failed: ${err.message}", err.retryable)
+    }
+    events
+}
