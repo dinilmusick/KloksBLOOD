@@ -89,7 +89,7 @@ priv fn strip_root_prefix(root_path: str, full_path: str) -> str {
     if root_path.is_empty() { return full_path.clone() }
     let prefix = "${root_path}/"
     if full_path.starts_with(prefix) {
-        return full_path.slice(prefix.len(), full_path.len())
+        return full_path[prefix.len()..full_path.len()]
     }
     full_path.clone()
 }
