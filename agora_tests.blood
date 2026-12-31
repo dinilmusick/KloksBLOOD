@@ -1,0 +1,129 @@
+namespace kloks_blood.agora_tests
+
+// Agora Native Blood Test Suite (Part 1):
+// Direct conversations, group conversations & membership, messaging,
+// HTML sanitization, replies, idempotent retries, delivery transitions, retention.
+
+pub fn make_caller(owner_id: str, actor_id: str, scopes_csv: str) -> kloks_blood.agora_contract.AgoraCaller {
+    let scopes: Vec<str> = Vec.new()
+    let parts = scopes_csv.split(",")
+    for i in 0..parts.len() {
+        let s = parts[i].trim()
+        if s.len() > 0u64 { scopes.push(s.clone()) }
+    }
+    kloks_blood.agora_contract.AgoraCaller {
+        owner_id: owner_id.clone()
+        actor_id: actor_id.clone()
+        application_id: "test-app"
+        scopes: move scopes
+        request_id: .None
+    }
+}
+
+pub fn new_test_service() -> kloks_blood.agora_service.AgoraService<kloks_blood.agora_storage.InMemoryAgoraStore, kloks_blood.agora_storage.InMemoryAgoraEventPort> {
+    kloks_blood.agora_service.AgoraService.new(
+        kloks_blood.agora_storage.InMemoryAgoraStore.new(),
+        kloks_blood.agora_storage.InMemoryAgoraEventPort.new(),
+    )
+}
+
+test "agora 1: direct conversation creation, archive, restore, and self-chat rejection" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = make_caller("owner-1", "bob", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{\"channel\":\"dm\"}", 1000u64)?
+    assert conv.kind == .Direct
+    assert conv.participant_ids.len() == 2u64
+    assert conv.revision == 1u64
+    assert !conv.archived
+    let fetched = svc.get_conversation(bob, conv.id.clone())?
+    assert fetched.id == conv.id
+    let archived = svc.set_conversation_archived(alice, conv.id.clone(), true, 1u64, 1100u64)?
+    assert archived.archived
+    assert archived.revision == 2u64
+    let restored = svc.set_conversation_archived(alice, conv.id.clone(), false, 2u64, 1200u64)?
+    assert !restored.archived
+    let self_err = try {
+        let _bad = svc.create_direct_conversation(alice, "alice", "{}", 1300u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .InvalidInput
+    }
+    assert self_err
+}
+
+test "agora 2: group creation, metadata updates, and authorized member add/remove" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let initial: Vec<str> = Vec.new()
+    initial.push("bob")
+    let grp = svc.create_group_conversation(alice, "Design Core", "Agora architecture", "v1", initial, 2000u64)?
+    assert grp.kind == .Group
+    assert grp.participant_ids.len() == 2u64
+    let updated = svc.update_group_conversation(alice, grp.id.clone(), .Some("Design Core v2"), .Some("Updated desc"), .Some("v2"), 1u64, 2100u64)?
+    assert updated.revision == 2u64
+    assert updated.topic == "v2"
+    let added = svc.add_group_member(alice, grp.id.clone(), "carol", "member", 2u64, 2200u64)?
+    assert added.participant_ids.len() == 3u64
+    let members = svc.list_members(alice, grp.id.clone())?
+    assert members.len() == 3u64
+    let removed = svc.remove_group_member(alice, grp.id.clone(), "bob", 3u64, 2300u64)?
+    assert removed.participant_ids.len() == 2u64
+}
+
+test "agora 3: messaging formats, HTML sanitization, replies, pagination, and retention pruning" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = make_caller("owner-1", "bob", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let r1 = svc.send_message(alice, conv.id.clone(), "Hello **world**", .Markdown, .None, .None, "{}", 1000u64)?
+    let r2 = svc.send_message(bob, conv.id.clone(), "<p>Hi</p><script>alert(1)</script><a href=\"javascript:x\">x</a>", .Html, .Some(r1.entity_id.clone()), .None, "{}", 2000u64)?
+    let page = svc.list_messages(alice, conv.id.clone(), .None, 10u64)?
+    assert page.items.len() == 2u64
+    assert page.items[0].body_format == .Markdown
+    assert page.items[1].body_format == .Html
+    assert !page.items[1].body.contains("<script")
+    assert !page.items[1].body.contains("javascript:")
+    assert page.items[1].reply_to_id == .Some(r1.entity_id)
+    assert r2.entity_id.len() > 0u64
+    let pruned_early = svc.prune_expired_messages(alice, 5000u64)?
+    assert pruned_early == 0u64
+    let pruned_late = svc.prune_expired_messages(alice, 2000u64 + kloks_blood.agora_contract.AGORA_DEFAULT_RETENTION_MS + 1u64)?
+    assert pruned_late == 2u64
+}
+
+test "agora 4: idempotent message retries do not duplicate messages or events" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let r1 = svc.send_message(alice, conv.id.clone(), "Deploy now", .PlainText, .None, .Some("idem-key-0001"), "{}", 1010u64)?
+    assert !r1.replayed
+    let r2 = svc.send_message(alice, conv.id.clone(), "Deploy now", .PlainText, .None, .Some("idem-key-0001"), "{}", 1020u64)?
+    assert r2.replayed
+    assert r2.entity_id == r1.entity_id
+    let page = svc.list_messages(alice, conv.id.clone(), .None, 10u64)?
+    assert page.items.len() == 1u64
+}
+
+test "agora 5: monotonic delivery-state transitions and backward transition rejection" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = make_caller("owner-1", "bob", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let r = svc.send_message(alice, conv.id.clone(), "Ping", .PlainText, .None, .None, "{}", 1010u64)?
+    let m1 = svc.update_message_delivery_state(alice, r.entity_id.clone(), .Queued, 1020u64)?
+    assert m1.delivery_state == .Queued
+    let m2 = svc.update_message_delivery_state(alice, r.entity_id.clone(), .Dispatched, 1030u64)?
+    assert m2.delivery_state == .Dispatched
+    let m3 = svc.update_message_delivery_state(bob, r.entity_id.clone(), .Delivered, 1040u64)?
+    assert m3.delivery_state == .Delivered
+    let m4 = svc.update_message_delivery_state(bob, r.entity_id.clone(), .Read, 1050u64)?
+    assert m4.delivery_state == .Read
+    let backward_rejected = try {
+        let _bad = svc.update_message_delivery_state(bob, r.entity_id.clone(), .Dispatched, 1060u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Conflict
+    }
+    assert backward_rejected
+}
