@@ -1,0 +1,115 @@
+namespace kloks_blood.mycelium_beta_neon
+
+// Neon Service Adapter for Mycelium Beta.
+// Contacts the standalone kloks_blood.neon.NeonService directly;
+// all credentials and scoped grants are managed by Pandora (PandoraCredentialResolver).
+
+pub struct BetaNeonServiceTarget {
+    pub account_alias: str
+    pub project_id: str
+    pub branch_id: str
+    pub database_name: str
+    pub role_name: str
+}
+
+pub struct BetaNeonServiceAdapter<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub target: BetaNeonServiceTarget
+    pub service: kloks_blood.neon.NeonService<T, P>
+}
+
+pub fn BetaNeonServiceAdapter.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    target: BetaNeonServiceTarget,
+    move service: kloks_blood.neon.NeonService<T, P>,
+) -> BetaNeonServiceAdapter<T, P> {
+    BetaNeonServiceAdapter { target: target.clone(), service: move service }
+}
+
+pub fn neon_verify_and_check_status<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaNeonServiceAdapter<T, P>,
+    now_ms: u64,
+) -> kloks_blood.neon.NeonProjectStatus fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = try {
+        adapter.service.verify_account(adapter.target.account_alias, now_ms)?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    try {
+        adapter.service.get_project_status(
+            adapter.target.account_alias,
+            adapter.target.project_id,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+}
+
+/// Resolves password-redacted PostgreSQL connection metadata via NeonService + Pandora.
+/// Plaintext database passwords are never exposed through Mycelium Beta.
+pub fn neon_resolve_redacted_connection<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaNeonServiceAdapter<T, P>,
+    now_ms: u64,
+) -> kloks_blood.neon.NeonConnectionMetadata fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let resp = try {
+        adapter.service.get_connection_metadata(
+            adapter.target.account_alias,
+            adapter.target.project_id,
+            adapter.target.branch_id,
+            adapter.target.database_name,
+            adapter.target.role_name,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    resp.data
+}
+
+pub fn neon_ensure_coordination_database<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaNeonServiceAdapter<T, P>,
+    now_ms: u64,
+) -> kloks_blood.neon.NeonDatabase fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let listed = try {
+        adapter.service.list_databases(
+            adapter.target.account_alias,
+            adapter.target.project_id,
+            adapter.target.branch_id,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    for i in 0..listed.data.len() {
+        if listed.data[i].name == adapter.target.database_name {
+            return listed.data[i].clone()
+        }
+    }
+    let created = try {
+        adapter.service.create_database(
+            adapter.target.account_alias,
+            adapter.target.project_id,
+            adapter.target.branch_id,
+            adapter.target.database_name,
+            adapter.target.role_name,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    created.data
+}
