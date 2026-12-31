@@ -71,7 +71,7 @@ pub fn upsert_hydra_payload(
         content: kloks_blood.gaia_store.clone_bytes(content)
         content_type: kloks_blood.gaia_store.clone_opt_str(content_type)
         updated_ms: now_ms
-        checksum: cs
+        checksum: cs.clone()
     })
     ()
 }
@@ -109,17 +109,22 @@ pub fn hydra_create_folder_impl(
     } catch {
         _ => fail .HydraOperationFailed
     }
-    if port.hydra_store.create_folder(
-        fid.clone(), context.owner_id.clone(), name.clone(), .SoftwareProject, parent_folder_id, context.now_ms,
-    ) is .Err(_) {
-        fail .HydraOperationFailed
+    try {
+        let _ = port.hydra_store.create_folder(
+            fid.clone(), context.owner_id.clone(), name.clone(), parent_folder_id, .SoftwareProject, context.now_ms,
+        )?
+    } catch {
+        _ => fail .HydraOperationFailed
     }
     let sids: Vec<str> = Vec.new()
     sids.push(shard_id)
-    if port.hydra_store.attach_head(
-        fid.clone(), context.owner_id.clone(), head_id, "Main Head", .Main, move sids, context.now_ms,
-    ) is .Err(_) {
-        fail .HydraOperationFailed
+    try {
+        let _ = port.hydra_store.add_head(kloks_blood.hydra.AddHeadInput {
+            folder_id: fid.clone(), owner_id: context.owner_id.clone(), head_id: head_id,
+            label: "Main Head", shard_ids: move sids, make_main: true, now_ms: context.now_ms
+        })?
+    } catch {
+        _ => fail .HydraOperationFailed
     }
     fid
 }
