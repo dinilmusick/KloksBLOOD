@@ -1,0 +1,171 @@
+namespace kloks_blood.agora_storage
+
+// Reference In-Memory Durable-Semantics Store (Part 5):
+// Artifacts, approvals, AgoraStore impl, and InMemoryAgoraEventPort.
+
+pub fn mem_save_artifact(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.CollaborationArtifact,
+    expected_revision: Option<u64>,
+) -> kloks_blood.agora_contract.CollaborationArtifact fails { kloks_blood.agora_contract.AgoraError } {
+    match expected_revision {
+        .Some(exp) => {
+            for i in 0..store.artifacts.len() {
+                if store.artifacts[i].owner_id == row.owner_id && store.artifacts[i].id == row.id {
+                    if store.artifacts[i].revision != exp {
+                        fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "artifact revision conflict", true)
+                    }
+                    let updated = kloks_blood.agora_contract.clone_artifact(row)
+                    store.artifacts[i] = kloks_blood.agora_contract.clone_artifact(updated)
+                    return move updated
+                }
+            }
+            fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "artifact not found", false)
+        }
+        .None => {
+            let saved = kloks_blood.agora_contract.clone_artifact(row)
+            if saved.id.trim().len() == 0u64 || saved.id == "pending" {
+                saved.id = mem_next_id(mut store, "art")
+            }
+            store.artifacts.push(kloks_blood.agora_contract.clone_artifact(saved))
+            move saved
+        }
+    }
+}
+
+pub fn mem_get_artifact(store: InMemoryAgoraStore, owner_id: str, artifact_id: str) -> Option<kloks_blood.agora_contract.CollaborationArtifact> {
+    for i in 0..store.artifacts.len() {
+        if store.artifacts[i].owner_id == owner_id && store.artifacts[i].id == artifact_id {
+            return .Some(kloks_blood.agora_contract.clone_artifact(store.artifacts[i]))
+        }
+    }
+    .None
+}
+
+pub fn mem_list_artifacts(store: InMemoryAgoraStore, owner_id: str, conversation_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.CollaborationArtifact> {
+    let eff = kloks_blood.agora_contract.clamp_page_limit(limit)
+    let start_after = match cursor { .Some(c) => c.clone(), .None => "" }
+    let passed = start_after.len() == 0u64
+    let items: Vec<kloks_blood.agora_contract.CollaborationArtifact> = Vec.new()
+    let next_cursor: Option<str> = .None
+    for i in 0..store.artifacts.len() {
+        if store.artifacts[i].owner_id != owner_id || store.artifacts[i].conversation_id != conversation_id { continue }
+        if !passed {
+            if store.artifacts[i].id == start_after { passed = true }
+            continue
+        }
+        if items.len() < eff { items.push(kloks_blood.agora_contract.clone_artifact(store.artifacts[i])) }
+        else { next_cursor = .Some(items[items.len() - 1u64].id.clone()); break }
+    }
+    kloks_blood.agora_contract.AgoraPage { items: move items, next_cursor: next_cursor }
+}
+
+pub fn mem_create_approval(mut store: InMemoryAgoraStore, row: kloks_blood.agora_contract.AgoraApproval) -> kloks_blood.agora_contract.AgoraApproval {
+    let saved = kloks_blood.agora_contract.clone_approval(row)
+    if saved.id.trim().len() == 0u64 || saved.id == "pending" { saved.id = mem_next_id(mut store, "agap") }
+    store.approvals.push(kloks_blood.agora_contract.clone_approval(saved))
+    move saved
+}
+
+pub fn mem_get_approval(store: InMemoryAgoraStore, owner_id: str, approval_id: str) -> Option<kloks_blood.agora_contract.AgoraApproval> {
+    for i in 0..store.approvals.len() {
+        if store.approvals[i].owner_id == owner_id && store.approvals[i].id == approval_id {
+            return .Some(kloks_blood.agora_contract.clone_approval(store.approvals[i]))
+        }
+    }
+    .None
+}
+
+pub fn mem_list_approvals(store: InMemoryAgoraStore, owner_id: str, limit: u64) -> Vec<kloks_blood.agora_contract.AgoraApproval> {
+    let eff = kloks_blood.agora_contract.clamp_page_limit(limit)
+    let out: Vec<kloks_blood.agora_contract.AgoraApproval> = Vec.new()
+    for i in 0..store.approvals.len() {
+        if store.approvals[i].owner_id == owner_id && out.len() < eff {
+            out.push(kloks_blood.agora_contract.clone_approval(store.approvals[i]))
+        }
+    }
+    move out
+}
+
+pub fn mem_update_approval(mut store: InMemoryAgoraStore, row: kloks_blood.agora_contract.AgoraApproval, expected_revision: u64) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError } {
+    for i in 0..store.approvals.len() {
+        if store.approvals[i].owner_id == row.owner_id && store.approvals[i].id == row.id {
+            if store.approvals[i].revision != expected_revision {
+                fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "approval revision conflict", true)
+            }
+            let updated = kloks_blood.agora_contract.clone_approval(row)
+            store.approvals[i] = kloks_blood.agora_contract.clone_approval(updated)
+            return move updated
+        }
+    }
+    fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "approval not found", false)
+}
+
+impl AgoraStore for InMemoryAgoraStore {
+    fn create_conversation(mut store: Self, row: kloks_blood.agora_contract.Conversation) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } { mem_create_conversation(mut store, row)? }
+    fn get_conversation(store: Self, owner_id: str, conversation_id: str) -> Option<kloks_blood.agora_contract.Conversation> fails { kloks_blood.agora_contract.AgoraError } { mem_get_conversation(store, owner_id, conversation_id) }
+    fn list_conversations(store: Self, owner_id: str, actor_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Conversation> fails { kloks_blood.agora_contract.AgoraError } { mem_list_conversations(store, owner_id, actor_id, cursor, limit) }
+    fn update_conversation(mut store: Self, row: kloks_blood.agora_contract.Conversation, expected_revision: u64) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } { mem_update_conversation(mut store, row, expected_revision)? }
+    fn add_member(mut store: Self, member: kloks_blood.agora_contract.ConversationMember) -> () fails { kloks_blood.agora_contract.AgoraError } { mem_add_member(mut store, member) }
+    fn remove_member(mut store: Self, owner_id: str, conversation_id: str, actor_id: str) -> () fails { kloks_blood.agora_contract.AgoraError } { mem_remove_member(mut store, owner_id, conversation_id, actor_id) }
+    fn list_members(store: Self, owner_id: str, conversation_id: str) -> Vec<kloks_blood.agora_contract.ConversationMember> fails { kloks_blood.agora_contract.AgoraError } { mem_list_members(store, owner_id, conversation_id) }
+    fn append_message(mut store: Self, row: kloks_blood.agora_contract.Message) -> kloks_blood.agora_contract.AgoraMutationReceipt fails { kloks_blood.agora_contract.AgoraError } { mem_append_message(mut store, row)? }
+    fn get_message(store: Self, owner_id: str, message_id: str) -> Option<kloks_blood.agora_contract.Message> fails { kloks_blood.agora_contract.AgoraError } { mem_get_message(store, owner_id, message_id) }
+    fn list_messages(store: Self, owner_id: str, conversation_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Message> fails { kloks_blood.agora_contract.AgoraError } { mem_list_messages(store, owner_id, conversation_id, cursor, limit) }
+    fn update_message_state(mut store: Self, owner_id: str, message_id: str, state: kloks_blood.agora_contract.MessageDeliveryState, now_ms: u64) -> kloks_blood.agora_contract.Message fails { kloks_blood.agora_contract.AgoraError } { mem_update_message_state(mut store, owner_id, message_id, state, now_ms)? }
+    fn prune_expired_messages(mut store: Self, owner_id: str, now_ms: u64) -> u64 fails { kloks_blood.agora_contract.AgoraError } { mem_prune_expired_messages(mut store, owner_id, now_ms) }
+    fn create_plan(mut store: Self, row: kloks_blood.agora_contract.AgoraPlan) -> kloks_blood.agora_contract.AgoraPlan fails { kloks_blood.agora_contract.AgoraError } { mem_create_plan(mut store, row) }
+    fn get_plan(store: Self, owner_id: str, plan_id: str) -> Option<kloks_blood.agora_contract.AgoraPlan> fails { kloks_blood.agora_contract.AgoraError } { mem_get_plan(store, owner_id, plan_id) }
+    fn list_plans(store: Self, owner_id: str, conversation_id: str) -> Vec<kloks_blood.agora_contract.AgoraPlan> fails { kloks_blood.agora_contract.AgoraError } { mem_list_plans(store, owner_id, conversation_id) }
+    fn update_plan(mut store: Self, row: kloks_blood.agora_contract.AgoraPlan, expected_revision: u64) -> kloks_blood.agora_contract.AgoraPlan fails { kloks_blood.agora_contract.AgoraError } { mem_update_plan(mut store, row, expected_revision)? }
+    fn create_plan_board(mut store: Self, row: kloks_blood.agora_contract.PlanBoard) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } { mem_create_plan_board(mut store, row) }
+    fn get_plan_board(store: Self, owner_id: str, board_id: str) -> Option<kloks_blood.agora_contract.PlanBoard> fails { kloks_blood.agora_contract.AgoraError } { mem_get_plan_board(store, owner_id, board_id) }
+    fn list_plan_boards(store: Self, owner_id: str, conversation_id: str) -> Vec<kloks_blood.agora_contract.PlanBoard> fails { kloks_blood.agora_contract.AgoraError } { mem_list_plan_boards(store, owner_id, conversation_id) }
+    fn save_plan_board(mut store: Self, row: kloks_blood.agora_contract.PlanBoard, expected_revision: u64) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } { mem_save_plan_board(mut store, row, expected_revision)? }
+    fn delete_plan_board(mut store: Self, owner_id: str, board_id: str, expected_revision: u64) -> () fails { kloks_blood.agora_contract.AgoraError } { mem_delete_plan_board(mut store, owner_id, board_id, expected_revision)? }
+    fn save_artifact(mut store: Self, row: kloks_blood.agora_contract.CollaborationArtifact, expected_revision: Option<u64>) -> kloks_blood.agora_contract.CollaborationArtifact fails { kloks_blood.agora_contract.AgoraError } { mem_save_artifact(mut store, row, expected_revision)? }
+    fn get_artifact(store: Self, owner_id: str, artifact_id: str) -> Option<kloks_blood.agora_contract.CollaborationArtifact> fails { kloks_blood.agora_contract.AgoraError } { mem_get_artifact(store, owner_id, artifact_id) }
+    fn list_artifacts(store: Self, owner_id: str, conversation_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.CollaborationArtifact> fails { kloks_blood.agora_contract.AgoraError } { mem_list_artifacts(store, owner_id, conversation_id, cursor, limit) }
+    fn create_approval(mut store: Self, row: kloks_blood.agora_contract.AgoraApproval) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError } { mem_create_approval(mut store, row) }
+    fn get_approval(store: Self, owner_id: str, approval_id: str) -> Option<kloks_blood.agora_contract.AgoraApproval> fails { kloks_blood.agora_contract.AgoraError } { mem_get_approval(store, owner_id, approval_id) }
+    fn list_approvals(store: Self, owner_id: str, limit: u64) -> Vec<kloks_blood.agora_contract.AgoraApproval> fails { kloks_blood.agora_contract.AgoraError } { mem_list_approvals(store, owner_id, limit) }
+    fn update_approval(mut store: Self, row: kloks_blood.agora_contract.AgoraApproval, expected_revision: u64) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError } { mem_update_approval(mut store, row, expected_revision)? }
+}
+
+pub struct InMemoryAgoraEventPort {
+    pub events: Vec<kloks_blood.agora_contract.AgoraEvent>
+    pub next_seq: u64
+}
+
+pub fn InMemoryAgoraEventPort.new() -> InMemoryAgoraEventPort {
+    InMemoryAgoraEventPort { events: Vec.new(), next_seq: 1u64 }
+}
+
+impl AgoraEventPort for InMemoryAgoraEventPort {
+    fn publish_conversation_event(mut port: Self, owner_id: str, conversation_id: str, event_type: str, actor_id: str, entity_id: str, payload_json: str, now_ms: u64) -> u64 fails { kloks_blood.agora_contract.AgoraError } {
+        let seq = port.next_seq
+        port.next_seq += 1u64
+        port.events.push(kloks_blood.agora_contract.AgoraEvent {
+            seq: seq
+            owner_id: owner_id.clone()
+            conversation_id: conversation_id.clone()
+            event_type: event_type.clone()
+            actor_id: actor_id.clone()
+            entity_id: entity_id.clone()
+            payload_json: payload_json.clone()
+            created_at_ms: now_ms
+        })
+        seq
+    }
+
+    fn list_events_since(port: Self, owner_id: str, conversation_id: str, since_seq: u64, limit: u64) -> Vec<kloks_blood.agora_contract.AgoraEvent> fails { kloks_blood.agora_contract.AgoraError } {
+        let eff = kloks_blood.agora_contract.clamp_page_limit(limit)
+        let out: Vec<kloks_blood.agora_contract.AgoraEvent> = Vec.new()
+        for i in 0..port.events.len() {
+            if port.events[i].owner_id == owner_id && port.events[i].conversation_id == conversation_id && port.events[i].seq > since_seq && out.len() < eff {
+                out.push(kloks_blood.agora_contract.clone_event(port.events[i]))
+            }
+        }
+        move out
+    }
+}
