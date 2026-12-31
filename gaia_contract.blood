@@ -52,7 +52,7 @@ pub enum GaiaWorkspaceState {
     Failed
 }
 
-@derive(Copy, Eq, Show, std.Json)
+@derive(Eq, Show, std.Json)
 pub enum GaiaProviderFamily {
     GoogleDrive
     BackblazeB2
