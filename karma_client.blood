@@ -32,7 +32,7 @@ pub struct KarmaClient<T: KarmaClientTransport> {
 
 pub fn KarmaClient.new<T: KarmaClientTransport>(
     caller: kloks_blood.karma_contract.KarmaCallerAuth,
-    transport: T,
+    move transport: T,
 ) -> KarmaClient<T> {
     KarmaClient { caller: caller.clone(), transport: transport }
 }
@@ -85,7 +85,7 @@ pub fn KarmaClient.submit<T: KarmaClientTransport>(
         target_candidate_id: target_candidate_id.clone()
         submission: submission.clone()
     }
-    client.transport.submit(shard, request)
+    client.transport.submit(shard, request)?
 }
 
 pub fn KarmaClient.get<T: KarmaClientTransport>(
