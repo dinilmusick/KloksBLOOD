@@ -1,0 +1,174 @@
+namespace kloks_blood.mycelium_beta_contract
+
+// Mycelium Beta — durable, shared, cross-application coordination contracts.
+// Beta is the centralized coordination plane. It is not a workflow engine,
+// compute executor, credential vault, or peer transport implementation.
+
+pub const MYCELIUM_BETA_CONTRACT_VERSION: str = "mycelium.beta.v1"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BetaRecordState {
+    Active
+    Inactive
+    Degraded
+    Revoked
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BetaJobState {
+    Queued
+    Claimed
+    Running
+    Succeeded
+    Failed
+    Cancelled
+    DeadLetter
+    Expired
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BetaEventState {
+    Pending
+    Claimed
+    Delivered
+    DeadLetter
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BetaErrorKind {
+    InvalidRequest
+    Unauthorized
+    Forbidden
+    NotFound
+    Conflict
+    DuplicateIdempotencyKey
+    LeaseExpired
+    FencingTokenMismatch
+    QueueSaturated
+    UnsupportedOperation
+    StorageFailure
+    BackendUnavailable
+}
+
+@derive(Show, std.Json)
+pub struct BetaError {
+    pub kind: BetaErrorKind
+    pub code: str
+    pub message: str
+    pub retryable: bool
+}
+
+@derive(Show, std.Json)
+pub struct BetaCaller {
+    pub application_id: str
+    pub service_id: str
+    pub owner_id: str
+    pub session_id: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct BetaApplicationRegistration {
+    pub application_id: str
+    pub display_name: str
+    pub version: str
+    pub environment: str
+    pub endpoint_refs: Vec<str>
+    pub capabilities: Vec<str>
+    pub metadata_json: str
+    pub state: BetaRecordState
+    pub heartbeat_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaServicePublication {
+    pub application_id: str
+    pub service_id: str
+    pub contract_version: str
+    pub capabilities: Vec<str>
+    pub endpoint_ref: Option<str>
+    pub explicitly_exposed: bool
+    pub state: BetaRecordState
+}
+
+@derive(Show, std.Json)
+pub struct BetaPeerRecord {
+    pub application_id: str
+    pub peer_id: str
+    pub endpoint_refs: Vec<str>
+    pub supported_transports: Vec<str>
+    pub public_metadata_json: str
+    pub state: BetaRecordState
+    pub last_seen_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaJobSubmission {
+    pub job_id: str
+    pub owner_id: str
+    pub caller_application_id: str
+    pub target_application_id: Option<str>
+    pub queue_name: str
+    pub job_kind: str
+    pub payload_ref: str
+    pub idempotency_key: str
+    pub priority: u64
+    pub max_attempts: u64
+    pub available_at_ms: u64
+    pub expires_at_ms: Option<u64>
+}
+
+@derive(Show, std.Json)
+pub struct BetaJobLease {
+    pub job_id: str
+    pub consumer_id: str
+    pub lease_id: str
+    pub fencing_token: u64
+    pub lease_expires_at_ms: u64
+    pub attempt: u64
+    pub payload_ref: str
+}
+
+@derive(Show, std.Json)
+pub struct BetaJobReceipt {
+    pub job_id: str
+    pub consumer_id: str
+    pub lease_id: str
+    pub fencing_token: u64
+    pub terminal_state: BetaJobState
+    pub result_ref: Option<str>
+    pub error_code: Option<str>
+    pub safe_error_message: Option<str>
+    pub completed_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaOutboxEvent {
+    pub event_id: str
+    pub event_kind: str
+    pub aggregate_id: str
+    pub target_application_id: Option<str>
+    pub idempotency_key: str
+    pub payload_ref: str
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaEventLease {
+    pub event_id: str
+    pub consumer_id: str
+    pub lease_id: str
+    pub fencing_token: u64
+    pub lease_expires_at_ms: u64
+    pub attempt: u64
+    pub payload_ref: str
+}
+
+@derive(Show, std.Json)
+pub struct BetaCoordinationHealth {
+    pub backend_available: bool
+    pub registered_applications: u64
+    pub active_consumers: u64
+    pub pending_jobs: u64
+    pub pending_events: u64
+    pub observed_at_ms: u64
+}
