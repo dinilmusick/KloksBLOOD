@@ -1,0 +1,127 @@
+namespace kloks_blood.agora_service
+
+// Agora Canonical Service Facade (Part 2):
+// Group updates, authorized membership management, and member listing.
+
+pub fn AgoraService.update_group_conversation<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    title: Option<str>,
+    description: Option<str>,
+    topic: Option<str>,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id, "agora:write")?
+    if conv.kind != .Group {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "only group conversations support group metadata updates", false)
+    }
+    match title {
+        .Some(t) => {
+            let clean = t.trim()
+            if clean.len() == 0u64 || clean.len() > kloks_blood.agora_contract.AGORA_MAX_TITLE_CHARS {
+                fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "group title must be 1..200 chars", false)
+            }
+            conv.title = .Some(clean)
+        }
+        .None => {}
+    }
+    match description {
+        .Some(d) => conv.description = d.trim()
+        .None => {}
+    }
+    match topic {
+        .Some(tp) => conv.topic = tp.trim()
+        .None => {}
+    }
+    conv.updated_at_ms = now_ms
+    conv.revision += 1u64
+    let saved = svc.store.update_conversation(conv, expected_revision)?
+    svc.events.publish_conversation_event(caller.owner_id, saved.id.clone(), "group.updated", caller.actor_id, saved.id.clone(), "{}", now_ms)?
+    saved
+}
+
+pub fn AgoraService.add_group_member<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    member_actor_id: str,
+    role: str,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id, "agora:write")?
+    if conv.kind != .Group {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "cannot add members to a direct conversation", false)
+    }
+    if conv.created_by != caller.actor_id {
+        fail kloks_blood.agora_contract.AgoraError.new(.Forbidden, "only group owner can modify membership", false)
+    }
+    let clean_member = member_actor_id.trim()
+    if clean_member.len() == 0u64 {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "member_actor_id is required", false)
+    }
+    if conv.participant_ids.len() >= kloks_blood.agora_contract.AGORA_MAX_GROUP_MEMBERS {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "group member limit reached", false)
+    }
+    if !kloks_blood.agora_contract.str_vec_contains(conv.participant_ids, clean_member) {
+        conv.participant_ids.push(clean_member.clone())
+    }
+    conv.updated_at_ms = now_ms
+    conv.revision += 1u64
+    let saved = svc.store.update_conversation(conv, expected_revision)?
+    svc.store.add_member(kloks_blood.agora_contract.ConversationMember {
+        conversation_id: saved.id.clone()
+        owner_id: caller.owner_id.clone()
+        actor_id: clean_member.clone()
+        role: if role.trim().len() > 0u64 { role.trim() } else { "member" }
+        joined_at_ms: now_ms
+        active: true
+    })?
+    svc.events.publish_conversation_event(caller.owner_id, saved.id.clone(), "group.member_added", caller.actor_id, clean_member, "{}", now_ms)?
+    saved
+}
+
+pub fn AgoraService.remove_group_member<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    member_actor_id: str,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id, "agora:write")?
+    if conv.kind != .Group {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "cannot remove members from a direct conversation", false)
+    }
+    let clean_member = member_actor_id.trim()
+    if conv.created_by != caller.actor_id && clean_member != caller.actor_id {
+        fail kloks_blood.agora_contract.AgoraError.new(.Forbidden, "only group owner or self may remove member", false)
+    }
+    let remaining: Vec<str> = Vec.new()
+    for i in 0..conv.participant_ids.len() {
+        if conv.participant_ids[i] != clean_member {
+            remaining.push(conv.participant_ids[i].clone())
+        }
+    }
+    if remaining.len() == 0u64 {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "group must retain at least one participant", false)
+    }
+    conv.participant_ids = move remaining
+    conv.updated_at_ms = now_ms
+    conv.revision += 1u64
+    let saved = svc.store.update_conversation(conv, expected_revision)?
+    svc.store.remove_member(caller.owner_id.clone(), saved.id.clone(), clean_member.clone())?
+    svc.events.publish_conversation_event(caller.owner_id, saved.id.clone(), "group.member_removed", caller.actor_id, clean_member, "{}", now_ms)?
+    saved
+}
+
+pub fn AgoraService.list_members<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+) -> Vec<kloks_blood.agora_contract.ConversationMember> fails { kloks_blood.agora_contract.AgoraError } {
+    require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    svc.store.list_members(caller.owner_id, conversation_id)?
+}
