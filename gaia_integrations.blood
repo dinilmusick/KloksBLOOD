@@ -130,7 +130,7 @@ pub fn GaiaTechneExecutor.new<
     D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
     H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
 >(
-    service: kloks_blood.gaia_service.GaiaService<D, H>,
+    move service: kloks_blood.gaia_service.GaiaService<D, H>,
 ) -> GaiaTechneExecutor<D, H> {
     GaiaTechneExecutor { service: move service }
 }
@@ -152,22 +152,25 @@ impl<
             outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "count", value: "${list.len()}" })
         } else if op == "file.write" {
             let content = find_kv(ctx.inputs, "content") ?? ""
-            let entry = match exec.service.write_text_file(ctx.owner_id, ws_id, path, content, ctx.now_ms) {
-                .Ok(e) => e
-                .Err(err) => fail map_gaia_err_to_techne(ctx.node.node_id, err)
+            let entry = try {
+                exec.service.write_text_file(ctx.owner_id, ws_id, path, content, ctx.now_ms)?
+            } catch {
+                err => fail map_gaia_err_to_techne(ctx.node.node_id, err)
             }
             outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "path", value: entry.path })
             outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "size_bytes", value: "${entry.size_bytes}" })
         } else if op == "file.read" {
-            let text = match exec.service.read_text_file(ctx.owner_id, ws_id, path, ctx.now_ms) {
-                .Ok(t) => t
-                .Err(err) => fail map_gaia_err_to_techne(ctx.node.node_id, err)
+            let text = try {
+                exec.service.read_text_file(ctx.owner_id, ws_id, path, ctx.now_ms)?
+            } catch {
+                err => fail map_gaia_err_to_techne(ctx.node.node_id, err)
             }
             outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "content", value: text })
         } else if op == "workspace.sync" {
-            let res = match exec.service.sync(ctx.owner_id, ws_id, ctx.now_ms) {
-                .Ok(r) => r
-                .Err(err) => fail map_gaia_err_to_techne(ctx.node.node_id, err)
+            let res = try {
+                exec.service.sync(ctx.owner_id, ws_id, ctx.now_ms)?
+            } catch {
+                err => fail map_gaia_err_to_techne(ctx.node.node_id, err)
             }
             outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "success", value: "${res.success}" })
             outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "files_transferred", value: "${res.files_transferred}" })
