@@ -46,22 +46,20 @@ priv fn contains_candidate(candidates: Vec<str>, target: str) -> bool {
     false
 }
 
-pub fn KarmaClient.submit<T: KarmaClientTransport>(
-    mut client: KarmaClient<T>,
+priv fn validate_client_target(
+    caller: kloks_blood.karma_contract.KarmaCallerAuth,
     shard: kloks_blood.karma_contract.KarmaComputeShard,
     target_candidate_id: str,
     submission: kloks_blood.karma_contract.WorkloadSubmission,
-) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
-    if submission.auth.service_id != client.caller.service_id
-        || submission.auth.owner_id != client.caller.owner_id {
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if submission.auth.service_id != caller.service_id || submission.auth.owner_id != caller.owner_id {
         fail kloks_blood.karma_contract.KarmaEngineError.new(
             .UnauthorizedCaller,
             "Karma Client caller identity does not match the workload submission",
             false,
         )
     }
-    if !shard.server.status.accepts_workload()
-        || shard.server.active_jobs >= shard.server.max_concurrency {
+    if !shard.server.status.accepts_workload() || shard.server.active_jobs >= shard.server.max_concurrency {
         fail kloks_blood.karma_contract.KarmaEngineError.new(
             .WorkerUnavailable,
             "Selected Karma compute shard is not ready or has no available capacity",
@@ -75,16 +73,34 @@ pub fn KarmaClient.submit<T: KarmaClientTransport>(
             false,
         )
     }
+    ()
+}
+
+priv fn build_server_request(
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    target_candidate_id: str,
+    submission: kloks_blood.karma_contract.WorkloadSubmission,
+) -> kloks_blood.karma_contract.KarmaServerRequest {
     let request_id = match submission.idempotency_key {
         .Some(key) => key.clone()
         .None => "karma-request"
     }
-    let request = kloks_blood.karma_contract.KarmaServerRequest {
+    kloks_blood.karma_contract.KarmaServerRequest {
         request_id: request_id
         target_shard_id: shard.shard_ref.shard_id.clone()
         target_candidate_id: target_candidate_id.clone()
         submission: submission.clone()
     }
+}
+
+pub fn KarmaClient.submit<T: KarmaClientTransport>(
+    mut client: KarmaClient<T>,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    target_candidate_id: str,
+    submission: kloks_blood.karma_contract.WorkloadSubmission,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    validate_client_target(client.caller, shard, target_candidate_id, submission)?
+    let request = build_server_request(shard, target_candidate_id, submission)
     client.transport.submit(shard, request)?
 }
 
