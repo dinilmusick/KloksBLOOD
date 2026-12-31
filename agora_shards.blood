@@ -9,5 +9,5 @@ pub fn conversation_shard_ref(
         "agora",
         conversation.id,
         .Conversation,
-    )
+    )?
 }
