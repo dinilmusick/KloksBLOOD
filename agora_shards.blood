@@ -1,0 +1,13 @@
+namespace kloks_blood.agora_shards
+
+// One Agora conversation is one shard. Direct and group conversations share
+// the same identity contract; ConversationKind remains domain metadata.
+pub fn conversation_shard_ref(
+    conversation: kloks_blood.agora_contract.Conversation,
+) -> kloks_blood.service_shard_contract.ServiceShardRef fails { kloks_blood.service_shard_contract.ServiceShardError } {
+    kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "agora",
+        conversation.id,
+        .Conversation,
+    )
+}
