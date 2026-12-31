@@ -85,20 +85,26 @@ priv fn replicate_to_single_clone<
     }
     let copied = 0u64
     for f in files {
-        let full = match resolve_backend_path(ws, f.path, false) {
-            .Ok(p) => p
-            .Err(err) => return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
+        let full = try {
+            resolve_backend_path(ws, f.path, false)?
+        } catch {
+            err => return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
                 clone_id: dest.clone_id.clone(), label: dest.label.clone(),
                 provider_family: dest.provider_family.clone(), files_synced: copied,
                 status: .Error, error: .Some(err.message)
             }
         }
-        let wres = service.direct_port.write(
-            ctx, dest.resource_ref.clone(), full,
-            kloks_blood.gaia_store.clone_bytes(f.content),
-            kloks_blood.gaia_store.clone_opt_str(f.content_type),
-        )
-        if wres is .Err(_) {
+        let wrote_ok = try {
+            let _ = service.direct_port.write(
+                ctx, dest.resource_ref.clone(), full,
+                kloks_blood.gaia_store.clone_bytes(f.content),
+                kloks_blood.gaia_store.clone_opt_str(f.content_type),
+            )?
+            true
+        } catch {
+            _ => false
+        }
+        if !wrote_ok {
             return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
                 clone_id: dest.clone_id.clone(), label: dest.label.clone(),
                 provider_family: dest.provider_family.clone(), files_synced: copied,
