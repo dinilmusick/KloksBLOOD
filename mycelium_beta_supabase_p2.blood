@@ -1,0 +1,116 @@
+namespace kloks_blood.mycelium_beta_supabase
+
+// Atomic PostgreSQL RPC definitions for Mycelium Beta:
+// FOR UPDATE SKIP LOCKED claims, monotonic fencing tokens, lease renewal,
+// stale-receipt rejection, outbox dead-lettering, and expired-lease reconciliation.
+
+pub const MYCELIUM_BETA_RPCS_SQL: str = "
+CREATE OR REPLACE FUNCTION public.mycelium_beta_claim_next_job_v1(
+    p_queue_name TEXT,
+    p_consumer_id TEXT,
+    p_now_ms BIGINT,
+    p_lease_ttl_ms BIGINT
+) RETURNS TABLE (
+    job_id TEXT, consumer_id TEXT, lease_id TEXT,
+    fencing_token BIGINT, lease_expires_at_ms BIGINT,
+    attempt INTEGER, payload_ref TEXT
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_token BIGINT := nextval('public.mycelium_beta_fencing_seq');
+    v_lease TEXT := 'lease-' || v_token::text;
+BEGIN
+    RETURN QUERY
+    WITH picked AS (
+        SELECT j.job_id FROM public.mycelium_beta_jobs j
+        WHERE j.queue_name = p_queue_name
+          AND j.state = 'queued'
+          AND j.available_at_ms <= p_now_ms
+          AND j.attempt < j.max_attempts
+          AND (j.expires_at_ms IS NULL OR j.expires_at_ms > p_now_ms)
+        ORDER BY j.priority DESC, j.available_at_ms ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+    )
+    UPDATE public.mycelium_beta_jobs j
+    SET state = 'claimed',
+        attempt = j.attempt + 1,
+        fencing_token = v_token,
+        lease_id = v_lease,
+        consumer_id = p_consumer_id,
+        lease_expires_at_ms = p_now_ms + p_lease_ttl_ms
+    FROM picked WHERE j.job_id = picked.job_id
+    RETURNING j.job_id, j.consumer_id, j.lease_id, j.fencing_token, j.lease_expires_at_ms, j.attempt, j.payload_ref;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.mycelium_beta_renew_job_lease_v1(
+    p_job_id TEXT,
+    p_lease_id TEXT,
+    p_fencing_token BIGINT,
+    p_now_ms BIGINT,
+    p_lease_ttl_ms BIGINT
+) RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_new_exp BIGINT := p_now_ms + p_lease_ttl_ms;
+BEGIN
+    UPDATE public.mycelium_beta_jobs
+    SET state = 'running', lease_expires_at_ms = v_new_exp
+    WHERE job_id = p_job_id
+      AND state IN ('claimed','running')
+      AND lease_id = p_lease_id
+      AND fencing_token = p_fencing_token
+      AND lease_expires_at_ms > p_now_ms;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'BETA_FENCING_OR_LEASE_EXPIRED';
+    END IF;
+    RETURN v_new_exp;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.mycelium_beta_record_job_receipt_v1(
+    p_job_id TEXT,
+    p_lease_id TEXT,
+    p_fencing_token BIGINT,
+    p_terminal_state TEXT,
+    p_result_ref TEXT,
+    p_error_code TEXT,
+    p_safe_error_message TEXT,
+    p_completed_at_ms BIGINT
+) RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    UPDATE public.mycelium_beta_jobs
+    SET state = CASE WHEN p_terminal_state = 'failed' AND attempt >= max_attempts THEN 'dead_letter' ELSE p_terminal_state END,
+        lease_id = NULL,
+        lease_expires_at_ms = NULL,
+        result_ref = p_result_ref,
+        error_code = p_error_code,
+        safe_error_message = p_safe_error_message,
+        completed_at_ms = p_completed_at_ms
+    WHERE job_id = p_job_id
+      AND lease_id = p_lease_id
+      AND fencing_token = p_fencing_token;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'BETA_STALE_RECEIPT_REJECTED';
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.mycelium_beta_reconcile_expired_v1(p_now_ms BIGINT)
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_jobs INTEGER := 0; v_events INTEGER := 0;
+BEGIN
+    UPDATE public.mycelium_beta_jobs
+    SET state = CASE WHEN attempt >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
+        lease_id = NULL, consumer_id = NULL, lease_expires_at_ms = NULL
+    WHERE state IN ('claimed','running') AND lease_expires_at_ms <= p_now_ms;
+    GET DIAGNOSTICS v_jobs = ROW_COUNT;
+
+    UPDATE public.mycelium_beta_outbox
+    SET state = CASE WHEN attempt >= 5 THEN 'dead_letter' ELSE 'pending' END,
+        lease_id = NULL, consumer_id = NULL, lease_expires_at_ms = NULL
+    WHERE state = 'claimed' AND lease_expires_at_ms <= p_now_ms;
+    GET DIAGNOSTICS v_events = ROW_COUNT;
+
+    RETURN v_jobs + v_events;
+END;
+$$;
+"
