@@ -53,16 +53,19 @@ impl kloks_blood.gaia_contract.GaiaHydraStoragePort for GaiaHydraAdapter {
         }
         let cs = kloks_blood.gaia_contract.compute_bytes_checksum(content)
         let size = content.len()
-        let write_res = port.hydra_store.write_asset_to_main_head(
-            hydra_folder_id.clone(),
-            context.owner_id.clone(),
-            kloks_blood.hydra.HydraAsset {
-                asset_id: "asset:${norm}", logical_path: norm.clone(),
-                size_bytes: size, content_checksum: cs.clone(), updated_ms: context.now_ms
-            },
-            context.now_ms,
-        )
-        if write_res is .Err(_) { fail .HydraOperationFailed }
+        try {
+            let _ = port.hydra_store.write_asset_to_main_head(
+                hydra_folder_id.clone(),
+                context.owner_id.clone(),
+                kloks_blood.hydra.HydraAsset {
+                    asset_id: "asset:${norm}", logical_path: norm.clone(),
+                    size_bytes: size, content_checksum: cs.clone(), updated_ms: context.now_ms
+                },
+                context.now_ms,
+            )?
+        } catch {
+            _ => fail .HydraOperationFailed
+        }
         upsert_hydra_payload(mut port, hydra_folder_id, norm.clone(), content, content_type, context.now_ms, cs.clone())
         kloks_blood.gaia_contract.GaiaFileEntry {
             path: norm.clone(), name: kloks_blood.gaia_contract.basename_of_path(norm),
