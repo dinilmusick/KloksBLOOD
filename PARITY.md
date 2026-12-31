@@ -1,9 +1,10 @@
 # KloksBLOOD 0.3.0 — TypeScript Parity & Blood Ecosystem Matrix
 
-Pinned TypeScript reference: `dinilmusick/Kloks` (`@ultrst-armada/kloks`) + ATAX Hydra Folder / Head / Shard architecture + ATAX Techne Workflow Service (`techne.v1`).
+Pinned TypeScript reference: `dinilmusick/Kloks` (`@ultrst-armada/kloks`) + ATAX module contracts and service behavior.
 
-| Kloks TypeScript Package | KloksBLOOD Native Module | Verified GitHub Blood Ecosystem Replacement |
+| Kloks TypeScript Package / ATAX Module | KloksBLOOD Native Module | Verified GitHub Blood Ecosystem Replacement |
 |---|---|---|
+| ATAX Agora Messaging & Collaboration (`src/components/RemoteMessagingView.tsx`, `src/utils/agoraBoard.ts`, `src/utils/agoraConstellation.ts`, remote control store and Agora workflow adapter) | `agora_contract*.blood`, `agora_board*.blood`, `agora_mentions*.blood`, `agora_storage*.blood`, `agora_service*.blood`, `agora_workflow*.blood`, `agora_tests*.blood`, `agora_property_tests.blood` | Native Blood complete `agora.v1` service: direct/group messaging, polls/questionnaires, Plan mode, collaborative boards, scoped mentions, approvals, existing Mycelium Alpha/Omega & Gravity router integration, DB-agnostic storage, and 19-op Techne adapter |
 | `packages/hydra` (Folder / Head / Shard) | `hydra_domain.blood`, `hydra_adapter.blood`, `hydra_engines.blood`, `hydra_tests.blood` (`hydrive.blood` deprecated compat shim -> `0.4.0`) | Native Blood (`trait HeadStorageAdapter`, `anomalyco/blood/pkg/kv`, `pkg/sql`) |
 | `packages/gravity` (Magni + YangZ) | `gravity.blood` | Native Blood (`anomalyco/blood/pkg/math`) |
 | `packages/klev` | `klev.blood` | Native Blood (`anomalyco/blood/pkg/schedule`, `pkg/timeline`) |
