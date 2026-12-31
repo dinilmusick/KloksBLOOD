@@ -1,0 +1,24 @@
+namespace kloks_blood.mycelium_beta_storage
+
+// Persistence ports for Mycelium Beta. Implementations may target Supabase/PostgreSQL
+// initially, but the public service contract must not depend on Supabase-specific APIs.
+// All claim/lease/receipt methods require atomic backend implementations.
+
+pub trait MyceliumBetaStore {
+    fn register_application(mut store: Self, record: kloks_blood.mycelium_beta_contract.BetaApplicationRegistration) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn heartbeat_application(mut store: Self, application_id: str, heartbeat_at_ms: u64) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn get_application(store: Self, application_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn list_applications(store: Self) -> Vec<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn publish_service(mut store: Self, publication: kloks_blood.mycelium_beta_contract.BetaServicePublication) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn resolve_service(store: Self, application_id: str, service_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaServicePublication> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn register_peer(mut store: Self, peer: kloks_blood.mycelium_beta_contract.BetaPeerRecord) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn resolve_peer(store: Self, application_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaPeerRecord> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn enqueue_job(mut store: Self, job: kloks_blood.mycelium_beta_contract.BetaJobSubmission) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn claim_next_job(mut store: Self, queue_name: str, consumer_id: str, now_ms: u64, lease_ttl_ms: u64) -> Option<kloks_blood.mycelium_beta_contract.BetaJobLease> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn renew_job_lease(mut store: Self, lease: kloks_blood.mycelium_beta_contract.BetaJobLease, now_ms: u64, lease_ttl_ms: u64) -> kloks_blood.mycelium_beta_contract.BetaJobLease fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn record_job_receipt(mut store: Self, receipt: kloks_blood.mycelium_beta_contract.BetaJobReceipt) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn append_outbox_event(mut store: Self, event: kloks_blood.mycelium_beta_contract.BetaOutboxEvent) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn claim_next_event(mut store: Self, consumer_id: str, now_ms: u64, lease_ttl_ms: u64) -> Option<kloks_blood.mycelium_beta_contract.BetaEventLease> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn acknowledge_event(mut store: Self, lease: kloks_blood.mycelium_beta_contract.BetaEventLease, now_ms: u64) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn reconcile_expired_leases(mut store: Self, now_ms: u64) -> u64 fails { kloks_blood.mycelium_beta_contract.BetaError }
+}

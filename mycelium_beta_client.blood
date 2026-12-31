@@ -1,0 +1,142 @@
+namespace kloks_blood.mycelium_beta_client
+
+// Reusable Mycelium Beta Client SDK for independent Blood applications.
+// Applications bind their authenticated BetaCaller once and invoke versioned
+// coordination operations without touching SQL, PostgREST, or backend internals.
+
+pub struct BetaApplicationClient {
+    pub caller: kloks_blood.mycelium_beta_contract.BetaCaller
+}
+
+pub fn BetaApplicationClient.new(caller: kloks_blood.mycelium_beta_contract.BetaCaller) -> BetaApplicationClient {
+    BetaApplicationClient { caller: caller.clone() }
+}
+
+pub fn BetaApplicationClient.register_app<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    record: kloks_blood.mycelium_beta_contract.BetaApplicationRegistration,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.register_application(client.caller, record)?
+}
+
+pub fn BetaApplicationClient.heartbeat<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    now_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_heartbeat_application(mut hub, client.caller, now_ms)?
+}
+
+pub fn BetaApplicationClient.publish_service<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    publication: kloks_blood.mycelium_beta_contract.BetaServicePublication,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.publish_service(client.caller, publication)?
+}
+
+pub fn BetaApplicationClient.discover_app<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    application_id: str,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.discover_application(client.caller, application_id)?
+}
+
+pub fn BetaApplicationClient.discover_service<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    application_id: str,
+    service_id: str,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaServicePublication> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.discover_service(client.caller, application_id, service_id)?
+}
+
+pub fn BetaApplicationClient.register_peer<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    peer: kloks_blood.mycelium_beta_contract.BetaPeerRecord,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_register_peer(mut hub, client.caller, peer)?
+}
+
+pub fn BetaApplicationClient.discover_peer<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    application_id: str,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaPeerRecord> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_resolve_peer(hub, client.caller, application_id)?
+}
+
+pub fn BetaApplicationClient.enqueue_job<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    job: kloks_blood.mycelium_beta_contract.BetaJobSubmission,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.enqueue(client.caller, job)?
+}
+
+pub fn BetaApplicationClient.claim_job<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    queue_name: str,
+    consumer_id: str,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaJobLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.claim(client.caller, queue_name, consumer_id, now_ms, lease_ttl_ms)?
+}
+
+pub fn BetaApplicationClient.renew_lease<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    lease: kloks_blood.mycelium_beta_contract.BetaJobLease,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> kloks_blood.mycelium_beta_contract.BetaJobLease fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.renew(client.caller, lease, now_ms, lease_ttl_ms)?
+}
+
+pub fn BetaApplicationClient.submit_receipt<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    receipt: kloks_blood.mycelium_beta_contract.BetaJobReceipt,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    hub.submit_receipt(client.caller, receipt)?
+}
+
+pub fn BetaApplicationClient.append_event<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    event: kloks_blood.mycelium_beta_contract.BetaOutboxEvent,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_append_outbox_event(mut hub, client.caller, event)?
+}
+
+pub fn BetaApplicationClient.claim_event<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    consumer_id: str,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaEventLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_claim_next_event(mut hub, client.caller, consumer_id, now_ms, lease_ttl_ms)?
+}
+
+pub fn BetaApplicationClient.ack_event<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    lease: kloks_blood.mycelium_beta_contract.BetaEventLease,
+    now_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_acknowledge_event(mut hub, client.caller, lease, now_ms)?
+}
+
+pub fn BetaApplicationClient.reconcile<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    client: BetaApplicationClient,
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    kloks_blood.mycelium_beta_hub.hub_reconcile_expired(mut hub, client.caller, now_ms)?
+}

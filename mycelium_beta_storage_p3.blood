@@ -1,0 +1,128 @@
+namespace kloks_blood.mycelium_beta_storage
+
+// Job queue persistence (Part 1): idempotency, priority+FIFO atomic claiming,
+// and monotonic fencing token issuance.
+
+fn count_active_jobs_in_queue(store: InMemoryBetaStore, queue_name: str) -> u64 {
+    let count = 0u64
+    for i in 0..store.jobs.len() {
+        if store.jobs[i].submission.queue_name == queue_name {
+            let st = store.jobs[i].state
+            if st == .Queued || st == .Claimed || st == .Running {
+                count = count + 1u64
+            }
+        }
+    }
+    count
+}
+
+pub fn store_enqueue_job(
+    mut store: InMemoryBetaStore,
+    job: kloks_blood.mycelium_beta_contract.BetaJobSubmission,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    if job.job_id.trim().len() == 0u64 || job.queue_name.trim().len() == 0u64 || job.idempotency_key.trim().len() == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_INVALID_JOB", "job_id, queue_name, and idempotency_key are required", false,
+        )
+    }
+    if job.max_attempts == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_INVALID_ATTEMPTS", "max_attempts must be >= 1", false,
+        )
+    }
+    for i in 0..store.jobs.len() {
+        if store.jobs[i].submission.owner_id == job.owner_id && store.jobs[i].submission.idempotency_key == job.idempotency_key {
+            fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                .DuplicateIdempotencyKey, "BETA_DUPLICATE_IDEMPOTENCY", "job with idempotency_key already exists", false,
+            )
+        }
+    }
+    if count_active_jobs_in_queue(store, job.queue_name) >= store.max_queue_depth {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .QueueSaturated, "BETA_QUEUE_SATURATED", "target queue reached maximum depth", true,
+        )
+    }
+    store.jobs.push(StoredBetaJob {
+        submission: job.clone()
+        state: .Queued
+        attempt: 0u64
+        fencing_token: 0u64
+        active_lease_id: .None
+        active_consumer_id: .None
+        lease_expires_at_ms: .None
+        last_receipt: .None
+    })
+    ()
+}
+
+fn find_next_claimable_job_idx(store: InMemoryBetaStore, queue_name: str, now_ms: u64) -> Option<u64> {
+    let best_idx: Option<u64> = .None
+    let best_priority = 0u64
+    let best_available = 0u64
+    for i in 0..store.jobs.len() {
+        let j = store.jobs[i]
+        if j.submission.queue_name != queue_name || j.state != .Queued { continue }
+        if j.submission.available_at_ms > now_ms || j.attempt >= j.submission.max_attempts { continue }
+        let expired = match j.submission.expires_at_ms {
+            .Some(exp) => exp <= now_ms
+            .None => false
+        }
+        if expired { continue }
+        match best_idx {
+            .None => {
+                best_idx = .Some(i)
+                best_priority = j.submission.priority
+                best_available = j.submission.available_at_ms
+            }
+            .Some(_) => {
+                if j.submission.priority > best_priority || (j.submission.priority == best_priority && j.submission.available_at_ms < best_available) {
+                    best_idx = .Some(i)
+                    best_priority = j.submission.priority
+                    best_available = j.submission.available_at_ms
+                }
+            }
+        }
+    }
+    best_idx
+}
+
+pub fn store_claim_next_job(
+    mut store: InMemoryBetaStore,
+    queue_name: str,
+    consumer_id: str,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaJobLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    if consumer_id.trim().len() == 0u64 || lease_ttl_ms == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_INVALID_CLAIM", "consumer_id and positive lease_ttl_ms required", false,
+        )
+    }
+    let idx = match find_next_claimable_job_idx(store, queue_name, now_ms) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let token = store.next_fencing_token
+    store.next_fencing_token = store.next_fencing_token + 1u64
+    let lease_seq = store.next_lease_seq
+    store.next_lease_seq = store.next_lease_seq + 1u64
+    let lease_id = "lease-${lease_seq}"
+    let expires_at = now_ms + lease_ttl_ms
+    store.jobs[idx].state = .Claimed
+    store.jobs[idx].attempt = store.jobs[idx].attempt + 1u64
+    store.jobs[idx].fencing_token = token
+    store.jobs[idx].active_lease_id = .Some(lease_id.clone())
+    store.jobs[idx].active_consumer_id = .Some(consumer_id.clone())
+    store.jobs[idx].lease_expires_at_ms = .Some(expires_at)
+    .Some(kloks_blood.mycelium_beta_contract.BetaJobLease {
+        job_id: store.jobs[idx].submission.job_id.clone()
+        consumer_id: consumer_id.clone()
+        lease_id
+        fencing_token: token
+        lease_expires_at_ms: expires_at
+        attempt: store.jobs[idx].attempt
+        payload_ref: store.jobs[idx].submission.payload_ref.clone()
+    })
+}

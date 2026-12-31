@@ -1,0 +1,123 @@
+namespace kloks_blood.mycelium_beta_supabase
+
+// Supabase Service Adapter for Mycelium Beta.
+// Contacts the standalone kloks_blood.supabase.SupabaseService directly;
+// all credentials and scoped grants are managed by Pandora (PandoraCredentialResolver).
+
+pub struct BetaSupabaseServiceTarget {
+    pub account_alias: str
+    pub project_ref: str
+    pub owner_id: str
+}
+
+pub struct BetaSupabaseServiceAdapter<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+> {
+    pub target: BetaSupabaseServiceTarget
+    pub service: kloks_blood.supabase.SupabaseService<T, P>
+}
+
+pub fn BetaSupabaseServiceAdapter.new<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    target: BetaSupabaseServiceTarget,
+    move service: kloks_blood.supabase.SupabaseService<T, P>,
+) -> BetaSupabaseServiceAdapter<T, P> {
+    BetaSupabaseServiceAdapter { target: target.clone(), service: move service }
+}
+
+pub fn supabase_verify_and_check_health<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaSupabaseServiceAdapter<T, P>,
+    now_ms: u64,
+) -> Vec<kloks_blood.supabase.SupabaseServiceHealth> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let resp = try {
+        adapter.service.get_project_status(
+            adapter.target.account_alias,
+            adapter.target.project_ref,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    resp.data
+}
+
+pub fn supabase_bootstrap_schema<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaSupabaseServiceAdapter<T, P>,
+    now_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = try {
+        adapter.service.run_management_sql(
+            adapter.target.account_alias,
+            adapter.target.project_ref,
+            MYCELIUM_BETA_TABLES_SQL,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    let _ = try {
+        adapter.service.run_management_sql(
+            adapter.target.account_alias,
+            adapter.target.project_ref,
+            MYCELIUM_BETA_RPCS_SQL,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    ()
+}
+
+pub fn supabase_enqueue_job<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaSupabaseServiceAdapter<T, P>,
+    job: kloks_blood.mycelium_beta_contract.BetaJobSubmission,
+    now_ms: u64,
+) -> str fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let sql = "INSERT INTO public.mycelium_beta_jobs (job_id, owner_id, caller_application_id, queue_name, job_kind, payload_ref, idempotency_key, priority, max_attempts, available_at_ms) VALUES ('${job.job_id}','${job.owner_id}','${job.caller_application_id}','${job.queue_name}','${job.job_kind}','${job.payload_ref}','${job.idempotency_key}',${job.priority},${job.max_attempts},${job.available_at_ms});"
+    let resp = try {
+        adapter.service.run_management_sql(
+            adapter.target.account_alias,
+            adapter.target.project_ref,
+            sql,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    resp.data
+}
+
+pub fn supabase_reconcile_expired<
+    T: kloks_blood.provider_http.HttpTransport,
+    P: kloks_blood.provider_contract.PandoraCredentialResolver,
+>(
+    mut adapter: BetaSupabaseServiceAdapter<T, P>,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let sql = "SELECT public.mycelium_beta_reconcile_expired_v1(${now_ms}) AS reconciled;"
+    let resp = try {
+        adapter.service.run_management_sql(
+            adapter.target.account_alias,
+            adapter.target.project_ref,
+            sql,
+            now_ms,
+        )?
+    } catch {
+        e => fail kloks_blood.mycelium_beta_providers.map_provider_error_to_beta(e)
+    }
+    let trimmed = resp.data.trim()
+    if trimmed == "0" || trimmed.len() == 0u64 { return 0u64 }
+    1u64
+}

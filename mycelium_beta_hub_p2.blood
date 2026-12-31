@@ -1,0 +1,102 @@
+namespace kloks_blood.mycelium_beta_hub
+
+// Extended BetaHub operations: heartbeat, peer metadata, outbox events,
+// reconciliation, and coordination health observability.
+
+pub fn hub_heartbeat_application<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    heartbeat_at_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:apps:write", heartbeat_at_ms)?
+    hub.store.heartbeat_application(caller.application_id, heartbeat_at_ms)?
+    ()
+}
+
+pub fn hub_register_peer<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    peer: kloks_blood.mycelium_beta_contract.BetaPeerRecord,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:peers:write", hub.now_ms)?
+    if peer.application_id != caller.application_id {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Forbidden, "BETA_CROSS_APP_PEER_DENIED", "caller cannot register peer metadata for another application", false,
+        )
+    }
+    hub.store.register_peer(peer)?
+    ()
+}
+
+pub fn hub_resolve_peer<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    application_id: str,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaPeerRecord> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:peers:read", hub.now_ms)?
+    hub.store.resolve_peer(application_id)?
+}
+
+pub fn hub_append_outbox_event<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    event: kloks_blood.mycelium_beta_contract.BetaOutboxEvent,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:events:write", hub.now_ms)?
+    hub.store.append_outbox_event(event)?
+    ()
+}
+
+pub fn hub_claim_next_event<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    consumer_id: str,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaEventLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:events:claim", now_ms)?
+    hub.store.claim_next_event(consumer_id, now_ms, lease_ttl_ms)?
+}
+
+pub fn hub_acknowledge_event<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    lease: kloks_blood.mycelium_beta_contract.BetaEventLease,
+    now_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:events:claim", now_ms)?
+    hub.store.acknowledge_event(lease, now_ms)?
+    ()
+}
+
+pub fn hub_reconcile_expired<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = authorize_caller(hub, caller, "beta:admin:reconcile", now_ms)?
+    hub.store.reconcile_expired_leases(now_ms)?
+}
+
+pub fn hub_health_in_memory(
+    hub: BetaHub<kloks_blood.mycelium_beta_storage.InMemoryBetaStore>,
+    now_ms: u64,
+) -> kloks_blood.mycelium_beta_contract.BetaCoordinationHealth {
+    let pending_jobs = 0u64
+    for i in 0..hub.store.jobs.len() {
+        if hub.store.jobs[i].state == .Queued { pending_jobs = pending_jobs + 1u64 }
+    }
+    let pending_events = 0u64
+    for i in 0..hub.store.outbox.len() {
+        if hub.store.outbox[i].state == .Pending { pending_events = pending_events + 1u64 }
+    }
+    let active_consumers = 0u64
+    for i in 0..hub.store.workers.len() {
+        let av = hub.store.workers[i].availability
+        if av == .Available || av == .Busy { active_consumers = active_consumers + 1u64 }
+    }
+    kloks_blood.mycelium_beta_contract.BetaCoordinationHealth {
+        backend_available: !hub.store.unavailable, registered_applications: hub.store.applications.len(),
+        active_consumers, pending_jobs, pending_events, observed_at_ms: now_ms,
+    }
+}

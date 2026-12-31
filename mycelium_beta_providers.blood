@@ -1,0 +1,107 @@
+namespace kloks_blood.mycelium_beta_providers
+
+// External Provider Service Registration, Discovery & Pandora Error Mapping for Mycelium Beta.
+// Supabase, Neon, and Pandora are registered as separate services in Mycelium Beta;
+// Pandora manages all external provider credentials via PandoraCredentialResolver.
+
+pub const BETA_PANDORA_APP_ID: str = "kloks-pandora"
+pub const BETA_PANDORA_SERVICE_ID: str = "pandora-credentials"
+
+pub const BETA_SUPABASE_APP_ID: str = "kloks-supabase"
+pub const BETA_SUPABASE_SERVICE_ID: str = "supabase-provider"
+
+pub const BETA_NEON_APP_ID: str = "kloks-neon"
+pub const BETA_NEON_SERVICE_ID: str = "neon-provider"
+
+pub fn map_provider_error_to_beta(
+    err: kloks_blood.provider_contract.ProviderError,
+) -> kloks_blood.mycelium_beta_contract.BetaError {
+    match err.kind {
+        .AccountNotFound => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .NotFound, "BETA_PANDORA_ACCOUNT_NOT_FOUND", err.message, false,
+        )
+        .AuthInvalid | .AuthExpired | .CredentialRevoked => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Unauthorized, "BETA_PANDORA_AUTH_FAILED", err.message, false,
+        )
+        .PermissionDenied => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Forbidden, "BETA_PROVIDER_FORBIDDEN", err.message, false,
+        )
+        .NotFound => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .NotFound, "BETA_PROVIDER_NOT_FOUND", err.message, false,
+        )
+        .Conflict => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .DuplicateIdempotencyKey, "BETA_PROVIDER_CONFLICT", err.message, false,
+        )
+        .RateLimited | .Timeout | .NetworkFailure | .ProviderUnavailable => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .BackendUnavailable, "BETA_PROVIDER_UNAVAILABLE", err.message, true,
+        )
+        .UnsupportedOperation => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .UnsupportedOperation, "BETA_PROVIDER_UNSUPPORTED", err.message, false,
+        )
+        _ => kloks_blood.mycelium_beta_contract.make_beta_error(
+            .StorageFailure, "BETA_PROVIDER_ERROR", err.message, false,
+        )
+    }
+}
+
+pub fn register_external_provider_service<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    application_id: str,
+    display_name: str,
+    service_id: str,
+    contract_version: str,
+    capabilities: Vec<str>,
+    endpoint_ref: Option<str>,
+    now_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let client = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(caller)
+    let eps: Vec<str> = Vec.new()
+    match endpoint_ref {
+        .Some(ep) => eps.push(ep.clone())
+        .None => ()
+    }
+    client.register_app(
+        mut hub,
+        kloks_blood.mycelium_beta_contract.BetaApplicationRegistration {
+            application_id: application_id.clone()
+            display_name: display_name.clone()
+            version: contract_version.clone()
+            environment: "service"
+            endpoint_refs: eps
+            capabilities: capabilities.clone()
+            metadata_json: "{\"role\":\"external_provider_service\"}"
+            state: .Active
+            heartbeat_at_ms: now_ms
+        },
+    )?
+    client.publish_service(
+        mut hub,
+        kloks_blood.mycelium_beta_contract.BetaServicePublication {
+            application_id: application_id.clone()
+            service_id: service_id.clone()
+            contract_version: contract_version.clone()
+            capabilities: capabilities.clone()
+            endpoint_ref: endpoint_ref.clone()
+            explicitly_exposed: true
+            state: .Active
+        },
+    )?
+    ()
+}
+
+pub fn discover_external_provider_service<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    application_id: str,
+    service_id: str,
+) -> kloks_blood.mycelium_beta_contract.BetaServicePublication fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let client = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(caller)
+    let found = client.discover_service(hub, application_id, service_id)?
+    match found {
+        .Some(svc) => svc
+        .None => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .NotFound, "BETA_EXTERNAL_SERVICE_NOT_FOUND", "external provider service is not registered in Beta", false,
+        )
+    }
+}

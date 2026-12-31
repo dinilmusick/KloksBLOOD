@@ -1,0 +1,157 @@
+namespace kloks_blood.mycelium_beta_storage
+
+// Reference atomic coordination state machine & storage implementation.
+// Used for deterministic verification, property tests, and local Hub execution;
+// production deployments inject BetaSupabaseAdapter behind MyceliumBetaStore.
+
+@derive(Show)
+pub struct StoredBetaJob {
+    pub submission: kloks_blood.mycelium_beta_contract.BetaJobSubmission
+    pub state: kloks_blood.mycelium_beta_contract.BetaJobState
+    pub attempt: u64
+    pub fencing_token: u64
+    pub active_lease_id: Option<str>
+    pub active_consumer_id: Option<str>
+    pub lease_expires_at_ms: Option<u64>
+    pub last_receipt: Option<kloks_blood.mycelium_beta_contract.BetaJobReceipt>
+}
+
+@derive(Show)
+pub struct StoredBetaOutbox {
+    pub event: kloks_blood.mycelium_beta_contract.BetaOutboxEvent
+    pub state: kloks_blood.mycelium_beta_contract.BetaEventState
+    pub attempt: u64
+    pub fencing_token: u64
+    pub active_lease_id: Option<str>
+    pub active_consumer_id: Option<str>
+    pub lease_expires_at_ms: Option<u64>
+    pub acknowledged_at_ms: Option<u64>
+}
+
+pub struct InMemoryBetaStore {
+    pub applications: Vec<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration>
+    pub services: Vec<kloks_blood.mycelium_beta_contract.BetaServicePublication>
+    pub peers: Vec<kloks_blood.mycelium_beta_contract.BetaPeerRecord>
+    pub workers: Vec<kloks_blood.mycelium_beta_contract.BetaWorkerRegistration>
+    pub jobs: Vec<StoredBetaJob>
+    pub outbox: Vec<StoredBetaOutbox>
+    pub audit_logs: Vec<kloks_blood.mycelium_beta_contract.BetaCoordAuditLog>
+    pub next_fencing_token: u64
+    pub next_lease_seq: u64
+    pub max_queue_depth: u64
+    pub max_outbox_attempts: u64
+    pub unavailable: bool
+}
+
+pub fn InMemoryBetaStore.new() -> InMemoryBetaStore {
+    InMemoryBetaStore {
+        applications: Vec.new()
+        services: Vec.new()
+        peers: Vec.new()
+        workers: Vec.new()
+        jobs: Vec.new()
+        outbox: Vec.new()
+        audit_logs: Vec.new()
+        next_fencing_token: 1u64
+        next_lease_seq: 1u64
+        max_queue_depth: 1000u64
+        max_outbox_attempts: kloks_blood.mycelium_beta_contract.BETA_MAX_OUTBOX_ATTEMPTS
+        unavailable: false
+    }
+}
+
+pub fn ensure_store_available(store: InMemoryBetaStore) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    if store.unavailable {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .BackendUnavailable, "BETA_BACKEND_UNAVAILABLE", "durable coordination backend unavailable", true,
+        )
+    }
+    ()
+}
+
+pub fn store_register_application(
+    mut store: InMemoryBetaStore,
+    record: kloks_blood.mycelium_beta_contract.BetaApplicationRegistration,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    if record.application_id.trim().len() == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_EMPTY_APP_ID", "application_id is required", false,
+        )
+    }
+    for i in 0..store.applications.len() {
+        if store.applications[i].application_id == record.application_id {
+            if store.applications[i].state == .Revoked && record.state != .Revoked {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .Forbidden, "BETA_APP_REVOKED", "revoked application cannot self-reactivate", false,
+                )
+            }
+            store.applications[i] = record.clone()
+            return ()
+        }
+    }
+    store.applications.push(record.clone())
+    ()
+}
+
+pub fn store_heartbeat_application(
+    mut store: InMemoryBetaStore,
+    application_id: str,
+    heartbeat_at_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    for i in 0..store.applications.len() {
+        if store.applications[i].application_id == application_id {
+            if store.applications[i].state == .Revoked {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .Forbidden, "BETA_APP_REVOKED", "cannot heartbeat revoked application", false,
+                )
+            }
+            store.applications[i].heartbeat_at_ms = heartbeat_at_ms
+            return ()
+        }
+    }
+    fail kloks_blood.mycelium_beta_contract.make_beta_error(
+        .NotFound, "BETA_APP_NOT_FOUND", "application not found", false,
+    )
+}
+
+pub fn store_publish_service(
+    mut store: InMemoryBetaStore,
+    publication: kloks_blood.mycelium_beta_contract.BetaServicePublication,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    if publication.application_id.trim().len() == 0u64 || publication.service_id.trim().len() == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_INVALID_SERVICE", "application_id and service_id are required", false,
+        )
+    }
+    for i in 0..store.services.len() {
+        if store.services[i].application_id == publication.application_id && store.services[i].service_id == publication.service_id {
+            store.services[i] = publication.clone()
+            return ()
+        }
+    }
+    store.services.push(publication.clone())
+    ()
+}
+
+pub fn store_register_peer(
+    mut store: InMemoryBetaStore,
+    peer: kloks_blood.mycelium_beta_contract.BetaPeerRecord,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    if peer.application_id.trim().len() == 0u64 || peer.peer_id.trim().len() == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_INVALID_PEER", "application_id and peer_id are required", false,
+        )
+    }
+    for i in 0..store.peers.len() {
+        if store.peers[i].application_id == peer.application_id {
+            store.peers[i] = peer.clone()
+            return ()
+        }
+    }
+    store.peers.push(peer.clone())
+    ()
+}

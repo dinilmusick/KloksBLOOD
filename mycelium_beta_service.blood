@@ -1,0 +1,27 @@
+namespace kloks_blood.mycelium_beta_service
+
+// Public Beta facade. This file defines the service boundary only.
+// Runtime auth, storage transactions, notification delivery and network I/O
+// are supplied by adapters; no in-memory implementation is presented as durable.
+
+pub struct MyceliumBeta<S> {
+    pub store: S
+}
+
+pub fn MyceliumBeta.new<S>(move store: S) -> MyceliumBeta<S> {
+    MyceliumBeta { store: move store }
+}
+
+// Beta's durable store is injected so clients and host deployments can select
+// an approved backend without coupling consumers to Supabase/PostgREST.
+
+pub trait MyceliumBetaClient {
+    fn register_application(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, record: kloks_blood.mycelium_beta_contract.BetaApplicationRegistration) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn publish_service(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, publication: kloks_blood.mycelium_beta_contract.BetaServicePublication) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn discover_application(client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, application_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn discover_service(client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, application_id: str, service_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaServicePublication> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn enqueue(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, job: kloks_blood.mycelium_beta_contract.BetaJobSubmission) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn claim(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, queue_name: str, consumer_id: str, now_ms: u64, lease_ttl_ms: u64) -> Option<kloks_blood.mycelium_beta_contract.BetaJobLease> fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn renew(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, lease: kloks_blood.mycelium_beta_contract.BetaJobLease, now_ms: u64, lease_ttl_ms: u64) -> kloks_blood.mycelium_beta_contract.BetaJobLease fails { kloks_blood.mycelium_beta_contract.BetaError }
+    fn submit_receipt(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, receipt: kloks_blood.mycelium_beta_contract.BetaJobReceipt) -> () fails { kloks_blood.mycelium_beta_contract.BetaError }
+}
