@@ -1,0 +1,138 @@
+namespace kloks_blood.mycelium_beta_supabase
+
+// Supabase/PostgreSQL Durable Backend Adapter for Mycelium Beta.
+// All Supabase/PostgREST/SQL details stay strictly behind MyceliumBetaStore.
+
+pub const MYCELIUM_BETA_SCHEMA_VERSION: str = "mycelium.beta.pg.v1"
+
+pub const MYCELIUM_BETA_TABLES_SQL: str = "
+CREATE SEQUENCE IF NOT EXISTS public.mycelium_beta_fencing_seq START WITH 1 INCREMENT BY 1;
+
+CREATE TABLE IF NOT EXISTS public.mycelium_beta_applications (
+    application_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    endpoint_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    capabilities JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    state TEXT NOT NULL CHECK (state IN ('active','inactive','degraded','revoked')),
+    heartbeat_at_ms BIGINT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.mycelium_beta_applications ENABLE ROW LEVEL SECURITY;
+CREATE POLICY mycelium_beta_apps_owner_iso ON public.mycelium_beta_applications
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS public.mycelium_beta_services (
+    application_id TEXT NOT NULL REFERENCES public.mycelium_beta_applications(application_id) ON DELETE CASCADE,
+    service_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    contract_version TEXT NOT NULL,
+    capabilities JSONB NOT NULL DEFAULT '[]'::jsonb,
+    endpoint_ref TEXT,
+    explicitly_exposed BOOLEAN NOT NULL DEFAULT FALSE,
+    state TEXT NOT NULL CHECK (state IN ('active','inactive','degraded','revoked')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (application_id, service_id)
+);
+ALTER TABLE public.mycelium_beta_services ENABLE ROW LEVEL SECURITY;
+CREATE POLICY mycelium_beta_services_owner_iso ON public.mycelium_beta_services
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS public.mycelium_beta_peers (
+    application_id TEXT PRIMARY KEY REFERENCES public.mycelium_beta_applications(application_id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    peer_id TEXT NOT NULL,
+    endpoint_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    supported_transports JSONB NOT NULL DEFAULT '[]'::jsonb,
+    public_metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    state TEXT NOT NULL CHECK (state IN ('active','inactive','degraded','revoked')),
+    last_seen_at_ms BIGINT NOT NULL
+);
+ALTER TABLE public.mycelium_beta_peers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY mycelium_beta_peers_owner_iso ON public.mycelium_beta_peers
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS public.mycelium_beta_workers (
+    worker_id TEXT PRIMARY KEY,
+    application_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    hostname TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    capabilities JSONB NOT NULL DEFAULT '[]'::jsonb,
+    max_concurrency INTEGER NOT NULL DEFAULT 1,
+    active_jobs INTEGER NOT NULL DEFAULT 0,
+    availability TEXT NOT NULL CHECK (availability IN ('available','busy','draining','suspended','offline','revoked')),
+    heartbeat_at_ms BIGINT NOT NULL
+);
+ALTER TABLE public.mycelium_beta_workers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY mycelium_beta_workers_owner_iso ON public.mycelium_beta_workers
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS public.mycelium_beta_jobs (
+    job_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    caller_application_id TEXT NOT NULL,
+    target_application_id TEXT,
+    queue_name TEXT NOT NULL,
+    job_kind TEXT NOT NULL,
+    payload_ref TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK (state IN ('queued','claimed','running','succeeded','failed','cancelled','dead_letter','expired')),
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+    lease_id TEXT,
+    consumer_id TEXT,
+    available_at_ms BIGINT NOT NULL,
+    lease_expires_at_ms BIGINT,
+    expires_at_ms BIGINT,
+    result_ref TEXT,
+    error_code TEXT,
+    safe_error_message TEXT,
+    completed_at_ms BIGINT,
+    UNIQUE (owner_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_mycelium_beta_jobs_claim
+    ON public.mycelium_beta_jobs (queue_name, priority DESC, available_at_ms ASC)
+    WHERE state = 'queued';
+ALTER TABLE public.mycelium_beta_jobs ENABLE ROW LEVEL SECURITY;
+CREATE POLICY mycelium_beta_jobs_owner_iso ON public.mycelium_beta_jobs
+    USING (owner_id = current_setting('app.owner_id', true));
+
+CREATE TABLE IF NOT EXISTS public.mycelium_beta_outbox (
+    event_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    event_kind TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    target_application_id TEXT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    payload_ref TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending','claimed','delivered','dead_letter')),
+    attempt INTEGER NOT NULL DEFAULT 0,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+    lease_id TEXT,
+    consumer_id TEXT,
+    lease_expires_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    acknowledged_at_ms BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_mycelium_beta_outbox_poll
+    ON public.mycelium_beta_outbox (created_at_ms ASC)
+    WHERE state IN ('pending','claimed');
+ALTER TABLE public.mycelium_beta_outbox ENABLE ROW LEVEL SECURITY;
+CREATE POLICY mycelium_beta_outbox_owner_iso ON public.mycelium_beta_outbox
+    USING (owner_id = current_setting('app.owner_id', true));
+"
+
+@derive(Show)
+pub struct BetaSupabaseConfig {
+    pub rest_base_url: str
+    pub owner_id: str
+    pub auth_header_ref: str
+    pub timeout_ms: u64
+}
