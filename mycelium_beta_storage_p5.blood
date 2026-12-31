@@ -1,0 +1,139 @@
+namespace kloks_blood.mycelium_beta_storage
+
+// Lease renewal, receipt validation, and MyceliumBetaStore trait implementation.
+
+pub fn store_renew_job_lease(
+    mut store: InMemoryBetaStore,
+    lease: kloks_blood.mycelium_beta_contract.BetaJobLease,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> kloks_blood.mycelium_beta_contract.BetaJobLease fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    for i in 0..store.jobs.len() {
+        if store.jobs[i].submission.job_id == lease.job_id {
+            if store.jobs[i].state != .Claimed && store.jobs[i].state != .Running {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .LeaseExpired, "BETA_JOB_NOT_ACTIVE", "job is no longer actively leased", false,
+                )
+            }
+            if store.jobs[i].fencing_token != lease.fencing_token {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .FencingTokenMismatch, "BETA_FENCING_MISMATCH", "stale fencing token rejected", false,
+                )
+            }
+            let expired = match store.jobs[i].lease_expires_at_ms { .Some(exp) => exp <= now_ms, .None => true }
+            if expired {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .LeaseExpired, "BETA_LEASE_EXPIRED", "cannot renew expired lease", false,
+                )
+            }
+            let new_exp = now_ms + lease_ttl_ms
+            store.jobs[i].state = .Running
+            store.jobs[i].lease_expires_at_ms = .Some(new_exp)
+            return kloks_blood.mycelium_beta_contract.BetaJobLease {
+                job_id: lease.job_id.clone(), consumer_id: lease.consumer_id.clone(),
+                lease_id: lease.lease_id.clone(), fencing_token: lease.fencing_token,
+                lease_expires_at_ms: new_exp, attempt: store.jobs[i].attempt, payload_ref: lease.payload_ref.clone(),
+            }
+        }
+    }
+    fail kloks_blood.mycelium_beta_contract.make_beta_error(.NotFound, "BETA_JOB_NOT_FOUND", "job not found", false)
+}
+
+pub fn store_record_job_receipt(
+    mut store: InMemoryBetaStore,
+    receipt: kloks_blood.mycelium_beta_contract.BetaJobReceipt,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    for i in 0..store.jobs.len() {
+        if store.jobs[i].submission.job_id == receipt.job_id {
+            if store.jobs[i].fencing_token != receipt.fencing_token {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .FencingTokenMismatch, "BETA_STALE_RECEIPT", "stale fencing token in job receipt", false,
+                )
+            }
+            let active_id_ok = match store.jobs[i].active_lease_id { .Some(lid) => lid == receipt.lease_id, .None => false }
+            if !active_id_ok {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .LeaseExpired, "BETA_INVALID_LEASE_RECEIPT", "receipt lease_id does not match active lease", false,
+                )
+            }
+            let final_state = if receipt.terminal_state == .Failed && store.jobs[i].attempt >= store.jobs[i].submission.max_attempts {
+                kloks_blood.mycelium_beta_contract.BetaJobState.DeadLetter
+            } else {
+                receipt.terminal_state
+            }
+            store.jobs[i].state = final_state
+            store.jobs[i].active_lease_id = .None
+            store.jobs[i].lease_expires_at_ms = .None
+            store.jobs[i].last_receipt = .Some(receipt.clone())
+            return ()
+        }
+    }
+    fail kloks_blood.mycelium_beta_contract.make_beta_error(.NotFound, "BETA_JOB_NOT_FOUND", "job not found", false)
+}
+
+impl MyceliumBetaStore for InMemoryBetaStore {
+    fn register_application(mut store: Self, record: kloks_blood.mycelium_beta_contract.BetaApplicationRegistration) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_register_application(mut store, record)?
+    }
+    fn heartbeat_application(mut store: Self, application_id: str, heartbeat_at_ms: u64) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_heartbeat_application(mut store, application_id, heartbeat_at_ms)?
+    }
+    fn get_application(store: Self, application_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        ensure_store_available(store)?
+        for i in 0..store.applications.len() {
+            if store.applications[i].application_id == application_id { return .Some(store.applications[i].clone()) }
+        }
+        .None
+    }
+    fn list_applications(store: Self) -> Vec<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        ensure_store_available(store)?
+        store.applications.clone()
+    }
+    fn publish_service(mut store: Self, publication: kloks_blood.mycelium_beta_contract.BetaServicePublication) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_publish_service(mut store, publication)?
+    }
+    fn resolve_service(store: Self, application_id: str, service_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaServicePublication> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        ensure_store_available(store)?
+        for i in 0..store.services.len() {
+            if store.services[i].application_id == application_id && store.services[i].service_id == service_id { return .Some(store.services[i].clone()) }
+        }
+        .None
+    }
+    fn register_peer(mut store: Self, peer: kloks_blood.mycelium_beta_contract.BetaPeerRecord) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_register_peer(mut store, peer)?
+    }
+    fn resolve_peer(store: Self, application_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaPeerRecord> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        ensure_store_available(store)?
+        for i in 0..store.peers.len() {
+            if store.peers[i].application_id == application_id { return .Some(store.peers[i].clone()) }
+        }
+        .None
+    }
+    fn enqueue_job(mut store: Self, job: kloks_blood.mycelium_beta_contract.BetaJobSubmission) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_enqueue_job(mut store, job)?
+    }
+    fn claim_next_job(mut store: Self, queue_name: str, consumer_id: str, now_ms: u64, lease_ttl_ms: u64) -> Option<kloks_blood.mycelium_beta_contract.BetaJobLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_claim_next_job(mut store, queue_name, consumer_id, now_ms, lease_ttl_ms)?
+    }
+    fn renew_job_lease(mut store: Self, lease: kloks_blood.mycelium_beta_contract.BetaJobLease, now_ms: u64, lease_ttl_ms: u64) -> kloks_blood.mycelium_beta_contract.BetaJobLease fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_renew_job_lease(mut store, lease, now_ms, lease_ttl_ms)?
+    }
+    fn record_job_receipt(mut store: Self, receipt: kloks_blood.mycelium_beta_contract.BetaJobReceipt) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_record_job_receipt(mut store, receipt)?
+    }
+    fn append_outbox_event(mut store: Self, event: kloks_blood.mycelium_beta_contract.BetaOutboxEvent) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_append_outbox_event(mut store, event)?
+    }
+    fn claim_next_event(mut store: Self, consumer_id: str, now_ms: u64, lease_ttl_ms: u64) -> Option<kloks_blood.mycelium_beta_contract.BetaEventLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_claim_next_event(mut store, consumer_id, now_ms, lease_ttl_ms)?
+    }
+    fn acknowledge_event(mut store: Self, lease: kloks_blood.mycelium_beta_contract.BetaEventLease, now_ms: u64) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        store_acknowledge_event(mut store, lease, now_ms)?
+    }
+    fn reconcile_expired_leases(mut store: Self, now_ms: u64) -> u64 fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let rep = store_reconcile_detailed(mut store, now_ms, kloks_blood.mycelium_beta_contract.BETA_DEFAULT_HEARTBEAT_STALE_MS)?
+        rep.expired_jobs_requeued + rep.expired_jobs_dead_lettered + rep.expired_events_requeued + rep.expired_events_dead_lettered
+    }
+}
