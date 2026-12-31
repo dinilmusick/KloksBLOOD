@@ -159,15 +159,21 @@ pub fn validate_storage_selection(sel: GaiaStorageSelection) -> () fails { GaiaE
     ()
 }
 
+priv fn is_valid_terminal_transition(from: GaiaWorkspaceState, to: GaiaWorkspaceState) -> bool {
+    match from {
+        .Expired => to == .Deleting || to == .Deleted
+        .Deleting => to == .Deleted || to == .Failed
+        .Failed => to == .Ready || to == .Deleting
+        _ => false
+    }
+}
+
 pub fn is_valid_lifecycle_transition(from: GaiaWorkspaceState, to: GaiaWorkspaceState) -> bool {
     match from {
         .Creating => to == .Ready || to == .Failed || to == .Deleting
         .Ready => to == .Syncing || to == .Degraded || to == .Expired || to == .Deleting || to == .Failed
         .Syncing => to == .Ready || to == .Degraded || to == .Failed || to == .Expired
         .Degraded => to == .Ready || to == .Syncing || to == .Expired || to == .Deleting
-        .Expired => to == .Deleting || to == .Deleted
-        .Deleting => to == .Deleted || to == .Failed
-        .Deleted => false
-        .Failed => to == .Ready || to == .Deleting
+        _ => is_valid_terminal_transition(from, to)
     }
 }
