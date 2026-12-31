@@ -142,6 +142,9 @@ pub fn make_test_shard(
     let provs: Vec<str> = Vec.new()
     provs.push("atax-remote")
     provs.push("cloudflare")
+    let langs: Vec<str> = Vec.new()
+    langs.push("blood")
+    langs.push("javascript")
     kloks_blood.karma_contract.KarmaComputeShard {
         shard_ref: kloks_blood.service_shard_contract.ServiceShardRef {
             service_id: "karma", shard_id: shard_id.clone(), kind: .ComputeSite,
@@ -156,6 +159,7 @@ pub fn make_test_shard(
             site_kind: site_kind.clone()
             provider_id: .Some(site_kind.clone())
             account_alias: .Some("acct-${site_id}")
+            supported_languages: move langs
             supported_families: move fams
             supported_providers: move provs
             supported_kinds: move kinds
