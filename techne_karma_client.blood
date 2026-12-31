@@ -1,0 +1,79 @@
+namespace kloks_blood.techne_dispatch
+
+@derive(Show)
+pub struct TechneKarmaDispatchReceipt {
+    pub run_id: str
+    pub chunk_id: str
+    pub dispatch_id: str
+    pub karma_execution_id: str
+    pub selected_candidate_id: str
+    pub status: kloks_blood.karma_contract.KarmaLifecycleState
+    pub updated_at_ms: u64
+}
+
+pub struct TechneKarmaClientDispatcher<T: kloks_blood.karma_client.KarmaClientTransport> {
+    pub client: kloks_blood.karma_client.KarmaClient<T>
+    pub registry: kloks_blood.karma_site_registry.KarmaSiteRegistry
+    pub gravity: kloks_blood.gravity.GravityEngine
+    pub candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>
+    pub dispatched_count: u64
+}
+
+pub fn TechneKarmaClientDispatcher.new<T: kloks_blood.karma_client.KarmaClientTransport>(
+    move client: kloks_blood.karma_client.KarmaClient<T>,
+    move registry: kloks_blood.karma_site_registry.KarmaSiteRegistry,
+    move gravity: kloks_blood.gravity.GravityEngine,
+    move candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+) -> TechneKarmaClientDispatcher<T> {
+    TechneKarmaClientDispatcher {
+        client: client, registry: registry, gravity: gravity, candidates: candidates, dispatched_count: 0u64,
+    }
+}
+
+pub fn TechneKarmaClientDispatcher.dispatch_chunk<T: kloks_blood.karma_client.KarmaClientTransport>(
+    mut dispatcher: TechneKarmaClientDispatcher<T>,
+    chunk: WorkflowChunk,
+    dispatch: WorkflowDispatchRecord,
+    credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>,
+) -> TechneKarmaDispatchReceipt fails { kloks_blood.techne_contract.TechneError } {
+    let sub = build_karma_chunk_submission(chunk, dispatch, credential_ref)?
+    sub.auth = dispatcher.client.caller.clone()
+    let res = try {
+        dispatcher.client.submit_placed(dispatcher.registry, mut dispatcher.gravity, dispatcher.candidates, sub)?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed, "KarmaClient chunk dispatch failed (${err.code}): ${err.message}", err.retryable,
+        )
+    }
+    dispatcher.dispatched_count = dispatcher.dispatched_count + 1u64
+    TechneKarmaDispatchReceipt {
+        run_id: chunk.run_id.clone()
+        chunk_id: chunk.chunk_id.clone()
+        dispatch_id: dispatch.dispatch_id.clone()
+        karma_execution_id: res.execution_id
+        selected_candidate_id: res.routing.candidate_id
+        status: res.status
+        updated_at_ms: res.updated_at_ms
+    }
+}
+
+pub fn TechneKarmaClientDispatcher.cancel_chunk<T: kloks_blood.karma_client.KarmaClientTransport>(
+    mut dispatcher: TechneKarmaClientDispatcher<T>,
+    candidate_id: str,
+    karma_execution_id: str,
+    reason: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.techne_contract.TechneError } {
+    let shard = match dispatcher.registry.find_shard_for_candidate(candidate_id) {
+        .Some(s) => s
+        .None => fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed, "No Karma compute shard registered for candidate ${candidate_id}", false,
+        )
+    }
+    try {
+        dispatcher.client.cancel(shard, karma_execution_id, reason)?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(
+            .DispatchFailed, "KarmaClient cancel failed (${err.code}): ${err.message}", err.retryable,
+        )
+    }
+}
