@@ -51,10 +51,8 @@ impl<
         now_ms: u64,
     ) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { GaiaServiceError } {
         let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
-        let norm = match kloks_blood.gaia_contract.normalize_gaia_path(path, true) {
-            .Ok(p) => p
-            .Err(c) => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
-        }
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, true)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
         if ws.sync_policy == .OnWrite {
             return list_from_authoritative_backend(service, ws, norm, now_ms)?
         }
@@ -71,10 +69,8 @@ impl<
         now_ms: u64,
     ) -> Vec<u8> fails { GaiaServiceError } {
         let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
-        let norm = match kloks_blood.gaia_contract.normalize_gaia_path(path, false) {
-            .Ok(p) => p
-            .Err(c) => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
-        }
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
         if service.working_area.read_file(workspace_id, norm) is .Some(wf) {
             return wf.content
         }
@@ -91,10 +87,8 @@ impl<
         now_ms: u64,
     ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
         let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
-        let norm = match kloks_blood.gaia_contract.normalize_gaia_path(path, false) {
-            .Ok(p) => p
-            .Err(c) => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
-        }
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
         let is_on_write = ws.sync_policy == .OnWrite
         let entry = service.working_area.write_file(
             workspace_id, norm.clone(), kloks_blood.gaia_store.clone_bytes(content),
@@ -114,10 +108,8 @@ impl<
         now_ms: u64,
     ) -> bool fails { GaiaServiceError } {
         let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
-        let norm = match kloks_blood.gaia_contract.normalize_gaia_path(path, false) {
-            .Ok(p) => p
-            .Err(c) => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
-        }
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
         let _ = service.working_area.mkdir(workspace_id, norm.clone())
         if ws.sync_policy == .OnWrite {
             return mkdir_on_authoritative_backend(mut service, ws, norm, now_ms)?
@@ -133,10 +125,8 @@ impl<
         now_ms: u64,
     ) -> bool fails { GaiaServiceError } {
         let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
-        let norm = match kloks_blood.gaia_contract.normalize_gaia_path(path, false) {
-            .Ok(p) => p
-            .Err(c) => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
-        }
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
         let is_on_write = ws.sync_policy == .OnWrite
         let local_removed = service.working_area.delete_file(
             workspace_id, norm.clone(), now_ms, !is_on_write && service.delete_propagation,
