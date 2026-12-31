@@ -7,7 +7,7 @@ priv fn find_remote_entry(
     path: str,
 ) -> Option<kloks_blood.gaia_contract.GaiaFileEntry> {
     for e in entries {
-        if !e.is_directory && e.path == path { return .Some(e) }
+        if !e.is_directory && e.path == path { return .Some(e.clone()) }
     }
     .None
 }
