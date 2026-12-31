@@ -1,0 +1,185 @@
+namespace kloks_blood.gaia_integrations
+
+// Gaia Integrations:
+// 1. Mycelium Alpha service discovery & routing (`gaia.v1`).
+// 2. Techne typed workflow node adapter (`gaia_workspace`, contractVersion = 1).
+
+pub const GAIA_SERVICE_ID: str = "gaia.v1"
+
+pub fn register_gaia_with_mycelium(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    pod_id: str,
+    instance_id: str,
+    max_concurrency: u64,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.register_pod(
+        mut alpha,
+        move kloks_blood.mycelium_contract.PodDescriptor {
+            pod_id: pod_id.clone()
+            service_type: GAIA_SERVICE_ID
+            state: .Ready
+            min_instances: 1u64
+            max_instances: 8u64
+            desired_instances: 1u64
+        },
+    )?
+    let caps: Vec<str> = Vec.new()
+    caps.push("workspace.lifecycle")
+    caps.push("workspace.filesystem")
+    caps.push("workspace.sync")
+    caps.push("workspace.clone")
+    let deps: Vec<str> = Vec.new()
+    deps.push("pandora")
+    deps.push("hydra")
+    kloks_blood.mycelium.MyceliumAlpha.register_service(
+        mut alpha,
+        move kloks_blood.mycelium_contract.ServiceManifest {
+            service_id: GAIA_SERVICE_ID
+            version: "1.0.0"
+            pod_id: pod_id.clone()
+            capabilities: caps
+            dependencies: deps
+        },
+    )?
+    kloks_blood.mycelium.MyceliumAlpha.register_instance(
+        mut alpha,
+        move kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+            instance_id: instance_id.clone()
+            pod_id: pod_id.clone()
+            service_type: GAIA_SERVICE_ID
+            state: .Ready
+            in_flight: 0u64
+            capacity: max_concurrency
+        },
+    )?
+}
+
+pub fn route_gaia_request(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+) -> kloks_blood.mycelium_contract.FiberRoute fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, GAIA_SERVICE_ID)?
+}
+
+pub fn release_gaia_route(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    instance_id: str,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.release(mut alpha, instance_id)?
+}
+
+pub fn build_gaia_techne_adapter_descriptor(
+) -> kloks_blood.techne_adapter_registry.WorkflowNodeAdapterDescriptor {
+    let kinds: Vec<str> = Vec.new()
+    kinds.push("gaia_workspace")
+    let ops: Vec<str> = Vec.new()
+    ops.push("workspace.list")
+    ops.push("file.read")
+    ops.push("file.write")
+    ops.push("file.list")
+    ops.push("file.mkdir")
+    ops.push("file.delete")
+    ops.push("workspace.sync")
+    ops.push("workspace.clone_sync")
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    emits.push(.Object)
+    emits.push(.String)
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    accepts.push(.Object)
+    accepts.push(.String)
+    kloks_blood.techne_adapter_registry.WorkflowNodeAdapterDescriptor {
+        contract_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        adapter_id: GAIA_SERVICE_ID
+        category: .Terra
+        node_kinds: move kinds
+        operations: move ops
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: false
+        requires_confirmation: false
+    }
+}
+
+priv fn find_kv(entries: Vec<kloks_blood.techne_contract.KeyValueEntry>, key: str) -> Option<str> {
+    for e in entries {
+        if e.key == key { return .Some(e.value.clone()) }
+    }
+    .None
+}
+
+priv fn map_gaia_err_to_techne(
+    node_id: str,
+    err: kloks_blood.gaia_service.GaiaServiceError,
+) -> kloks_blood.techne_contract.TechneError {
+    let code = match err.code {
+        .OwnerAccessDenied => kloks_blood.techne_contract.TechneErrorCode.OwnerMismatch
+        .WorkspaceNotFound | .FileNotFound => kloks_blood.techne_contract.TechneErrorCode.NotFound
+        .TemporaryWorkspaceExpired => kloks_blood.techne_contract.TechneErrorCode.WorkflowExpired
+        _ => kloks_blood.techne_contract.TechneErrorCode.ExecutionFailed
+    }
+    kloks_blood.techne_contract.TechneError.with_node(code, node_id, err.message, err.retryable)
+}
+
+pub struct GaiaTechneExecutor<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+> {
+    pub service: kloks_blood.gaia_service.GaiaService<D, H>
+}
+
+pub fn GaiaTechneExecutor.new<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: kloks_blood.gaia_service.GaiaService<D, H>,
+) -> GaiaTechneExecutor<D, H> {
+    GaiaTechneExecutor { service: move service }
+}
+
+impl<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+> kloks_blood.techne_adapter_registry.WorkflowNodeExecutor for GaiaTechneExecutor<D, H> {
+    fn execute_node(
+        mut exec: GaiaTechneExecutor<D, H>,
+        ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    ) -> kloks_blood.techne_adapter_registry.AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError } {
+        let op = ctx.node.operation.trim()
+        let ws_id = find_kv(ctx.inputs, "workspace_id") ?? ""
+        let path = find_kv(ctx.inputs, "path") ?? ""
+        let outs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+        if op == "workspace.list" {
+            let list = exec.service.list_workspaces(ctx.owner_id)
+            outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "count", value: "${list.len()}" })
+        } else if op == "file.write" {
+            let content = find_kv(ctx.inputs, "content") ?? ""
+            let entry = match exec.service.write_text_file(ctx.owner_id, ws_id, path, content, ctx.now_ms) {
+                .Ok(e) => e
+                .Err(err) => fail map_gaia_err_to_techne(ctx.node.node_id, err)
+            }
+            outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "path", value: entry.path })
+            outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "size_bytes", value: "${entry.size_bytes}" })
+        } else if op == "file.read" {
+            let text = match exec.service.read_text_file(ctx.owner_id, ws_id, path, ctx.now_ms) {
+                .Ok(t) => t
+                .Err(err) => fail map_gaia_err_to_techne(ctx.node.node_id, err)
+            }
+            outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "content", value: text })
+        } else if op == "workspace.sync" {
+            let res = match exec.service.sync(ctx.owner_id, ws_id, ctx.now_ms) {
+                .Ok(r) => r
+                .Err(err) => fail map_gaia_err_to_techne(ctx.node.node_id, err)
+            }
+            outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "success", value: "${res.success}" })
+            outs.push(kloks_blood.techne_contract.KeyValueEntry { key: "files_transferred", value: "${res.files_transferred}" })
+        } else {
+            fail kloks_blood.techne_contract.TechneError.with_node(.UnsupportedOperation, ctx.node.node_id, "Unsupported Gaia operation '${op}'", false)
+        }
+        kloks_blood.techne_adapter_registry.AdapterExecutionOutput {
+            status: "succeeded"
+            outputs: move outs
+            artifact_refs: Vec.new()
+            summary: "Gaia ${op} completed"
+            redacted: true
+        }
+    }
+}
