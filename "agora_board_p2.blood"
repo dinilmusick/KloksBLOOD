@@ -1,0 +1,194 @@
+namespace kloks_blood.agora_board
+
+// Agora Collaborative Board Engine (Part 2):
+// Viewport math, geometry, selection, clone helpers, and undo/redo history.
+
+@derive(Show, std.Json)
+pub struct BoardElementReference {
+    pub id: str
+    pub board_id: str
+    pub board_name: str
+    pub element_id: str
+    pub element_kind: BoardElementKind
+    pub handle: str
+    pub title: str
+    pub text: str
+    pub bounds: BoardBounds
+    pub url: Option<str>
+    pub connected_to: Vec<str>
+    pub connected_from: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct BoardHistoryState {
+    pub past: Vec<Vec<BoardElement>>
+    pub present: Vec<BoardElement>
+    pub future: Vec<Vec<BoardElement>>
+    pub max_depth: u64
+}
+
+pub fn default_board_style() -> BoardElementStyle {
+    BoardElementStyle {
+        stroke: "#E2E8F0"
+        fill: "rgba(255, 255, 255, 0.06)"
+        fill_style: .Translucent
+        stroke_width: 2.0
+        stroke_style: .Solid
+        opacity: 1.0
+        font_size: 14.0
+        text_align: .Center
+    }
+}
+
+pub fn clone_element_style(s: BoardElementStyle) -> BoardElementStyle {
+    BoardElementStyle {
+        stroke: s.stroke.clone()
+        fill: s.fill.clone()
+        fill_style: s.fill_style
+        stroke_width: s.stroke_width
+        stroke_style: s.stroke_style
+        opacity: s.opacity
+        font_size: s.font_size
+        text_align: s.text_align
+    }
+}
+
+pub fn clone_arrow_binding(b: Option<BoardArrowBinding>) -> Option<BoardArrowBinding> {
+    match b {
+        .Some(v) => .Some(BoardArrowBinding { element_id: v.element_id.clone(), anchor: v.anchor })
+        .None => .None
+    }
+}
+
+pub fn clone_board_element(el: BoardElement) -> BoardElement {
+    let pts: Vec<BoardPoint> = Vec.new()
+    for i in 0..el.points.len() { pts.push(el.points[i]) }
+    BoardElement {
+        id: el.id.clone()
+        kind: el.kind
+        shape: el.shape
+        text: el.text.clone()
+        title: el.title.clone()
+        url: el.url.clone()
+        session_id: kloks_blood.agora_contract.clone_opt_str(el.session_id)
+        minimized: el.minimized
+        color_tone: el.color_tone.clone()
+        x: el.x, y: el.y, width: el.width, height: el.height
+        x1: el.x1, y1: el.y1, x2: el.x2, y2: el.y2
+        rotation: el.rotation
+        z_index: el.z_index
+        locked: el.locked
+        routing: el.routing
+        start_head: el.start_head
+        end_head: el.end_head
+        start_binding: clone_arrow_binding(el.start_binding)
+        end_binding: clone_arrow_binding(el.end_binding)
+        points: move pts
+        highlighter: el.highlighter
+        group_id: kloks_blood.agora_contract.clone_opt_str(el.group_id)
+        child_ids: kloks_blood.agora_contract.clone_str_vec(el.child_ids)
+        style: clone_element_style(el.style)
+        metadata_json: el.metadata_json.clone()
+        created_at_ms: el.created_at_ms
+        updated_at_ms: el.updated_at_ms
+    }
+}
+
+pub fn clone_element_vec(items: Vec<BoardElement>) -> Vec<BoardElement> {
+    let out: Vec<BoardElement> = Vec.new()
+    for i in 0..items.len() { out.push(clone_board_element(items[i])) }
+    move out
+}
+
+pub fn clamp_board_zoom(zoom: f64) -> f64 {
+    if zoom < BOARD_MIN_ZOOM { return BOARD_MIN_ZOOM }
+    if zoom > BOARD_MAX_ZOOM { return BOARD_MAX_ZOOM }
+    zoom
+}
+
+pub fn screen_to_world(screen_x: f64, screen_y: f64, viewport: BoardViewport) -> BoardPoint {
+    let z = clamp_board_zoom(viewport.zoom)
+    BoardPoint { x: (screen_x - viewport.x) / z, y: (screen_y - viewport.y) / z }
+}
+
+pub fn world_to_screen(world_x: f64, world_y: f64, viewport: BoardViewport) -> BoardPoint {
+    let z = clamp_board_zoom(viewport.zoom)
+    BoardPoint { x: world_x * z + viewport.x, y: world_y * z + viewport.y }
+}
+
+pub fn zoom_board_at_point(viewport: BoardViewport, next_zoom_raw: f64, anchor_x: f64, anchor_y: f64) -> BoardViewport {
+    let next_zoom = clamp_board_zoom(next_zoom_raw)
+    let world_pt = screen_to_world(anchor_x, anchor_y, viewport)
+    BoardViewport { x: anchor_x - world_pt.x * next_zoom, y: anchor_y - world_pt.y * next_zoom, zoom: next_zoom }
+}
+
+pub fn get_element_bounds(el: BoardElement) -> BoardBounds {
+    if el.kind == .Browser && el.minimized {
+        return BoardBounds { x: el.x, y: el.y, width: if el.width < 260.0 { 260.0 } else { el.width }, height: 48.0 }
+    }
+    if el.kind == .Arrow || el.kind == .Line {
+        let min_x = if el.x1 < el.x2 { el.x1 } else { el.x2 }
+        let min_y = if el.y1 < el.y2 { el.y1 } else { el.y2 }
+        let dx = if el.x2 >= el.x1 { el.x2 - el.x1 } else { el.x1 - el.x2 }
+        let dy = if el.y2 >= el.y1 { el.y2 - el.y1 } else { el.y1 - el.y2 }
+        return BoardBounds { x: min_x, y: min_y, width: if dx < 8.0 { 8.0 } else { dx }, height: if dy < 8.0 { 8.0 } else { dy } }
+    }
+    BoardBounds { x: el.x, y: el.y, width: if el.width < 16.0 { 16.0 } else { el.width }, height: if el.height < 16.0 { 16.0 } else { el.height } }
+}
+
+pub fn rects_intersect(a: BoardBounds, b: BoardBounds) -> bool {
+    a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
+}
+
+pub fn select_elements_in_marquee(elements: Vec<BoardElement>, marquee: BoardBounds) -> Vec<str> {
+    let selected: Vec<str> = Vec.new()
+    for i in 0..elements.len() {
+        if rects_intersect(get_element_bounds(elements[i]), marquee) {
+            selected.push(elements[i].id.clone())
+        }
+    }
+    move selected
+}
+
+pub fn create_board_history(initial: Vec<BoardElement>) -> BoardHistoryState {
+    BoardHistoryState { past: Vec.new(), present: clone_element_vec(initial), future: Vec.new(), max_depth: BOARD_MAX_HISTORY_DEPTH }
+}
+
+pub fn commit_board_history(mut history: BoardHistoryState, next: Vec<BoardElement>) -> () {
+    history.past.push(clone_element_vec(history.present))
+    if history.past.len() > history.max_depth {
+        let trimmed: Vec<Vec<BoardElement>> = Vec.new()
+        let start = history.past.len() - history.max_depth
+        for i in start..history.past.len() { trimmed.push(clone_element_vec(history.past[i])) }
+        history.past = move trimmed
+    }
+    history.present = clone_element_vec(next)
+    history.future = Vec.new()
+    ()
+}
+
+pub fn undo_board_history(mut history: BoardHistoryState) -> bool {
+    if history.past.len() == 0u64 { return false }
+    let last_idx = history.past.len() - 1u64
+    let previous = clone_element_vec(history.past[last_idx])
+    let next_past: Vec<Vec<BoardElement>> = Vec.new()
+    for i in 0..last_idx { next_past.push(clone_element_vec(history.past[i])) }
+    let next_future: Vec<Vec<BoardElement>> = Vec.new()
+    next_future.push(clone_element_vec(history.present))
+    for i in 0..history.future.len() { next_future.push(clone_element_vec(history.future[i])) }
+    history.past = move next_past
+    history.present = move previous
+    history.future = move next_future
+    true
+}
+
+pub fn redo_board_history(mut history: BoardHistoryState) -> bool {
+    if history.future.len() == 0u64 { return false }
+    let next_present = clone_element_vec(history.future[0])
+    history.past.push(clone_element_vec(history.present))
+    let next_future: Vec<Vec<BoardElement>> = Vec.new()
+    for i in 1..history.future.len() { next_future.push(clone_element_vec(history.future[i])) }
+    history.present = move next_present
+    history.future = move next_future
+    true
+}
