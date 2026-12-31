@@ -8,8 +8,8 @@ pub struct MyceliumBeta<S> {
     pub store: S
 }
 
-pub fn MyceliumBeta.new<S>(store: S) -> MyceliumBeta<S> {
-    MyceliumBeta { store: store }
+pub fn MyceliumBeta.new<S>(move store: S) -> MyceliumBeta<S> {
+    MyceliumBeta { store: move store }
 }
 
 // Beta's durable store is injected so clients and host deployments can select
