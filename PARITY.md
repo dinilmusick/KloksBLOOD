@@ -17,7 +17,8 @@ Pinned TypeScript reference: `dinilmusick/Kloks` (`@ultrst-armada/kloks`) + ATAX
 | `packages/aiko` & `packages/semantic-runtime` | `aiko.blood` (excluded from Techne) | `hlix-ai/bloody-agents`, `phren0logy/blood-affinity`, `phren0logy/blood-avidity` |
 | `packages/wasm-runtime` | `wasm_backend.blood` | `ilyasakin/bloodywasm` (WebAssembly 1.0 & WASI Preview 1 runtime) |
 | `packages/backend`, `packages/client`, `packages/orchestrations`, `packages/services` | `wasm_backend.blood` | `ryuzcorp/blade` (durable actor runtime), `elcoosp/clot`, `immannino/tofu`, `anomalyco/blood/pkg/grpc`, `pkg/otel` |
+| `packages/backend/src/workspace` + `packages/backend/src/core/workspace*.ts` + storage provider integrations | `gaia_contract*.blood`, `gaia_store*.blood`, `gaia_backends*.blood`, `gaia_service*.blood`, `gaia_integrations.blood`, `gaia_tests*.blood`, `gaia_property_tests.blood` | Native Blood `GaiaService` (`gaia.v1`) with injectable `GaiaWorkspaceStore` / `InMemoryWorkingAreaStore`, strictly independent Direct Provider (Google Drive / Backblaze B2 via Pandora) vs. Hydra-managed (`kloks_blood.hydra`) backends, bidirectional sync, clone replication, explicit migration, Mycelium Alpha routing, and Techne adapter (`contract_version = 1`). |
 
 ## Verification
 - Toolchain: Blood `v0.0.26`
-- Commands: `python3 scripts/check_blood_architecture.py`, `blood check`, `blood lint`, `blood test --engine vm`, `blood test --engine vm -k "property:" --seeds 0:16`
+- Commands: `python3 scripts/check_blood_architecture.py`, `blood check`, `blood lint`, `blood test`, `blood test --engine vm`, `blood test --engine vm -k "property:" --seeds 0:16`

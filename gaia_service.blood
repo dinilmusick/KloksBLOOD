@@ -1,0 +1,177 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Workspace and Filesystem Service (`gaia.v1`).
+// Preserves the canonical service traits from PR #13 and provides the full
+// native Blood service implementation (`GaiaService<D, H>`).
+
+@derive(Show, std.Json)
+pub struct GaiaServiceError {
+    pub code: kloks_blood.gaia_contract.GaiaErrorCode
+    pub message: str
+    pub retryable: bool
+}
+
+pub fn GaiaServiceError.new(
+    code: kloks_blood.gaia_contract.GaiaErrorCode,
+    message: str,
+    retryable: bool,
+) -> GaiaServiceError {
+    GaiaServiceError {
+        code: code
+        message: kloks_blood.gaia_contract.redact_gaia_text(message)
+        retryable: retryable
+    }
+}
+
+pub fn GaiaServiceError.from_code(
+    code: kloks_blood.gaia_contract.GaiaErrorCode,
+    context_msg: str,
+) -> GaiaServiceError {
+    let retryable = code == .StorageBackendUnavailable
+        || code == .ProviderOperationFailed
+        || code == .HydraOperationFailed
+        || code == .SyncFailed
+    GaiaServiceError.new(code, context_msg, retryable)
+}
+
+pub trait GaiaWorkspaceStore {
+    fn get(store: Self, owner_id: str, workspace_id: str) -> Option<kloks_blood.gaia_contract.GaiaWorkspace>
+    fn list(store: Self, owner_id: str) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace>
+    fn insert(mut store: Self, workspace: kloks_blood.gaia_contract.GaiaWorkspace) -> bool
+    fn replace(mut store: Self, workspace: kloks_blood.gaia_contract.GaiaWorkspace) -> bool
+    fn remove(mut store: Self, owner_id: str, workspace_id: str) -> bool
+}
+
+pub trait GaiaServicePort {
+    fn create_workspace(
+        mut service: Self,
+        input: kloks_blood.gaia_contract.GaiaWorkspaceCreateInput,
+    ) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError }
+
+    fn get_workspace(
+        service: Self,
+        owner_id: str,
+        workspace_id: str,
+    ) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError }
+
+    fn list_workspaces(
+        service: Self,
+        owner_id: str,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace>
+
+    fn delete_workspace(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError }
+
+    fn list_files(
+        service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { GaiaServiceError }
+
+    fn read_file(
+        service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> Vec<u8> fails { GaiaServiceError }
+
+    fn write_file(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        content: Vec<u8>,
+        content_type: Option<str>,
+        now_ms: u64,
+    ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError }
+
+    fn mkdir(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError }
+
+    fn delete_file(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError }
+
+    fn sync(
+        mut service: Self,
+        owner_id: str,
+        workspace_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.gaia_contract.GaiaSyncResult fails { GaiaServiceError }
+
+    fn expire_temporary_workspaces(
+        mut service: Self,
+        now_ms: u64,
+    ) -> u64
+}
+
+pub struct GaiaService<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+> {
+    pub store: kloks_blood.gaia_store.DurableGaiaWorkspaceStore
+    pub working_area: kloks_blood.gaia_store.InMemoryWorkingAreaStore
+    pub direct_port: D
+    pub hydra_port: H
+    pub default_conflict_strategy: kloks_blood.gaia_contract.GaiaConflictStrategy
+    pub delete_propagation: bool
+}
+
+pub fn GaiaService.new<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    move store: kloks_blood.gaia_store.DurableGaiaWorkspaceStore,
+    move direct_port: D,
+    move hydra_port: H,
+) -> GaiaService<D, H> {
+    GaiaService {
+        store: move store
+        working_area: kloks_blood.gaia_store.InMemoryWorkingAreaStore.new()
+        direct_port: move direct_port
+        hydra_port: move hydra_port
+        default_conflict_strategy: .NewestWins
+        delete_propagation: true
+    }
+}
+
+pub fn GaiaService.export_metadata_snapshot<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+) -> str {
+    service.store.export_snapshot_json()
+}
+
+pub fn GaiaService.reload_from_snapshot<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    snapshot_json: str,
+    move direct_port: D,
+    move hydra_port: H,
+) -> GaiaService<D, H> fails { GaiaServiceError } {
+    let loaded = try {
+        kloks_blood.gaia_store.DurableGaiaWorkspaceStore.from_snapshot_json(snapshot_json)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Failed to reload Gaia durable workspace snapshot")
+    }
+    GaiaService.new(move loaded, move direct_port, move hydra_port)
+}

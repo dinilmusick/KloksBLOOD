@@ -1,0 +1,190 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Service (Part 3): Filesystem Operations (CRUD, Binary/Text, Metadata)
+// and GaiaServicePort trait implementation.
+
+pub fn resolve_backend_path(
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    rel_path: str,
+    allow_empty: bool,
+) -> str fails { GaiaServiceError } {
+    let norm = try {
+        kloks_blood.gaia_contract.normalize_gaia_path(rel_path, allow_empty)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Unsafe or invalid path '${rel_path}'")
+    }
+    try {
+        kloks_blood.gaia_contract.join_gaia_path(ws.root_path, norm)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Failed to join workspace root and path")
+    }
+}
+
+pub fn GaiaService.stat_file<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    path: str,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
+    let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
+    let norm = try {
+        kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
+    }
+    if service.working_area.read_file(workspace_id, norm) is .Some(wf) {
+        return kloks_blood.gaia_contract.GaiaFileEntry {
+            path: wf.path.clone()
+            name: kloks_blood.gaia_contract.basename_of_path(wf.path)
+            is_directory: false
+            size_bytes: wf.content.len()
+            content_type: kloks_blood.gaia_store.clone_opt_str(wf.content_type)
+            updated_ms: .Some(wf.updated_ms)
+            checksum: .Some(wf.checksum.clone())
+        }
+    }
+    let entries = service.list_files(owner_id, workspace_id, "", now_ms)?
+    for e in entries {
+        if e.path == norm { return e }
+    }
+    fail GaiaServiceError.new(.FileNotFound, "File '${norm}' not found in workspace '${workspace_id}'", false)
+}
+
+pub fn GaiaService.write_text_file<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    path: str,
+    text: str,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
+    let raw = std.bytes.of_str(text)
+    let bytes: Vec<u8> = Vec.new()
+    for i in 0..raw.len() { bytes.push(raw[i]) }
+    service.write_file(owner_id, workspace_id, path, bytes, .Some("text/plain; charset=utf-8"), now_ms)?
+}
+
+pub fn GaiaService.read_text_file<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    path: str,
+    now_ms: u64,
+) -> str fails { GaiaServiceError } {
+    let bytes = service.read_file(owner_id, workspace_id, path, now_ms)?
+    try {
+        std.bytes.to_str(bytes.view_of())?
+    } catch {
+        _ => fail GaiaServiceError.new(.InvalidInput, "File '${path}' contains non-UTF-8 binary data", false)
+    }
+}
+
+priv fn strip_root_prefix(root_path: str, full_path: str) -> str {
+    if root_path.is_empty() { return full_path.clone() }
+    let prefix = "${root_path}/"
+    if full_path.starts_with(prefix) {
+        return full_path[prefix.len()..full_path.len()]
+    }
+    full_path.clone()
+}
+
+pub fn write_to_authoritative_backend<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    norm_rel: str,
+    content: Vec<u8>,
+    content_type: Option<str>,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
+    let full = resolve_backend_path(ws, norm_rel, false)?
+    let ctx = build_storage_context(ws, now_ms)
+    match ws.storage.mode {
+        .DirectProvider => {
+            let res_ref = ws.storage.resource_ref ?? ""
+            try { service.direct_port.write(ctx, res_ref, full, content, content_type)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider write failed for '${norm_rel}'") }
+        }
+        .HydraManaged => {
+            let fid = ws.storage.hydra_folder_id ?? ""
+            try { service.hydra_port.write(ctx, fid, full, content, content_type)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra write failed for '${norm_rel}'") }
+        }
+    }
+}
+
+pub fn read_from_authoritative_backend<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    norm_rel: str,
+    now_ms: u64,
+) -> Vec<u8> fails { GaiaServiceError } {
+    let full = resolve_backend_path(ws, norm_rel, false)?
+    let ctx = build_storage_context(ws, now_ms)
+    match ws.storage.mode {
+        .DirectProvider => {
+            let res_ref = ws.storage.resource_ref ?? ""
+            try { service.direct_port.read(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider read failed for '${norm_rel}'") }
+        }
+        .HydraManaged => {
+            let fid = ws.storage.hydra_folder_id ?? ""
+            try { service.hydra_port.read(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra read failed for '${norm_rel}'") }
+        }
+    }
+}
+
+pub fn list_from_authoritative_backend<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    norm_rel: str,
+    now_ms: u64,
+) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { GaiaServiceError } {
+    let full = resolve_backend_path(ws, norm_rel, true)?
+    let ctx = build_storage_context(ws, now_ms)
+    let raw = match ws.storage.mode {
+        .DirectProvider => {
+            let res_ref = ws.storage.resource_ref ?? ""
+            try { service.direct_port.list(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider list failed") }
+        }
+        .HydraManaged => {
+            let fid = ws.storage.hydra_folder_id ?? ""
+            try { service.hydra_port.list(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra list failed") }
+        }
+    }
+    let out: Vec<kloks_blood.gaia_contract.GaiaFileEntry> = Vec.new()
+    for e in raw {
+        let rel = strip_root_prefix(ws.root_path, e.path)
+        out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+            path: rel.clone()
+            name: kloks_blood.gaia_contract.basename_of_path(rel)
+            is_directory: e.is_directory
+            size_bytes: e.size_bytes
+            content_type: kloks_blood.gaia_store.clone_opt_str(e.content_type)
+            updated_ms: e.updated_ms
+            checksum: kloks_blood.gaia_store.clone_opt_str(e.checksum)
+        })
+    }
+    move out
+}

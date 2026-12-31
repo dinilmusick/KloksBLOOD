@@ -1,0 +1,168 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Service (Part 4): Canonical GaiaServicePort implementation.
+
+impl<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+> GaiaServicePort for GaiaService<D, H> {
+    fn create_workspace(
+        mut service: GaiaService<D, H>,
+        input: kloks_blood.gaia_contract.GaiaWorkspaceCreateInput,
+    ) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError } {
+        service.create_workspace_impl(input)?
+    }
+
+    fn get_workspace(
+        service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+    ) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError } {
+        resolve_owned_workspace(service, owner_id, workspace_id)?
+    }
+
+    fn list_workspaces(
+        service: GaiaService<D, H>,
+        owner_id: str,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace> {
+        service.store.list(owner_id)
+    }
+
+    fn delete_workspace(
+        mut service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError } {
+        let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
+        if !kloks_blood.gaia_contract.is_valid_lifecycle_transition(ws.state, .Deleting) {
+            fail GaiaServiceError.new(.InvalidLifecycleTransition, "Workspace cannot transition to Deleting", false)
+        }
+        service.working_area.purge_workspace(workspace_id)
+        let _ = now_ms
+        service.store.remove(owner_id, workspace_id)
+    }
+
+    fn list_files(
+        service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { GaiaServiceError } {
+        let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, true)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
+        if ws.sync_policy == .OnWrite {
+            return list_from_authoritative_backend(service, ws, norm, now_ms)?
+        }
+        let local = service.working_area.list_entries(workspace_id, norm)
+        if local.len() > 0u64 { return local }
+        list_from_authoritative_backend(service, ws, norm, now_ms)?
+    }
+
+    fn read_file(
+        service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> Vec<u8> fails { GaiaServiceError } {
+        let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
+        if service.working_area.read_file(workspace_id, norm) is .Some(wf) {
+            return wf.content
+        }
+        read_from_authoritative_backend(service, ws, norm, now_ms)?
+    }
+
+    fn write_file(
+        mut service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        content: Vec<u8>,
+        content_type: Option<str>,
+        now_ms: u64,
+    ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
+        let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
+        let is_on_write = ws.sync_policy == .OnWrite
+        let entry = service.working_area.write_file(
+            workspace_id, norm.clone(), kloks_blood.gaia_store.clone_bytes(content),
+            kloks_blood.gaia_store.clone_opt_str(content_type), now_ms, !is_on_write,
+        )
+        if is_on_write {
+            let _ = write_to_authoritative_backend(mut service, ws, norm, content, content_type, now_ms)?
+        }
+        entry
+    }
+
+    fn mkdir(
+        mut service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError } {
+        let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
+        let _ = service.working_area.mkdir(workspace_id, norm.clone())
+        if ws.sync_policy == .OnWrite {
+            return mkdir_on_authoritative_backend(mut service, ws, norm, now_ms)?
+        }
+        true
+    }
+
+    fn delete_file(
+        mut service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        path: str,
+        now_ms: u64,
+    ) -> bool fails { GaiaServiceError } {
+        let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+        let norm = try { kloks_blood.gaia_contract.normalize_gaia_path(path, false)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'") }
+        let is_on_write = ws.sync_policy == .OnWrite
+        let local_removed = service.working_area.delete_file(
+            workspace_id, norm.clone(), now_ms, !is_on_write && service.delete_propagation,
+        )
+        if is_on_write && service.delete_propagation {
+            let remote_removed = delete_from_authoritative_backend(mut service, ws, norm, now_ms)?
+            return local_removed || remote_removed
+        }
+        local_removed
+    }
+
+    fn sync(
+        mut service: GaiaService<D, H>,
+        owner_id: str,
+        workspace_id: str,
+        now_ms: u64,
+    ) -> kloks_blood.gaia_contract.GaiaSyncResult fails { GaiaServiceError } {
+        let report = service.sync_detailed(owner_id, workspace_id, service.default_conflict_strategy, now_ms)?
+        report.summary
+    }
+
+    fn expire_temporary_workspaces(
+        mut service: GaiaService<D, H>,
+        now_ms: u64,
+    ) -> u64 {
+        let expired = service.store.list_expired_temporary(now_ms)
+        let count = 0u64
+        for w in expired {
+            let next = kloks_blood.gaia_store.clone_workspace(w)
+            next.state = .Expired
+            next.updated_ms = now_ms
+            if service.store.replace(next) {
+                service.working_area.purge_workspace(w.workspace_id)
+                count += 1u64
+            }
+        }
+        count
+    }
+}

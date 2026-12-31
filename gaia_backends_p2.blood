@@ -1,0 +1,199 @@
+namespace kloks_blood.gaia_backends
+
+// Gaia Backends (Part 2): GaiaDirectStoragePort implementation for
+// GaiaDirectProviderPort and multi-provider GaiaDirectRouter.
+
+impl<P: kloks_blood.provider_contract.PandoraCredentialResolver>
+    kloks_blood.gaia_contract.GaiaDirectStoragePort
+    for GaiaDirectProviderPort<P>
+{
+    fn list(
+        port: GaiaDirectProviderPort<P>,
+        context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+        resource_ref: str,
+        path: str,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+        let _grant_id = verify_pandora_direct_grant(
+            port.pandora,
+            port.family,
+            context.account_ref,
+            false,
+            context.now_ms,
+        )?
+        if is_injected_failure(port.failing_paths, port.failing_resources, resource_ref, path) {
+            fail .ProviderOperationFailed
+        }
+        let prefix = kloks_blood.gaia_contract.normalize_gaia_path(path, true)?
+        let out: Vec<kloks_blood.gaia_contract.GaiaFileEntry> = Vec.new()
+        for d in port.directories {
+            if d.resource_ref == resource_ref {
+                let parent = kloks_blood.gaia_contract.parent_dir_of_path(d.path)
+                if parent == prefix {
+                    out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+                        path: d.path.clone()
+                        name: kloks_blood.gaia_contract.basename_of_path(d.path)
+                        is_directory: true
+                        size_bytes: 0u64
+                        content_type: .None
+                        updated_ms: .None
+                        checksum: .None
+                    })
+                }
+            }
+        }
+        for obj in port.objects {
+            if obj.resource_ref == resource_ref {
+                let matched = prefix.is_empty() || obj.path == prefix || obj.path.starts_with("${prefix}/")
+                if matched {
+                    out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+                        path: obj.path.clone()
+                        name: kloks_blood.gaia_contract.basename_of_path(obj.path)
+                        is_directory: false
+                        size_bytes: obj.content.len()
+                        content_type: kloks_blood.gaia_store.clone_opt_str(obj.content_type)
+                        updated_ms: .Some(obj.updated_ms)
+                        checksum: .Some(obj.checksum.clone())
+                    })
+                }
+            }
+        }
+        move out
+    }
+
+    fn read(
+        port: GaiaDirectProviderPort<P>,
+        context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+        resource_ref: str,
+        path: str,
+    ) -> Vec<u8> fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+        let _grant_id = verify_pandora_direct_grant(
+            port.pandora,
+            port.family,
+            context.account_ref,
+            false,
+            context.now_ms,
+        )?
+        let norm = kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
+        if is_injected_failure(port.failing_paths, port.failing_resources, resource_ref, norm) {
+            fail .ProviderOperationFailed
+        }
+        for obj in port.objects {
+            if obj.resource_ref == resource_ref && obj.path == norm {
+                return kloks_blood.gaia_store.clone_bytes(obj.content)
+            }
+        }
+        fail .FileNotFound
+    }
+
+    fn write(
+        mut port: GaiaDirectProviderPort<P>,
+        context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+        resource_ref: str,
+        path: str,
+        content: Vec<u8>,
+        content_type: Option<str>,
+    ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+        port.call_count += 1u64
+        let _grant_id = verify_pandora_direct_grant(
+            port.pandora,
+            port.family,
+            context.account_ref,
+            true,
+            context.now_ms,
+        )?
+        let norm = kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
+        if is_injected_failure(port.failing_paths, port.failing_resources, resource_ref, norm) {
+            fail .ProviderOperationFailed
+        }
+        let cs = kloks_blood.gaia_contract.compute_bytes_checksum(content)
+        let size = content.len()
+        let updated = false
+        for i in 0..port.objects.len() {
+            if port.objects[i].resource_ref == resource_ref && port.objects[i].path == norm {
+                port.objects[i].content = kloks_blood.gaia_store.clone_bytes(content)
+                port.objects[i].content_type = kloks_blood.gaia_store.clone_opt_str(content_type)
+                port.objects[i].updated_ms = context.now_ms
+                port.objects[i].checksum = cs.clone()
+                updated = true
+            }
+        }
+        if !updated {
+            port.objects.push(GaiaStoredObject {
+                resource_ref: resource_ref.clone()
+                path: norm.clone()
+                content: kloks_blood.gaia_store.clone_bytes(content)
+                content_type: kloks_blood.gaia_store.clone_opt_str(content_type)
+                updated_ms: context.now_ms
+                checksum: cs.clone()
+            })
+        }
+        kloks_blood.gaia_contract.GaiaFileEntry {
+            path: norm.clone()
+            name: kloks_blood.gaia_contract.basename_of_path(norm)
+            is_directory: false
+            size_bytes: size
+            content_type: kloks_blood.gaia_store.clone_opt_str(content_type)
+            updated_ms: .Some(context.now_ms)
+            checksum: .Some(cs)
+        }
+    }
+
+    fn delete(
+        mut port: GaiaDirectProviderPort<P>,
+        context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+        resource_ref: str,
+        path: str,
+    ) -> bool fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+        port.call_count += 1u64
+        let _grant_id = verify_pandora_direct_grant(
+            port.pandora,
+            port.family,
+            context.account_ref,
+            true,
+            context.now_ms,
+        )?
+        let norm = kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
+        if is_injected_failure(port.failing_paths, port.failing_resources, resource_ref, norm) {
+            fail .ProviderOperationFailed
+        }
+        let next: Vec<GaiaStoredObject> = Vec.new()
+        let removed = false
+        for obj in port.objects {
+            if obj.resource_ref == resource_ref && obj.path == norm {
+                removed = true
+            } else {
+                next.push(clone_stored_object(obj))
+            }
+        }
+        port.objects = move next
+        removed
+    }
+
+    fn mkdir(
+        mut port: GaiaDirectProviderPort<P>,
+        context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+        resource_ref: str,
+        path: str,
+    ) -> bool fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+        port.call_count += 1u64
+        let _grant_id = verify_pandora_direct_grant(
+            port.pandora,
+            port.family,
+            context.account_ref,
+            true,
+            context.now_ms,
+        )?
+        let norm = kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
+        if is_injected_failure(port.failing_paths, port.failing_resources, resource_ref, norm) {
+            fail .ProviderOperationFailed
+        }
+        for d in port.directories {
+            if d.resource_ref == resource_ref && d.path == norm { return true }
+        }
+        port.directories.push(GaiaStoredDir {
+            resource_ref: resource_ref.clone()
+            path: norm
+        })
+        true
+    }
+}

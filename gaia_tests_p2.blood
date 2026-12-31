@@ -1,0 +1,106 @@
+namespace kloks_blood.gaia_tests
+
+// Gaia Test Suite (Part 2): Tests 7-11
+// Direct Google Drive, Direct Backblaze B2, Proof Direct never invokes Hydra,
+// Hydra-managed workspace & file ops, Proof Hydra mode delegates to Hydra.
+
+test "gaia 7 & 9: direct Google Drive storage via Pandora without invoking Hydra" {
+    let svc = make_direct_service(.GoogleDrive)
+    let ws = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-gdrive"
+        owner_id: "alice"
+        name: "Drive Workspace"
+        kind: .Persistent
+        storage: make_direct_selection(.GoogleDrive, "owner-gd", "gdrive-folder-42")
+        root_path: "drive_root"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    assert ws.storage.mode == .DirectProvider
+    assert ws.storage.hydra_folder_id is .None
+    assert svc.mkdir("alice", "ws-gdrive", "tracks", 2100u64)?
+    let _ = svc.write_text_file("alice", "ws-gdrive", "tracks/mix.json", "{\"bpm\":128}", 2200u64)?
+    let read_back = svc.read_text_file("alice", "ws-gdrive", "tracks/mix.json", 2300u64)?
+    assert read_back == "{\"bpm\":128}"
+    let sync_res = svc.sync("alice", "ws-gdrive", 2400u64)?
+    assert sync_res.success && sync_res.storage_mode == .DirectProvider
+    // Proof: Direct Google Drive mode NEVER invokes Hydra or creates Hydra Folders/Heads.
+    assert svc.direct_port.call_count > 0u64
+    assert svc.hydra_port.call_count == 0u64
+    assert svc.hydra_port.hydra_store.folders.len() == 0u64
+    assert svc.hydra_port.hydra_store.heads.len() == 0u64
+}
+
+test "gaia 8 & 9: direct Backblaze B2 storage via Pandora without invoking Hydra" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-b2"
+        owner_id: "alice"
+        name: "B2 Workspace"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "ultrst-bucket-1")
+        root_path: "b2_root"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-b2", "data/state.json", "{\"ok\":true}", 2100u64)?
+    assert svc.read_text_file("alice", "ws-b2", "data/state.json", 2200u64)? == "{\"ok\":true}"
+    assert svc.list_files("alice", "ws-b2", "data", 2250u64)?.len() == 1u64
+    // Proof: Direct Backblaze mode NEVER invokes Hydra.
+    assert svc.direct_port.call_count > 0u64
+    assert svc.hydra_port.call_count == 0u64
+    assert svc.hydra_port.hydra_store.folders.len() == 0u64
+}
+
+test "gaia 10 & 11: Hydra-managed workspace delegates to Hydra and never bypasses to direct provider" {
+    let svc = make_direct_service(.BackblazeB2)
+    let ws = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-hydra"
+        owner_id: "alice"
+        name: "Durable Hydra Workspace"
+        kind: .Persistent
+        storage: make_hydra_selection()
+        root_path: "workspace"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    assert ws.storage.mode == .HydraManaged
+    let fid = match ws.storage.hydra_folder_id {
+        .Some(id) => id
+        .None => ""
+    }
+    assert fid == "hydra-ws-ws-hydra"
+    // Attach a Secondary Head in Hydra so we prove Hydra owns replication.
+    svc.hydra_port.hydra_store.register_shard(kloks_blood.hydra.HydraShard {
+        shard_id: "shard-sec-ws-hydra"
+        provider_family: "backblaze"
+        account_ref: "secondary-b2"
+        namespace_ref: "replica/ws-hydra"
+        label: "Secondary Replica Shard"
+        storage_class: "standard"
+        verified_total_bytes: .None
+        verified_used_bytes: .None
+    })?
+    let sec_shards: Vec<str> = Vec.new()
+    sec_shards.push("shard-sec-ws-hydra")
+    let _ = svc.hydra_port.hydra_store.add_head(kloks_blood.hydra.AddHeadInput {
+        folder_id: fid.clone(), owner_id: "alice", head_id: "head-sec-ws-hydra",
+        label: "Secondary Head", shard_ids: move sec_shards, make_main: false, now_ms: 2050u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-hydra", "src/main.blood", "fn main() {}", 2100u64)?
+    assert svc.read_text_file("alice", "ws-hydra", "src/main.blood", 2150u64)? == "fn main() {}"
+    // Hydra Main Head advanced and Secondary Head was marked Stale by Hydra itself.
+    let heads = svc.hydra_port.hydra_store.list_stale_or_failed_heads(fid.clone(), "alice")?
+    assert heads.len() == 1u64
+    let sync_res = svc.sync("alice", "ws-hydra", 2200u64)?
+    assert sync_res.success && sync_res.storage_mode == .HydraManaged
+    let heads2 = svc.hydra_port.hydra_store.list_stale_or_failed_heads(fid, "alice")?
+    assert heads2.len() == 0u64
+    // Proof: Hydra-managed mode delegated to Hydra and NEVER bypassed to direct provider port.
+    assert svc.hydra_port.call_count > 0u64
+    assert svc.hydra_port.sync_count == 1u64
+    assert svc.direct_port.call_count == 0u64
+}

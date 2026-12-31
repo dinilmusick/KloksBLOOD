@@ -1,0 +1,50 @@
+namespace kloks_blood.gaia_property_tests
+
+// Gaia Deterministic Property-Based Tests (`property:` prefix for CI `--seeds 0:16`).
+
+test "property: gaia path traversal segments are always rejected" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let idx = random.pick(5u64)
+    let bad_path = match idx {
+        0u64 => "../secret.txt"
+        1u64 => "dir/../../escape"
+        2u64 => "/absolute/path"
+        3u64 => "a//b"
+        _ => "C:\\drive\\file.txt"
+    }
+    let rejected = try {
+        let _ = kloks_blood.gaia_contract.normalize_gaia_path(bad_path, false)?
+        false
+    } catch {
+        code => code == .PathTraversal
+    }
+    assert rejected
+}
+
+test "property: gaia safe relative paths normalize deterministically and idempotently" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let a = random.pick(100u64)
+    let b = random.pick(100u64)
+    let raw = "dir_${a}/file_${b}.bin"
+    let n1 = kloks_blood.gaia_contract.normalize_gaia_path(raw, false)?
+    let n2 = kloks_blood.gaia_contract.normalize_gaia_path(n1, false)?
+    assert n1 == n2
+    assert !n1.starts_with("/")
+    assert !n1.contains("..")
+}
+
+test "property: gaia byte checksum is deterministic across identical payloads" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let n = random.pick(16u64) + 1u64
+    let b1: Vec<u8> = Vec.new()
+    let b2: Vec<u8> = Vec.new()
+    for _ in 0..n {
+        let v = (random.pick(256u64)).to_u8()
+        b1.push(v)
+        b2.push(v)
+    }
+    let c1 = kloks_blood.gaia_contract.compute_bytes_checksum(b1)
+    let c2 = kloks_blood.gaia_contract.compute_bytes_checksum(b2)
+    assert c1 == c2
+    assert c1.starts_with("fnv1a64:")
+}

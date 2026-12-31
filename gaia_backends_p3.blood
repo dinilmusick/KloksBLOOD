@@ -1,0 +1,163 @@
+namespace kloks_blood.gaia_backends
+
+// Gaia Backends (Part 3): Mode B — Hydra Managed Storage Adapter Struct & Helpers.
+// Delegates Folder -> Head -> Shard durability, Main Head authority,
+// replication, integrity checksums, and sync directly to kloks_blood.hydra.
+
+pub struct GaiaHydraAdapter {
+    pub hydra_store: kloks_blood.hydra.HydraStore
+    pub payloads: Vec<GaiaStoredObject>
+    pub directories: Vec<GaiaStoredDir>
+    pub call_count: u64
+    pub sync_count: u64
+    pub failing_paths: Vec<str>
+}
+
+pub fn GaiaHydraAdapter.new() -> GaiaHydraAdapter {
+    GaiaHydraAdapter {
+        hydra_store: kloks_blood.hydra.HydraStore.new()
+        payloads: Vec.new()
+        directories: Vec.new()
+        call_count: 0u64
+        sync_count: 0u64
+        failing_paths: Vec.new()
+    }
+}
+
+pub fn GaiaHydraAdapter.inject_path_failure(
+    mut adapter: GaiaHydraAdapter,
+    path: str,
+) -> () {
+    adapter.failing_paths.push(path.clone())
+    ()
+}
+
+pub fn ensure_hydra_folder_owner(
+    store: kloks_blood.hydra.HydraStore,
+    folder_id: str,
+    owner_id: str,
+) -> () fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+    let idx = match store.find_folder_idx(folder_id) {
+        .Some(i) => i
+        .None => fail .StorageResourceNotFound
+    }
+    if store.folders[idx].owner_id != owner_id {
+        fail .OwnerAccessDenied
+    }
+    ()
+}
+
+pub fn upsert_hydra_payload(
+    mut port: GaiaHydraAdapter,
+    hydra_folder_id: str,
+    norm: str,
+    content: Vec<u8>,
+    content_type: Option<str>,
+    now_ms: u64,
+    cs: str,
+) -> () {
+    for i in 0..port.payloads.len() {
+        if port.payloads[i].resource_ref == hydra_folder_id && port.payloads[i].path == norm {
+            port.payloads[i].content = kloks_blood.gaia_store.clone_bytes(content)
+            port.payloads[i].content_type = kloks_blood.gaia_store.clone_opt_str(content_type)
+            port.payloads[i].updated_ms = now_ms
+            port.payloads[i].checksum = cs.clone()
+            return ()
+        }
+    }
+    port.payloads.push(GaiaStoredObject {
+        resource_ref: hydra_folder_id.clone()
+        path: norm.clone()
+        content: kloks_blood.gaia_store.clone_bytes(content)
+        content_type: kloks_blood.gaia_store.clone_opt_str(content_type)
+        updated_ms: now_ms
+        checksum: cs.clone()
+    })
+    ()
+}
+
+pub fn count_hydra_payloads(payloads: Vec<GaiaStoredObject>, hydra_folder_id: str) -> u64 {
+    let n = 0u64
+    for p in payloads {
+        if p.resource_ref == hydra_folder_id { n += 1u64 }
+    }
+    n
+}
+
+pub fn hydra_create_folder_impl(
+    mut port: GaiaHydraAdapter,
+    context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+    name: str,
+    parent_folder_id: Option<str>,
+) -> str fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+    port.call_count += 1u64
+    let fid = "hydra-ws-${context.workspace_id}"
+    let shard_id = "shard-main-${context.workspace_id}"
+    let head_id = "head-main-${context.workspace_id}"
+    let acc = context.account_ref ?? "hydra-managed-default"
+    try {
+        port.hydra_store.register_shard(kloks_blood.hydra.HydraShard {
+            shard_id: shard_id.clone()
+            provider_family: "hydra_managed"
+            account_ref: acc
+            namespace_ref: "gaia/${context.workspace_id}"
+            label: "Gaia Workspace Main Shard"
+            storage_class: "standard"
+            verified_total_bytes: .None
+            verified_used_bytes: .None
+        })?
+    } catch {
+        _ => fail .HydraOperationFailed
+    }
+    try {
+        let _ = port.hydra_store.create_folder(
+            fid.clone(), context.owner_id.clone(), name.clone(), parent_folder_id, .SoftwareProject, context.now_ms,
+        )?
+    } catch {
+        _ => fail .HydraOperationFailed
+    }
+    let sids: Vec<str> = Vec.new()
+    sids.push(shard_id)
+    try {
+        let _ = port.hydra_store.add_head(kloks_blood.hydra.AddHeadInput {
+            folder_id: fid.clone(), owner_id: context.owner_id.clone(), head_id: head_id,
+            label: "Main Head", shard_ids: move sids, make_main: true, now_ms: context.now_ms
+        })?
+    } catch {
+        _ => fail .HydraOperationFailed
+    }
+    fid
+}
+
+pub fn hydra_list_impl(
+    port: GaiaHydraAdapter,
+    context: kloks_blood.gaia_contract.GaiaStorageOperationContext,
+    hydra_folder_id: str,
+    path: str,
+) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+    ensure_hydra_folder_owner(port.hydra_store, hydra_folder_id, context.owner_id)?
+    let prefix = kloks_blood.gaia_contract.normalize_gaia_path(path, true)?
+    let out: Vec<kloks_blood.gaia_contract.GaiaFileEntry> = Vec.new()
+    for d in port.directories {
+        if d.resource_ref == hydra_folder_id && kloks_blood.gaia_contract.parent_dir_of_path(d.path) == prefix {
+            out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+                path: d.path.clone(), name: kloks_blood.gaia_contract.basename_of_path(d.path),
+                is_directory: true, size_bytes: 0u64, content_type: .None, updated_ms: .None, checksum: .None
+            })
+        }
+    }
+    for obj in port.payloads {
+        if obj.resource_ref == hydra_folder_id {
+            let matched = prefix.is_empty() || obj.path == prefix || obj.path.starts_with("${prefix}/")
+            if matched {
+                out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+                    path: obj.path.clone(), name: kloks_blood.gaia_contract.basename_of_path(obj.path),
+                    is_directory: false, size_bytes: obj.content.len(),
+                    content_type: kloks_blood.gaia_store.clone_opt_str(obj.content_type),
+                    updated_ms: .Some(obj.updated_ms), checksum: .Some(obj.checksum.clone())
+                })
+            }
+        }
+    }
+    move out
+}

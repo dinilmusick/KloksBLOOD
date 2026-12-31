@@ -1,0 +1,156 @@
+namespace kloks_blood.gaia_store
+
+// Gaia Local Working-Area Store (Part 1):
+// Types and file/directory write, read, and delete operations.
+
+@derive(Show)
+pub struct GaiaWorkingFile {
+    pub workspace_id: str
+    pub path: str
+    pub content: Vec<u8>
+    pub content_type: Option<str>
+    pub updated_ms: u64
+    pub checksum: str
+    pub dirty: bool
+}
+
+@derive(Show)
+pub struct GaiaWorkingDir {
+    pub workspace_id: str
+    pub path: str
+}
+
+@derive(Show)
+pub struct GaiaPendingDelete {
+    pub workspace_id: str
+    pub path: str
+    pub deleted_ms: u64
+}
+
+pub fn clone_working_file(f: GaiaWorkingFile) -> GaiaWorkingFile {
+    GaiaWorkingFile {
+        workspace_id: f.workspace_id.clone()
+        path: f.path.clone()
+        content: clone_bytes(f.content)
+        content_type: clone_opt_str(f.content_type)
+        updated_ms: f.updated_ms
+        checksum: f.checksum.clone()
+        dirty: f.dirty
+    }
+}
+
+pub struct InMemoryWorkingAreaStore {
+    pub initialized_workspaces: Vec<str>
+    pub directories: Vec<GaiaWorkingDir>
+    pub files: Vec<GaiaWorkingFile>
+    pub pending_deletes: Vec<GaiaPendingDelete>
+}
+
+pub fn InMemoryWorkingAreaStore.new() -> InMemoryWorkingAreaStore {
+    InMemoryWorkingAreaStore {
+        initialized_workspaces: Vec.new()
+        directories: Vec.new()
+        files: Vec.new()
+        pending_deletes: Vec.new()
+    }
+}
+
+pub fn InMemoryWorkingAreaStore.ensure_workspace(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+) -> () {
+    for id in area.initialized_workspaces {
+        if id == workspace_id { return () }
+    }
+    area.initialized_workspaces.push(workspace_id.clone())
+    ()
+}
+
+pub fn InMemoryWorkingAreaStore.is_initialized(
+    area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+) -> bool {
+    for id in area.initialized_workspaces {
+        if id == workspace_id { return true }
+    }
+    false
+}
+
+pub fn InMemoryWorkingAreaStore.mkdir(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    dir_path: str,
+) -> bool {
+    area.ensure_workspace(workspace_id)
+    for d in area.directories {
+        if d.workspace_id == workspace_id && d.path == dir_path {
+            return true
+        }
+    }
+    area.directories.push(GaiaWorkingDir {
+        workspace_id: workspace_id.clone()
+        path: dir_path.clone()
+    })
+    true
+}
+
+pub fn InMemoryWorkingAreaStore.write_file(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    path: str,
+    content: Vec<u8>,
+    content_type: Option<str>,
+    now_ms: u64,
+    dirty: bool,
+) -> kloks_blood.gaia_contract.GaiaFileEntry {
+    area.ensure_workspace(workspace_id)
+    let parent = kloks_blood.gaia_contract.parent_dir_of_path(path)
+    if !parent.is_empty() { area.mkdir(workspace_id, parent) }
+    let cs = kloks_blood.gaia_contract.compute_bytes_checksum(content)
+    let size = content.len()
+    area.clear_pending_delete(workspace_id, path)
+    let updated = false
+    for i in 0..area.files.len() {
+        if area.files[i].workspace_id == workspace_id && area.files[i].path == path {
+            area.files[i].content = clone_bytes(content)
+            area.files[i].content_type = clone_opt_str(content_type)
+            area.files[i].updated_ms = now_ms
+            area.files[i].checksum = cs.clone()
+            area.files[i].dirty = dirty
+            updated = true
+        }
+    }
+    if !updated {
+        area.files.push(GaiaWorkingFile {
+            workspace_id: workspace_id.clone()
+            path: path.clone()
+            content: clone_bytes(content)
+            content_type: clone_opt_str(content_type)
+            updated_ms: now_ms
+            checksum: cs.clone()
+            dirty: dirty
+        })
+    }
+    kloks_blood.gaia_contract.GaiaFileEntry {
+        path: path.clone()
+        name: kloks_blood.gaia_contract.basename_of_path(path)
+        is_directory: false
+        size_bytes: size
+        content_type: clone_opt_str(content_type)
+        updated_ms: .Some(now_ms)
+        checksum: .Some(cs)
+    }
+}
+
+pub fn InMemoryWorkingAreaStore.read_file(
+    area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    path: str,
+) -> Option<GaiaWorkingFile> {
+    for f in area.files {
+        if f.workspace_id == workspace_id && f.path == path {
+            return .Some(clone_working_file(f))
+        }
+    }
+    .None
+}

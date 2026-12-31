@@ -1,0 +1,103 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Service (Part 7): Backend Delete/Mkdir Dispatch and Explicit Storage
+// Backend Migration (copy -> checksum verify -> cutover).
+
+pub fn delete_from_authoritative_backend<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    norm_rel: str,
+    now_ms: u64,
+) -> bool fails { GaiaServiceError } {
+    let full = resolve_backend_path(ws, norm_rel, false)?
+    let ctx = build_storage_context(ws, now_ms)
+    match ws.storage.mode {
+        .DirectProvider => {
+            let res_ref = ws.storage.resource_ref ?? ""
+            try { service.direct_port.delete(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider delete failed") }
+        }
+        .HydraManaged => {
+            let fid = ws.storage.hydra_folder_id ?? ""
+            try { service.hydra_port.delete(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra delete failed") }
+        }
+    }
+}
+
+pub fn mkdir_on_authoritative_backend<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    norm_rel: str,
+    now_ms: u64,
+) -> bool fails { GaiaServiceError } {
+    let full = resolve_backend_path(ws, norm_rel, false)?
+    let ctx = build_storage_context(ws, now_ms)
+    match ws.storage.mode {
+        .DirectProvider => {
+            let res_ref = ws.storage.resource_ref ?? ""
+            try { service.direct_port.mkdir(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider mkdir failed") }
+        }
+        .HydraManaged => {
+            let fid = ws.storage.hydra_folder_id ?? ""
+            try { service.hydra_port.mkdir(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra mkdir failed") }
+        }
+    }
+}
+
+pub fn GaiaService.migrate_storage_backend<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    target_storage: kloks_blood.gaia_contract.GaiaStorageSelection,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaStorageMigrationResult fails { GaiaServiceError } {
+    let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+    try { kloks_blood.gaia_contract.validate_storage_selection(target_storage)? }
+    catch { c => fail GaiaServiceError.from_code(c, "Invalid target storage backend selection") }
+    let from_mode = ws.storage.mode
+    let next_storage = kloks_blood.gaia_store.clone_storage_selection(target_storage)
+    if next_storage.mode == .HydraManaged && next_storage.hydra_folder_id is .None {
+        let ctx = build_storage_context(ws, now_ms)
+        let fid = try { service.hydra_port.create_workspace_folder(ctx, ws.name.clone(), .None)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Failed to allocate Hydra folder for migration") }
+        next_storage.hydra_folder_id = .Some(fid)
+    }
+    let files = service.working_area.list_all_files(workspace_id)
+    let migrated_ws = kloks_blood.gaia_store.clone_workspace(ws)
+    migrated_ws.storage = move next_storage
+    migrated_ws.updated_ms = now_ms
+    let copied = 0u64
+    for f in files {
+        let _ = write_to_authoritative_backend(
+            mut service, migrated_ws, f.path.clone(),
+            kloks_blood.gaia_store.clone_bytes(f.content),
+            kloks_blood.gaia_store.clone_opt_str(f.content_type), now_ms,
+        )?
+        let read_back = read_from_authoritative_backend(service, migrated_ws, f.path.clone(), now_ms)?
+        if kloks_blood.gaia_contract.compute_bytes_checksum(read_back) != f.checksum {
+            fail GaiaServiceError.new(.SyncFailed, "Integrity checksum mismatch during storage migration", false)
+        }
+        copied += 1u64
+    }
+    let _ = service.store.replace(kloks_blood.gaia_store.clone_workspace(migrated_ws))
+    kloks_blood.gaia_contract.GaiaStorageMigrationResult {
+        workspace_id: workspace_id.clone()
+        from_mode: from_mode
+        to_mode: migrated_ws.storage.mode
+        files_copied: copied
+        verified: true
+        completed_ms: now_ms
+    }
+}
