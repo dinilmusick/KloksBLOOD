@@ -1,0 +1,229 @@
+namespace kloks_blood.agora_contract
+
+// Agora — Canonical Messaging & Collaboration Domain Contracts.
+// Agora owns conversations, messages, group membership, per-chat planning boards,
+// collaborative board documents, polls/questionnaires, mentions and approval records.
+// Transport, durable coordination primitives and UI rendering remain separate concerns.
+
+pub const AGORA_CONTRACT_VERSION: str = "agora.v1"
+
+pub enum AgoraErrorCode {
+    InvalidInput,
+    NotFound,
+    Unauthorized,
+    OwnerMismatch,
+    Forbidden,
+    Conflict,
+    IdempotencyConflict,
+    ConfirmationRequired,
+    RateLimited,
+    StorageFailure,
+    DeliveryFailure,
+    UnsupportedOperation
+}
+
+pub struct AgoraError {
+    pub code: AgoraErrorCode
+    pub message: str
+    pub retryable: bool
+}
+
+pub fn AgoraError.new(code: AgoraErrorCode, message: str, retryable: bool) -> AgoraError {
+    AgoraError { code: code, message: message, retryable: retryable }
+}
+
+pub enum ConversationKind {
+    Direct,
+    Group
+}
+
+pub enum MessageDeliveryState {
+    Accepted,
+    Queued,
+    Dispatched,
+    Delivered,
+    Displayed,
+    Read,
+    Failed,
+    Recalled
+}
+
+pub enum MessageBodyFormat {
+    PlainText,
+    Markdown,
+    Html
+}
+
+pub enum AgoraApprovalState {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+    Executed,
+    Failed
+}
+
+pub struct AgoraCaller {
+    pub owner_id: str
+    pub application_id: str
+    pub actor_id: str
+    pub scopes: Vec<str>
+    pub request_id: Option<str>
+}
+
+pub struct Conversation {
+    pub id: str
+    pub owner_id: str
+    pub kind: ConversationKind
+    pub title: Option<str>
+    pub participant_ids: Vec<str>
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub archived: bool
+    pub revision: u64
+}
+
+pub struct Message {
+    pub id: str
+    pub conversation_id: str
+    pub owner_id: str
+    pub sender_id: str
+    pub sender_kind: str
+    pub body: str
+    pub body_format: MessageBodyFormat
+    pub reply_to_id: Option<str>
+    pub idempotency_key: Option<str>
+    pub delivery_state: MessageDeliveryState
+    pub metadata_json: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub struct ConversationMember {
+    pub conversation_id: str
+    pub owner_id: str
+    pub actor_id: str
+    pub role: str
+    pub joined_at_ms: u64
+    pub active: bool
+}
+
+pub struct PlanBoard {
+    pub id: str
+    pub conversation_id: str
+    pub owner_id: str
+    pub title: str
+    pub document_json: str
+    pub revision: u64
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub archived: bool
+}
+
+pub struct PlanBoardLink {
+    pub id: str
+    pub conversation_id: str
+    pub board_id: str
+    pub owner_id: str
+    pub created_at_ms: u64
+}
+
+pub struct CollaborationArtifact {
+    pub id: str
+    pub conversation_id: str
+    pub owner_id: str
+    pub artifact_kind: str
+    pub payload_json: str
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub struct AgoraApproval {
+    pub id: str
+    pub owner_id: str
+    pub conversation_id: Option<str>
+    pub action_type: str
+    pub target_resource: str
+    pub payload_json: str
+    pub state: AgoraApprovalState
+    pub requested_by: str
+    pub decided_by: Option<str>
+    pub decision_note: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub struct AgoraPage<T> {
+    pub items: Vec<T>
+    pub next_cursor: Option<str>
+}
+
+pub struct AgoraMutationReceipt {
+    pub entity_id: str
+    pub revision: u64
+    pub replayed: bool
+}
+
+pub fn normalize_id(value: str) -> str {
+    value.trim()
+}
+
+pub fn validate_conversation_input(
+    owner_id: str,
+    actor_id: str,
+    participant_ids: Vec<str>,
+    kind: ConversationKind,
+) -> bool {
+    if owner_id.trim().is_empty() || actor_id.trim().is_empty() {
+        return false
+    }
+    if participant_ids.len() == 0u64 {
+        return false
+    }
+    if kind == .Direct && participant_ids.len() != 2u64 {
+        return false
+    }
+    true
+}
+
+pub fn validate_message_input(
+    conversation_id: str,
+    sender_id: str,
+    body: str,
+    idempotency_key: Option<str>,
+) -> bool {
+    if conversation_id.trim().is_empty() || sender_id.trim().is_empty() {
+        return false
+    }
+    if body.trim().is_empty() || body.len() > 20000u64 {
+        return false
+    }
+    match idempotency_key {
+        .Some(key) => key.len() <= 128u64
+        .None => true
+    }
+}
+
+pub fn validate_plan_board_input(
+    conversation_id: str,
+    title: str,
+    document_json: str,
+) -> bool {
+    !conversation_id.trim().is_empty()
+        && !title.trim().is_empty()
+        && title.len() <= 200u64
+        && document_json.len() <= 2_000_000u64
+}
+
+// External delivery adapters are deliberately ports. Agora's domain service
+// never embeds provider credentials or assumes a particular network transport.
+pub trait MessageDeliveryPort {
+    fn deliver(message: Message, recipients: Vec<str>) -> MessageDeliveryState fails { AgoraError }
+}
+
+pub trait MentionResolutionPort {
+    fn resolve_mentions(owner_id: str, conversation_id: str, mentions_json: str) -> str fails { AgoraError }
+}
