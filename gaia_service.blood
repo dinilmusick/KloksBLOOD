@@ -137,9 +137,9 @@ pub fn GaiaService.new<
     D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
     H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
 >(
-    store: kloks_blood.gaia_store.DurableGaiaWorkspaceStore,
-    direct_port: D,
-    hydra_port: H,
+    move store: kloks_blood.gaia_store.DurableGaiaWorkspaceStore,
+    move direct_port: D,
+    move hydra_port: H,
 ) -> GaiaService<D, H> {
     GaiaService {
         store: move store
@@ -165,12 +165,13 @@ pub fn GaiaService.reload_from_snapshot<
     H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
 >(
     snapshot_json: str,
-    direct_port: D,
-    hydra_port: H,
+    move direct_port: D,
+    move hydra_port: H,
 ) -> GaiaService<D, H> fails { GaiaServiceError } {
-    let loaded = match kloks_blood.gaia_store.DurableGaiaWorkspaceStore.from_snapshot_json(snapshot_json) {
-        .Ok(s) => s
-        .Err(c) => fail GaiaServiceError.from_code(c, "Failed to reload Gaia durable workspace snapshot")
+    let loaded = try {
+        kloks_blood.gaia_store.DurableGaiaWorkspaceStore.from_snapshot_json(snapshot_json)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Failed to reload Gaia durable workspace snapshot")
     }
     GaiaService.new(move loaded, move direct_port, move hydra_port)
 }
