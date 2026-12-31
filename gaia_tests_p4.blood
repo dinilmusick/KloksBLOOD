@@ -1,0 +1,161 @@
+namespace kloks_blood.gaia_tests
+
+// Gaia Test Suite (Part 4): Tests 16-18
+// Expired & revoked Pandora grants, credential redaction, invalid storage configs,
+// explicit storage migration, Mycelium Alpha registration, and Techne adapter execution.
+
+test "gaia 16: expired and revoked Pandora grants are rejected on direct provider access" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-grant"
+        owner_id: "alice"
+        name: "Grant WS"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-g")
+        root_path: "g"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    // Grant expires at 100000u64 -> write at 100001u64 must fail with OwnerAccessDenied.
+    let exp_res = svc.write_text_file("alice", "ws-grant", "a.txt", "data", 100001u64)
+    assert exp_res is .Err(e1) && e1.code == .OwnerAccessDenied
+    // Revoke grant -> even before expiry (t=3000), write must fail.
+    assert svc.direct_port.pandora.revoke_account("backblaze", "owner-b2")
+    let rev_res = svc.write_text_file("alice", "ws-grant", "b.txt", "data", 3000u64)
+    assert rev_res is .Err(e2) && e2.code == .OwnerAccessDenied
+}
+
+test "gaia 17: credential redaction in errors and rejection of raw secrets in storage config" {
+    let err = kloks_blood.gaia_service.GaiaServiceError.new(
+        .ProviderOperationFailed,
+        "Auth failed for token ya29.secret_oauth_xyz and key K00supersecret",
+        false,
+    )
+    assert !err.message.contains("ya29.secret_oauth_xyz")
+    assert !err.message.contains("K00supersecret")
+    assert err.message.contains("[REDACTED]")
+    let svc = make_direct_service(.GoogleDrive)
+    let bad = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-raw-secret"
+        owner_id: "alice"
+        name: "Bad Secret"
+        kind: .Persistent
+        storage: make_direct_selection(.GoogleDrive, "ya29.raw_token_not_allowed", "folder-1")
+        root_path: "x"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })
+    assert bad is .Err(e) && e.code == .InvalidInput
+}
+
+test "gaia 18a: storage backend validation and explicit migration with copy + verify + cutover" {
+    let svc = make_direct_service(.BackblazeB2)
+    // Invalid DirectProvider with hydra_folder_id set.
+    let bad1 = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-bad1"
+        owner_id: "alice"
+        name: "Bad1"
+        kind: .Persistent
+        storage: kloks_blood.gaia_contract.GaiaStorageSelection {
+            mode: .DirectProvider
+            provider_family: .Some(.BackblazeB2)
+            account_ref: .Some("owner-b2")
+            resource_ref: .Some("b")
+            hydra_folder_id: .Some("hydra-illegal")
+        }
+        root_path: "x"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })
+    assert bad1 is .Err(e1) && e1.code == .InvalidInput
+    // Invalid HydraManaged with provider_family or resource_ref set.
+    let bad2 = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-bad2"
+        owner_id: "alice"
+        name: "Bad2"
+        kind: .Persistent
+        storage: kloks_blood.gaia_contract.GaiaStorageSelection {
+            mode: .HydraManaged
+            provider_family: .Some(.GoogleDrive)
+            account_ref: .None
+            resource_ref: .Some("folder")
+            hydra_folder_id: .None
+        }
+        root_path: "x"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })
+    assert bad2 is .Err(e2) && e2.code == .InvalidInput
+    // Explicit migration from DirectProvider -> HydraManaged copies, verifies checksum, and cuts over.
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-mig"
+        owner_id: "alice"
+        name: "Migrate Me"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-mig")
+        root_path: "mig"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-mig", "app.blood", "pub fn ok() -> bool { true }", 2100u64)?
+    let mig = svc.migrate_storage_backend("alice", "ws-mig", make_hydra_selection(), 2200u64)?
+    assert mig.from_mode == .DirectProvider && mig.to_mode == .HydraManaged
+    assert mig.files_copied == 1u64 && mig.verified
+    let after_ws = svc.get_workspace("alice", "ws-mig")?
+    assert after_ws.storage.mode == .HydraManaged && after_ws.storage.hydra_folder_id is .Some(_)
+}
+
+test "gaia 18b: Mycelium Alpha registration/routing and Techne workflow adapter execution" {
+    let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
+    kloks_blood.gaia_integrations.register_gaia_with_mycelium(mut alpha, "pod-gaia-1", "gaia-inst-1", 16u64)?
+    let route = kloks_blood.gaia_integrations.route_gaia_request(mut alpha)?
+    assert route.instance_id == "gaia-inst-1"
+    kloks_blood.gaia_integrations.release_gaia_route(mut alpha, route.instance_id)?
+    let reg = kloks_blood.techne_adapter_registry.WorkflowAdapterRegistry.new()
+    let desc = kloks_blood.gaia_integrations.build_gaia_techne_adapter_descriptor()
+    reg.register(desc, false)?
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-techne"
+        owner_id: "alice"
+        name: "Techne WS"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-t")
+        root_path: "t"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    let exec = kloks_blood.gaia_integrations.GaiaTechneExecutor.new(move svc)
+    let inputs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "workspace_id", value: "ws-techne" })
+    inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "path", value: "out.txt" })
+    inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "content", value: "from-techne" })
+    let node = kloks_blood.techne_contract.WorkflowNode {
+        node_id: "n-gaia-write"
+        kind: "gaia_workspace"
+        category: .Terra
+        operation: "file.write"
+        config: Vec.new()
+        inputs: Vec.new()
+        outputs: Vec.new()
+        retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default()
+        timeout_ms: 5000u64
+        requires_confirmation: false
+        nested_workflow_id: .None
+        nested_revision: .None
+        placement_mode: .LocalOnly
+    }
+    let out = exec.execute_node(kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "run-1", workflow_id: "wf-1", owner_id: "alice",
+        node: move node, inputs: move inputs, confirmed: true, cancelled: false,
+        now_ms: 2500u64, credential_ref: .None, artifact_refs: Vec.new()
+    })?
+    assert out.status == "succeeded" && out.redacted
+    assert exec.service.read_text_file("alice", "ws-techne", "out.txt", 2600u64)? == "from-techne"
+}
