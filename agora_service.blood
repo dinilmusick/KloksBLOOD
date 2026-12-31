@@ -1,0 +1,209 @@
+namespace kloks_blood.agora_service
+
+// Agora canonical service facade. It owns conversation/message/plan-board domain
+// semantics and delegates durable storage and event delivery through ports.
+// It does not own UI, peer transport, generic durable queues, workflow execution,
+// or credential storage.
+
+pub struct AgoraService<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort> {
+    pub store: S
+    pub events: E
+}
+
+pub fn AgoraService.new<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    move store: S,
+    move events: E,
+) -> AgoraService<S, E> {
+    AgoraService { store: move store, events: move events }
+}
+
+pub fn AgoraService.create_direct_conversation<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    participant_id: str,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    if caller.owner_id.trim().is_empty() || caller.actor_id.trim().is_empty() || participant_id.trim().is_empty() {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "owner, actor and participant are required", false)
+    }
+    if participant_id == caller.actor_id {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "direct conversation requires another participant", false)
+    }
+    let participants = Vec.new()
+    participants.push(caller.actor_id.clone())
+    participants.push(participant_id.clone())
+    let row = kloks_blood.agora_contract.Conversation {
+        id: "pending".to_str()
+        owner_id: caller.owner_id.clone()
+        kind: .Direct
+        title: .None
+        participant_ids: participants
+        created_by: caller.actor_id.clone()
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        archived: false
+        revision: 1u64
+    }
+    let created = svc.store.create_conversation(row)?
+    svc.events.publish_conversation_event(caller.owner_id, created.id.clone(), "conversation.created", "{}")?
+    created
+}
+
+pub fn AgoraService.create_group_conversation<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    title: str,
+    participant_ids: Vec<str>,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    if title.trim().is_empty() || title.len() > 200u64 || participant_ids.len() == 0u64 {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "group title and participants are required", false)
+    }
+    let mut participants = Vec.new()
+    participants.push(caller.actor_id.clone())
+    for id in participant_ids {
+        if !id.trim().is_empty() && id != caller.actor_id && !participants.contains(id) {
+            participants.push(move id)
+        }
+    }
+    let row = kloks_blood.agora_contract.Conversation {
+        id: "pending".to_str()
+        owner_id: caller.owner_id.clone()
+        kind: .Group
+        title: .Some(title.clone())
+        participant_ids: participants
+        created_by: caller.actor_id.clone()
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        archived: false
+        revision: 1u64
+    }
+    let created = svc.store.create_conversation(row)?
+    svc.events.publish_conversation_event(caller.owner_id, created.id.clone(), "conversation.created", "{}")?
+    created
+}
+
+pub fn AgoraService.send_message<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    body: str,
+    body_format: kloks_blood.agora_contract.MessageBodyFormat,
+    reply_to_id: Option<str>,
+    idempotency_key: Option<str>,
+    metadata_json: str,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.AgoraMutationReceipt fails { kloks_blood.agora_contract.AgoraError } {
+    if !kloks_blood.agora_contract.validate_message_input(conversation_id, caller.actor_id, body, idempotency_key) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid message payload", false)
+    }
+    let conversation = match svc.store.get_conversation(caller.owner_id.clone(), conversation_id.clone())? {
+        .Some(row) => row
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "conversation not found", false)
+    }
+    if !conversation.participant_ids.contains(caller.actor_id.clone()) {
+        fail kloks_blood.agora_contract.AgoraError.new(.Unauthorized, "actor is not a conversation participant", false)
+    }
+    let message = kloks_blood.agora_contract.Message {
+        id: "pending".to_str()
+        conversation_id: conversation_id.clone()
+        owner_id: caller.owner_id.clone()
+        sender_id: caller.actor_id.clone()
+        sender_kind: "actor".to_str()
+        body: body.clone()
+        body_format: body_format
+        reply_to_id: reply_to_id
+        idempotency_key: idempotency_key
+        delivery_state: .Accepted
+        metadata_json: metadata_json
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+    let receipt = svc.store.append_message(message)?
+    svc.events.publish_conversation_event(caller.owner_id, conversation_id, "message.created", receipt.entity_id.clone())?
+    receipt
+}
+
+pub fn AgoraService.list_messages<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    cursor: Option<str>,
+    limit: u64,
+) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Message> fails { kloks_blood.agora_contract.AgoraError } {
+    let conversation = match svc.store.get_conversation(caller.owner_id.clone(), conversation_id.clone())? {
+        .Some(row) => row
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "conversation not found", false)
+    }
+    if !conversation.participant_ids.contains(caller.actor_id.clone()) {
+        fail kloks_blood.agora_contract.AgoraError.new(.Unauthorized, "actor is not a conversation participant", false)
+    }
+    svc.store.list_messages(caller.owner_id, conversation_id, cursor, if limit == 0u64 { 50u64 } else if limit > 200u64 { 200u64 } else { limit })
+}
+
+pub fn AgoraService.create_plan_board<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    title: str,
+    document_json: str,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } {
+    if !kloks_blood.agora_contract.validate_plan_board_input(conversation_id, title, document_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid plan board", false)
+    }
+    let conversation = match svc.store.get_conversation(caller.owner_id.clone(), conversation_id.clone())? {
+        .Some(row) => row
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "conversation not found", false)
+    }
+    if !conversation.participant_ids.contains(caller.actor_id.clone()) {
+        fail kloks_blood.agora_contract.AgoraError.new(.Unauthorized, "actor is not a conversation participant", false)
+    }
+    let board = kloks_blood.agora_contract.PlanBoard {
+        id: "pending".to_str()
+        conversation_id: conversation_id.clone()
+        owner_id: caller.owner_id.clone()
+        title: title.clone()
+        document_json: document_json
+        revision: 1u64
+        created_by: caller.actor_id.clone()
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        archived: false
+    }
+    let created = svc.store.create_plan_board(board)?
+    svc.events.publish_conversation_event(caller.owner_id, conversation_id, "plan_board.created", created.id.clone())?
+    created
+}
+
+pub fn AgoraService.save_plan_board<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    board_id: str,
+    document_json: str,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } {
+    let current = match svc.store.get_plan_board(caller.owner_id.clone(), board_id.clone())? {
+        .Some(row) => row
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "plan board not found", false)
+    }
+    if !kloks_blood.agora_contract.validate_plan_board_input(current.conversation_id.clone(), current.title.clone(), document_json.clone()) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid board document", false)
+    }
+    let updated = kloks_blood.agora_contract.PlanBoard {
+        id: current.id.clone()
+        conversation_id: current.conversation_id.clone()
+        owner_id: current.owner_id.clone()
+        title: current.title.clone()
+        document_json: document_json
+        revision: current.revision + 1u64
+        created_by: current.created_by.clone()
+        created_at_ms: current.created_at_ms
+        updated_at_ms: now_ms
+        archived: current.archived
+    }
+    let saved = svc.store.save_plan_board(updated, expected_revision)?
+    svc.events.publish_conversation_event(caller.owner_id, current.conversation_id, "plan_board.updated", saved.id.clone())?
+    saved
+}
