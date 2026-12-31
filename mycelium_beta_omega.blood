@@ -1,0 +1,113 @@
+namespace kloks_blood.mycelium_beta_omega
+
+// Mycelium Beta <-> Omega Integration:
+// Beta provides peer discovery & endpoint metadata (Localhost, LAN, WAN).
+// Omega authenticates independently and connects directly via Krnl transport;
+// Beta never acts as a mandatory payload proxy.
+
+pub fn select_best_endpoint_for_omega(
+    endpoints: Vec<str>,
+    prefer_local: bool,
+) -> Option<str> {
+    if endpoints.len() == 0u64 { return .None }
+    if prefer_local {
+        for i in 0..endpoints.len() {
+            if kloks_blood.mycelium_beta_contract.classify_endpoint_scope(endpoints[i]) == .Localhost {
+                return .Some(endpoints[i].clone())
+            }
+        }
+        for i in 0..endpoints.len() {
+            if kloks_blood.mycelium_beta_contract.classify_endpoint_scope(endpoints[i]) == .Lan {
+                return .Some(endpoints[i].clone())
+            }
+        }
+    }
+    .Some(endpoints[0u64].clone())
+}
+
+pub fn discover_peer_for_omega<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    target_application_id: str,
+    target_service_id: str,
+    now_ms: u64,
+    max_peer_age_ms: u64,
+    prefer_local: bool,
+) -> kloks_blood.mycelium_beta_contract.BetaOmegaPeerDiscovery fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let _ = kloks_blood.mycelium_beta_hub.authorize_caller(hub, caller, "beta:peers:read", now_ms)?
+    let svc_opt = hub.store.resolve_service(target_application_id, target_service_id)?
+    let svc = match svc_opt {
+        .Some(s) => s
+        .None => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .NotFound, "BETA_TARGET_SERVICE_NOT_FOUND", "target service not registered", false,
+        )
+    }
+    if !svc.explicitly_exposed || svc.state != .Active {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Forbidden, "BETA_SERVICE_NOT_EXPOSED", "service is not actively and explicitly exposed for Omega peers", false,
+        )
+    }
+    let peer_opt = hub.store.resolve_peer(target_application_id)?
+    let peer = match peer_opt {
+        .Some(p) => p
+        .None => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .NotFound, "BETA_PEER_NOT_FOUND", "target peer metadata not found", false,
+        )
+    }
+    if peer.state != .Active {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Forbidden, "BETA_PEER_INACTIVE", "target peer is inactive or revoked", false,
+        )
+    }
+    if now_ms > peer.last_seen_at_ms + max_peer_age_ms {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .LeaseExpired, "BETA_PEER_ENDPOINT_STALE", "peer endpoint metadata is stale", true,
+        )
+    }
+    let endpoint = match select_best_endpoint_for_omega(peer.endpoint_refs, prefer_local) {
+        .Some(ep) => ep
+        .None => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .NotFound, "BETA_NO_PEER_ENDPOINT", "peer has no usable endpoint_refs", false,
+        )
+    }
+    kloks_blood.mycelium_beta_contract.BetaOmegaPeerDiscovery {
+        target_application_id: target_application_id.clone()
+        target_service_id: target_service_id.clone()
+        peer_id: peer.peer_id.clone()
+        selected_endpoint: endpoint.clone()
+        endpoint_scope: kloks_blood.mycelium_beta_contract.classify_endpoint_scope(endpoint)
+        supported_transports: peer.supported_transports.clone()
+        trust_verified_externally: false
+    }
+}
+
+/// Bootstrap a direct Omega peer connection from Beta discovery metadata.
+/// Requires explicit independent peer_authenticated = true (Beta registry alone never implies trust).
+pub fn bootstrap_omega_direct_connection(
+    mut omega: kloks_blood.mycelium_omega.MyceliumOmega,
+    discovery: kloks_blood.mycelium_beta_contract.BetaOmegaPeerDiscovery,
+    peer_authenticated: bool,
+) -> kloks_blood.mycelium_omega.OmegaProtocol fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    if !peer_authenticated {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Unauthorized, "BETA_PEER_UNTRUSTED", "Omega must authenticate peer independently before connecting", false,
+        )
+    }
+    let proto = try {
+        kloks_blood.mycelium_omega.select_protocol_for_endpoint(discovery.selected_endpoint)?
+    } catch {
+        _ => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .UnsupportedOperation, "BETA_UNSUPPORTED_ENDPOINT", "endpoint protocol unsupported by Omega/Krnl", false,
+        )
+    }
+    try {
+        kloks_blood.mycelium_omega.MyceliumOmega.connect_application(
+            mut omega, discovery.target_application_id, discovery.selected_endpoint,
+        )?
+    } catch {
+        _ => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_OMEGA_CONNECT_FAILED", "failed to register direct Omega bridge", false,
+        )
+    }
+    proto
+}
