@@ -1,27 +1,16 @@
 namespace kloks_blood.mycelium_beta_tests
 
 // Comprehensive Mycelium Beta verification suite (Part 3):
-// Omega peer discovery & direct connection bootstrap, Supabase HTTP/RPC adapter,
-// secret redaction, health observability, and property-based std.Tape invariants.
+// Omega peer discovery & direct connection bootstrap, separate Supabase/Neon/Pandora
+// external services with Pandora-managed credentials, redaction, and std.Tape property invariants.
 
-struct StubBetaHttpTransport {
-    pub status_code: u64
-    pub body: str
-    pub calls: u64
-}
-
-impl kloks_blood.provider_http.HttpTransport for StubBetaHttpTransport {
-    fn send(
-        mut transport: Self,
-        req: kloks_blood.provider_http.HttpRequest,
-    ) -> kloks_blood.provider_http.HttpResponse fails { kloks_blood.provider_http.TransportError } {
-        transport.calls = transport.calls + 1u64
-        kloks_blood.provider_http.HttpResponse {
-            status_code: transport.status_code
-            headers: Vec.new()
-            body: transport.body.clone()
-            latency_ms: 4u64
-        }
+fn make_pandora_grant(provider_id: str, alias: str, tok: str, scopes: Vec<str>, revoked: bool) -> kloks_blood.provider_contract.PandoraCredentialGrant {
+    kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "g-${provider_id}-${alias}", provider_id: provider_id.clone(),
+        account_alias: alias.clone(), account_id: "acct-${alias}",
+        scheme: .BearerToken, header_name: "Authorization", secret_value: tok.clone(),
+        secondary_secret: .None, granted_scopes: scopes.clone(),
+        issued_at_ms: 1000u64, expires_at_ms: .None, revoked
     }
 }
 
@@ -74,22 +63,99 @@ test "omega discovery respects stale endpoints local preference and independent 
     assert call.hops == 1u64
 }
 
-test "supabase adapter rpc transport and secret redaction" {
-    let cfg = kloks_blood.mycelium_beta_supabase.BetaSupabaseConfig {
-        rest_base_url: "https://proj.supabase.co", owner_id: "owner-1",
-        auth_header_ref: "pandora://grant/sb-1", timeout_ms: 5000u64,
+test "separate supabase and neon services contacted via pandora credentials" {
+    let hub = make_test_hub()
+    let scopes_all: Vec<str> = Vec.new()
+    scopes_all.push("beta:*")
+    let sb_caller = kloks_blood.mycelium_beta_contract.BetaCaller {
+        application_id: kloks_blood.mycelium_beta_providers.BETA_SUPABASE_APP_ID,
+        service_id: kloks_blood.mycelium_beta_providers.BETA_SUPABASE_SERVICE_ID,
+        owner_id: "owner-1", session_id: .None,
     }
-    let transport = StubBetaHttpTransport { status_code: 200u64, body: "1", calls: 0u64 }
-    let adapter = kloks_blood.mycelium_beta_supabase.BetaSupabaseAdapter.new(cfg, move transport)
-    let reconciled = kloks_blood.mycelium_beta_supabase.supabase_reconcile_expired(mut adapter, 10000u64)?
-    assert reconciled == 1u64
-    assert adapter.transport.calls == 1u64
+    let ne_caller = kloks_blood.mycelium_beta_contract.BetaCaller {
+        application_id: kloks_blood.mycelium_beta_providers.BETA_NEON_APP_ID,
+        service_id: kloks_blood.mycelium_beta_providers.BETA_NEON_SERVICE_ID,
+        owner_id: "owner-1", session_id: .None,
+    }
+    kloks_blood.mycelium_beta_hub.BetaHub.issue_grant(mut hub, kloks_blood.mycelium_beta_contract.BetaAuthGrant {
+        grant_id: "g-sb", token_fingerprint: "fp-sb",
+        application_id: kloks_blood.mycelium_beta_providers.BETA_SUPABASE_APP_ID,
+        service_id: kloks_blood.mycelium_beta_providers.BETA_SUPABASE_SERVICE_ID,
+        owner_id: "owner-1", tenant_id: "tenant-1", allowed_scopes: scopes_all.clone(), revoked: false, expires_at_ms: 9999999u64,
+    })
+    kloks_blood.mycelium_beta_hub.BetaHub.issue_grant(mut hub, kloks_blood.mycelium_beta_contract.BetaAuthGrant {
+        grant_id: "g-ne", token_fingerprint: "fp-ne",
+        application_id: kloks_blood.mycelium_beta_providers.BETA_NEON_APP_ID,
+        service_id: kloks_blood.mycelium_beta_providers.BETA_NEON_SERVICE_ID,
+        owner_id: "owner-1", tenant_id: "tenant-1", allowed_scopes: scopes_all, revoked: false, expires_at_ms: 9999999u64,
+    })
+    kloks_blood.mycelium_beta_providers.register_external_provider_service(
+        mut hub, sb_caller, kloks_blood.mycelium_beta_providers.BETA_SUPABASE_APP_ID, "Supabase Service",
+        kloks_blood.mycelium_beta_providers.BETA_SUPABASE_SERVICE_ID, "v1", Vec.new(), .Some("https://api.supabase.com/v1"), 1000u64,
+    )?
+    kloks_blood.mycelium_beta_providers.register_external_provider_service(
+        mut hub, ne_caller, kloks_blood.mycelium_beta_providers.BETA_NEON_APP_ID, "Neon Service",
+        kloks_blood.mycelium_beta_providers.BETA_NEON_SERVICE_ID, "v2", Vec.new(), .Some("https://console.neon.tech/api/v2"), 1000u64,
+    )?
+    let d_sb = kloks_blood.mycelium_beta_providers.discover_external_provider_service(
+        hub, cloud_caller(), kloks_blood.mycelium_beta_providers.BETA_SUPABASE_APP_ID, kloks_blood.mycelium_beta_providers.BETA_SUPABASE_SERVICE_ID,
+    )?
+    let d_ne = kloks_blood.mycelium_beta_providers.discover_external_provider_service(
+        hub, cloud_caller(), kloks_blood.mycelium_beta_providers.BETA_NEON_APP_ID, kloks_blood.mycelium_beta_providers.BETA_NEON_SERVICE_ID,
+    )?
+    assert d_sb.explicitly_exposed && d_ne.explicitly_exposed
 
-    let k = "pass"
-    let redacted = kloks_blood.mycelium_beta_contract.redact_beta_secret_text("${k}word=synthetic")
-    assert redacted == "[REDACTED_SENSITIVE_DETAIL]"
+    // Contact SupabaseService using Pandora-managed grant
+    let sb_scopes: Vec<str> = Vec.new()
+    sb_scopes.push("database:write")
+    let sb_pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    sb_pandora.register_grant(make_pandora_grant("supabase", "sb-main", "sb_tok_fixture", sb_scopes, false))
+    let sb_http = kloks_blood.provider_http.MockHttpTransport.new()
+    sb_http.enqueue_json(200u64, "[{\"reconciled\":1}]")
+    let sb_svc = kloks_blood.supabase.SupabaseService.new(move sb_http, move sb_pandora)
+    let sb_adapter = kloks_blood.mycelium_beta_supabase.BetaSupabaseServiceAdapter.new(
+        kloks_blood.mycelium_beta_supabase.BetaSupabaseServiceTarget { account_alias: "sb-main", project_ref: "ref_1", owner_id: "owner-1" },
+        move sb_svc,
+    )
+    let rec = kloks_blood.mycelium_beta_supabase.supabase_reconcile_expired(mut sb_adapter, 5000u64)?
+    assert rec == 1u64
+
+    // Contact NeonService using Pandora-managed grant (password-redacted connection)
+    let ne_scopes: Vec<str> = Vec.new()
+    ne_scopes.push("neon:read")
+    let ne_pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    ne_pandora.register_grant(make_pandora_grant("neon", "neon-main", "ne_tok_fixture", ne_scopes, false))
+    let ne_http = kloks_blood.provider_http.MockHttpTransport.new()
+    ne_http.enqueue_json(200u64, "{\"uri\":\"postgres://beta_user:fixture_val@ep-1.us-east-1.aws.neon.tech/beta_db?sslmode=require\"}")
+    let ne_svc = kloks_blood.neon.NeonService.new(move ne_http, move ne_pandora)
+    let ne_adapter = kloks_blood.mycelium_beta_neon.BetaNeonServiceAdapter.new(
+        kloks_blood.mycelium_beta_neon.BetaNeonServiceTarget {
+            account_alias: "neon-main", project_id: "proj_1", branch_id: "br_1", database_name: "beta_db", role_name: "beta_user",
+        },
+        move ne_svc,
+    )
+    let conn = kloks_blood.mycelium_beta_neon.neon_resolve_redacted_connection(mut ne_adapter, 5000u64)?
+    assert conn.ssl_required && !conn.redacted_uri.contains("fixture_val")
     assert kloks_blood.mycelium_beta_supabase.MYCELIUM_BETA_RPCS_SQL.contains("FOR UPDATE SKIP LOCKED")
     assert kloks_blood.mycelium_beta_supabase.MYCELIUM_BETA_TABLES_SQL.contains("ENABLE ROW LEVEL SECURITY")
+
+    // Revoked Pandora grant must fail with Unauthorized when contacting SupabaseService
+    let rev_scopes: Vec<str> = Vec.new()
+    rev_scopes.push("database:write")
+    let rev_pandora = kloks_blood.provider_contract.MockPandoraResolver.new()
+    rev_pandora.register_grant(make_pandora_grant("supabase", "sb-revoked", "sb_rev_tok", rev_scopes, true))
+    let rev_svc = kloks_blood.supabase.SupabaseService.new(kloks_blood.provider_http.MockHttpTransport.new(), move rev_pandora)
+    let rev_adapter = kloks_blood.mycelium_beta_supabase.BetaSupabaseServiceAdapter.new(
+        kloks_blood.mycelium_beta_supabase.BetaSupabaseServiceTarget { account_alias: "sb-revoked", project_ref: "ref_1", owner_id: "owner-1" },
+        move rev_svc,
+    )
+    let rev_denied = try {
+        let _ = kloks_blood.mycelium_beta_supabase.supabase_reconcile_expired(mut rev_adapter, 5000u64)?
+        false
+    } catch {
+        e => e.kind == .Unauthorized
+    }
+    assert rev_denied
 }
 
 test "property monotonic fencing tokens across repeated claims" (seed: u64, mut random: std.Tape) {
