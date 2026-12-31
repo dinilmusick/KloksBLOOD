@@ -1,0 +1,144 @@
+namespace kloks_blood.agora_contract
+
+// Agora Domain Contracts (Part 2):
+// Plan mode (Conversation -> Plan -> Board), collaboration artifacts,
+// approvals, pagination, events, and external ports.
+
+@derive(Show, std.Json)
+pub struct AgoraPlan {
+    pub id: str
+    pub conversation_id: str
+    pub owner_id: str
+    pub title: str
+    pub is_primary: bool
+    pub primary_board_id: Option<str>
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub archived: bool
+    pub revision: u64
+}
+
+@derive(Show, std.Json)
+pub struct PlanBoard {
+    pub id: str
+    pub conversation_id: str
+    pub plan_id: str
+    pub owner_id: str
+    pub title: str
+    pub document_json: str
+    pub revision: u64
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub archived: bool
+}
+
+@derive(Show, std.Json)
+pub struct PlanBoardLink {
+    pub id: str
+    pub conversation_id: str
+    pub plan_id: str
+    pub board_id: str
+    pub owner_id: str
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct CollaborationArtifact {
+    pub id: str
+    pub conversation_id: str
+    pub owner_id: str
+    pub artifact_kind: str
+    pub payload_json: str
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub revision: u64
+}
+
+@derive(Show, std.Json)
+pub struct AgoraApproval {
+    pub id: str
+    pub owner_id: str
+    pub conversation_id: Option<str>
+    pub action_type: str
+    pub title: str
+    pub description: str
+    pub target_resource: str
+    pub account_alias: Option<str>
+    pub payload_json: str
+    pub state: AgoraApprovalState
+    pub requested_by: str
+    pub reason: str
+    pub decided_by: Option<str>
+    pub decided_at_ms: Option<u64>
+    pub decision_note: Option<str>
+    pub execution_result_json: Option<str>
+    pub error_message: Option<str>
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub expires_at_ms: Option<u64>
+    pub revision: u64
+}
+
+@derive(Show, std.Json)
+pub struct AgoraEvent {
+    pub seq: u64
+    pub owner_id: str
+    pub conversation_id: str
+    pub event_type: str
+    pub actor_id: str
+    pub entity_id: str
+    pub payload_json: str
+    pub created_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct AgoraReconcileSnapshot {
+    pub conversation: Conversation
+    pub primary_plan: Option<AgoraPlan>
+    pub board_revisions: Vec<PlanBoardSummary>
+    pub missed_events: Vec<AgoraEvent>
+    pub latest_seq: u64
+}
+
+@derive(Show, std.Json)
+pub struct PlanBoardSummary {
+    pub board_id: str
+    pub plan_id: str
+    pub title: str
+    pub revision: u64
+    pub updated_at_ms: u64
+}
+
+pub struct AgoraPage<T> {
+    pub items: Vec<T>
+    pub next_cursor: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct AgoraMutationReceipt {
+    pub entity_id: str
+    pub revision: u64
+    pub replayed: bool
+}
+
+// External delivery and mention resolution ports. Agora never embeds provider
+// credentials or assumes a particular network transport.
+pub trait MessageDeliveryPort {
+    fn deliver(
+        mut port: Self,
+        message: Message,
+        recipients: Vec<str>,
+    ) -> MessageDeliveryState fails { AgoraError }
+}
+
+pub trait MentionResolutionPort {
+    fn resolve_mentions(
+        port: Self,
+        owner_id: str,
+        conversation_id: str,
+        mentions_json: str,
+    ) -> str fails { AgoraError }
+}

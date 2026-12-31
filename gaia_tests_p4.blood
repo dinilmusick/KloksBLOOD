@@ -124,13 +124,15 @@ test "gaia 18b: Mycelium Alpha registration/routing and Techne workflow adapter 
         category: .Terra
         operation: "file.write"
         config: Vec.new()
-        inputs: Vec.new()
-        outputs: Vec.new()
+        input_ports: Vec.new()
+        output_ports: Vec.new()
+        target_workflow_id: .None
+        pinned_revision: .None
+        input_mappings: Vec.new()
+        output_mappings: Vec.new()
         retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default()
         timeout_ms: 5000u64
         requires_confirmation: false
-        nested_workflow_id: .None
-        nested_revision: .None
         placement_mode: .LocalOnly
     }
     let out = exec.execute_node(kloks_blood.techne_adapter_registry.AdapterExecutionContext {

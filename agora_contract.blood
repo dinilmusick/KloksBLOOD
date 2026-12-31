@@ -1,0 +1,159 @@
+namespace kloks_blood.agora_contract
+
+// Agora — Canonical Messaging & Collaboration Domain Contracts (Part 1).
+// Owns core enums, error model, caller identity, conversations, and messages.
+
+pub const AGORA_CONTRACT_VERSION: str = "agora.v1"
+pub const AGORA_DEFAULT_RETENTION_MS: u64 = 2592000000u64
+pub const AGORA_MAX_BODY_CHARS: u64 = 20000u64
+pub const AGORA_MAX_TITLE_CHARS: u64 = 200u64
+pub const AGORA_MAX_IDEMPOTENCY_KEY_CHARS: u64 = 128u64
+pub const AGORA_MAX_BOARD_DOC_CHARS: u64 = 2000000u64
+pub const AGORA_DEFAULT_PAGE_LIMIT: u64 = 50u64
+pub const AGORA_MAX_PAGE_LIMIT: u64 = 200u64
+pub const AGORA_MAX_GROUP_MEMBERS: u64 = 100u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AgoraErrorCode {
+    InvalidInput
+    NotFound
+    Unauthorized
+    OwnerMismatch
+    Forbidden
+    Conflict
+    IdempotencyConflict
+    ConfirmationRequired
+    RateLimited
+    StorageFailure
+    DeliveryFailure
+    UnsupportedOperation
+}
+
+@derive(Show, std.Json)
+pub struct AgoraError {
+    pub code: AgoraErrorCode
+    pub message: str
+    pub retryable: bool
+}
+
+pub fn AgoraError.new(code: AgoraErrorCode, message: str, retryable: bool) -> AgoraError {
+    AgoraError { code: code, message: message.clone(), retryable: retryable }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ConversationKind {
+    Direct
+    Group
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MessageDeliveryState {
+    Accepted
+    Queued
+    Dispatched
+    Delivered
+    Displayed
+    Read
+    Failed
+    Recalled
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MessageBodyFormat {
+    PlainText
+    Markdown
+    Html
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AgoraApprovalState {
+    Pending
+    Approved
+    Rejected
+    Expired
+    Executed
+    Failed
+}
+
+@derive(Show, std.Json)
+pub struct AgoraCaller {
+    pub owner_id: str
+    pub application_id: str
+    pub actor_id: str
+    pub scopes: Vec<str>
+    pub request_id: Option<str>
+}
+
+@derive(Show, std.Json)
+pub struct Conversation {
+    pub id: str
+    pub owner_id: str
+    pub kind: ConversationKind
+    pub title: Option<str>
+    pub description: str
+    pub topic: str
+    pub participant_ids: Vec<str>
+    pub primary_plan_id: Option<str>
+    pub metadata_json: str
+    pub created_by: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub archived: bool
+    pub revision: u64
+}
+
+@derive(Show, std.Json)
+pub struct ConversationMember {
+    pub conversation_id: str
+    pub owner_id: str
+    pub actor_id: str
+    pub role: str
+    pub joined_at_ms: u64
+    pub active: bool
+}
+
+@derive(Show, std.Json)
+pub struct Message {
+    pub id: str
+    pub conversation_id: str
+    pub owner_id: str
+    pub sender_id: str
+    pub sender_kind: str
+    pub sender_label: str
+    pub body: str
+    pub body_format: MessageBodyFormat
+    pub reply_to_id: Option<str>
+    pub idempotency_key: Option<str>
+    pub delivery_state: MessageDeliveryState
+    pub delivered_at_ms: Option<u64>
+    pub ack_at_ms: Option<u64>
+    pub delivery_attempt: u64
+    pub metadata_json: str
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+    pub expires_at_ms: u64
+}
+
+pub fn delivery_state_rank(state: MessageDeliveryState) -> u64 {
+    match state {
+        .Accepted => 0u64
+        .Queued => 1u64
+        .Dispatched => 2u64
+        .Delivered => 3u64
+        .Displayed => 4u64
+        .Read => 5u64
+        .Failed => 6u64
+        .Recalled => 7u64
+    }
+}
+
+pub fn can_transition_delivery_state(
+    current: MessageDeliveryState,
+    next: MessageDeliveryState,
+) -> bool {
+    if current == next { return true }
+    if current == .Recalled { return false }
+    if next == .Failed || next == .Recalled { return true }
+    if current == .Failed { return next == .Queued || next == .Dispatched }
+    delivery_state_rank(next) > delivery_state_rank(current)
+}
