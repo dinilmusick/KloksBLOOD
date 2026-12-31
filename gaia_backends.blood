@@ -93,7 +93,7 @@ pub fn GaiaDirectProviderPort.new<P: kloks_blood.provider_contract.PandoraCreden
     pandora: P,
 ) -> GaiaDirectProviderPort<P> {
     GaiaDirectProviderPort {
-        family: family
+        family: family.clone()
         pandora: move pandora
         objects: Vec.new()
         directories: Vec.new()
