@@ -1,0 +1,142 @@
+namespace kloks_blood.agora_contract
+
+// Agora Domain Contracts (Part 5):
+// Explicit deep-clone helpers for Blood ownership safety across store & service layers.
+
+pub fn clone_conversation(c: Conversation) -> Conversation {
+    Conversation {
+        id: c.id.clone()
+        owner_id: c.owner_id.clone()
+        kind: c.kind
+        title: clone_opt_str(c.title)
+        description: c.description.clone()
+        topic: c.topic.clone()
+        participant_ids: clone_str_vec(c.participant_ids)
+        primary_plan_id: clone_opt_str(c.primary_plan_id)
+        metadata_json: c.metadata_json.clone()
+        created_by: c.created_by.clone()
+        created_at_ms: c.created_at_ms
+        updated_at_ms: c.updated_at_ms
+        archived: c.archived
+        revision: c.revision
+    }
+}
+
+pub fn clone_member(m: ConversationMember) -> ConversationMember {
+    ConversationMember {
+        conversation_id: m.conversation_id.clone()
+        owner_id: m.owner_id.clone()
+        actor_id: m.actor_id.clone()
+        role: m.role.clone()
+        joined_at_ms: m.joined_at_ms
+        active: m.active
+    }
+}
+
+pub fn clone_message(m: Message) -> Message {
+    Message {
+        id: m.id.clone()
+        conversation_id: m.conversation_id.clone()
+        owner_id: m.owner_id.clone()
+        sender_id: m.sender_id.clone()
+        sender_kind: m.sender_kind.clone()
+        sender_label: m.sender_label.clone()
+        body: m.body.clone()
+        body_format: m.body_format
+        reply_to_id: clone_opt_str(m.reply_to_id)
+        idempotency_key: clone_opt_str(m.idempotency_key)
+        delivery_state: m.delivery_state
+        delivered_at_ms: m.delivered_at_ms
+        ack_at_ms: m.ack_at_ms
+        delivery_attempt: m.delivery_attempt
+        metadata_json: m.metadata_json.clone()
+        created_at_ms: m.created_at_ms
+        updated_at_ms: m.updated_at_ms
+        expires_at_ms: m.expires_at_ms
+    }
+}
+
+pub fn clone_plan(p: AgoraPlan) -> AgoraPlan {
+    AgoraPlan {
+        id: p.id.clone()
+        conversation_id: p.conversation_id.clone()
+        owner_id: p.owner_id.clone()
+        title: p.title.clone()
+        is_primary: p.is_primary
+        primary_board_id: clone_opt_str(p.primary_board_id)
+        created_by: p.created_by.clone()
+        created_at_ms: p.created_at_ms
+        updated_at_ms: p.updated_at_ms
+        archived: p.archived
+        revision: p.revision
+    }
+}
+
+pub fn clone_plan_board(b: PlanBoard) -> PlanBoard {
+    PlanBoard {
+        id: b.id.clone()
+        conversation_id: b.conversation_id.clone()
+        plan_id: b.plan_id.clone()
+        owner_id: b.owner_id.clone()
+        title: b.title.clone()
+        document_json: b.document_json.clone()
+        revision: b.revision
+        created_by: b.created_by.clone()
+        created_at_ms: b.created_at_ms
+        updated_at_ms: b.updated_at_ms
+        archived: b.archived
+    }
+}
+
+pub fn clone_artifact(a: CollaborationArtifact) -> CollaborationArtifact {
+    CollaborationArtifact {
+        id: a.id.clone()
+        conversation_id: a.conversation_id.clone()
+        owner_id: a.owner_id.clone()
+        artifact_kind: a.artifact_kind.clone()
+        payload_json: a.payload_json.clone()
+        created_by: a.created_by.clone()
+        created_at_ms: a.created_at_ms
+        updated_at_ms: a.updated_at_ms
+        revision: a.revision
+    }
+}
+
+pub fn clone_approval(a: AgoraApproval) -> AgoraApproval {
+    AgoraApproval {
+        id: a.id.clone()
+        owner_id: a.owner_id.clone()
+        conversation_id: clone_opt_str(a.conversation_id)
+        action_type: a.action_type.clone()
+        title: a.title.clone()
+        description: a.description.clone()
+        target_resource: a.target_resource.clone()
+        account_alias: clone_opt_str(a.account_alias)
+        payload_json: a.payload_json.clone()
+        state: a.state
+        requested_by: a.requested_by.clone()
+        reason: a.reason.clone()
+        decided_by: clone_opt_str(a.decided_by)
+        decided_at_ms: a.decided_at_ms
+        decision_note: clone_opt_str(a.decision_note)
+        execution_result_json: clone_opt_str(a.execution_result_json)
+        error_message: clone_opt_str(a.error_message)
+        created_at_ms: a.created_at_ms
+        updated_at_ms: a.updated_at_ms
+        expires_at_ms: a.expires_at_ms
+        revision: a.revision
+    }
+}
+
+pub fn clone_event(e: AgoraEvent) -> AgoraEvent {
+    AgoraEvent {
+        seq: e.seq
+        owner_id: e.owner_id.clone()
+        conversation_id: e.conversation_id.clone()
+        event_type: e.event_type.clone()
+        actor_id: e.actor_id.clone()
+        entity_id: e.entity_id.clone()
+        payload_json: e.payload_json.clone()
+        created_at_ms: e.created_at_ms
+    }
+}
