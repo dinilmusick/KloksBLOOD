@@ -45,20 +45,19 @@ priv fn sync_upload_local_file<
     is_conflict: bool,
     now_ms: u64,
 ) -> kloks_blood.gaia_contract.GaiaSyncFileOutcome {
-    let res = write_to_authoritative_backend(
-        mut service, ws, lf.path.clone(),
-        kloks_blood.gaia_store.clone_bytes(lf.content),
-        kloks_blood.gaia_store.clone_opt_str(lf.content_type), now_ms,
-    )
-    match res {
-        .Ok(_) => {
-            service.working_area.mark_file_clean(ws.workspace_id, lf.path)
-            kloks_blood.gaia_contract.GaiaSyncFileOutcome {
-                path: lf.path.clone(), action: if is_conflict { .ConflictResolved } else { .Uploaded },
-                size_bytes: lf.content.len(), error: .None
-            }
+    try {
+        let _ = write_to_authoritative_backend(
+            mut service, ws, lf.path.clone(),
+            kloks_blood.gaia_store.clone_bytes(lf.content),
+            kloks_blood.gaia_store.clone_opt_str(lf.content_type), now_ms,
+        )?
+        service.working_area.mark_file_clean(ws.workspace_id, lf.path)
+        kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+            path: lf.path.clone(), action: if is_conflict { .ConflictResolved } else { .Uploaded },
+            size_bytes: lf.content.len(), error: .None
         }
-        .Err(err) => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+    } catch {
+        err => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
             path: lf.path.clone(), action: .Failed, size_bytes: 0u64, error: .Some(err.message)
         }
     }
@@ -74,19 +73,19 @@ priv fn sync_download_remote_file<
     is_conflict: bool,
     now_ms: u64,
 ) -> kloks_blood.gaia_contract.GaiaSyncFileOutcome {
-    match read_from_authoritative_backend(service, ws, re.path.clone(), now_ms) {
-        .Ok(bytes) => {
-            let sz = bytes.len()
-            let _ = service.working_area.write_file(
-                ws.workspace_id, re.path.clone(), move bytes,
-                kloks_blood.gaia_store.clone_opt_str(re.content_type), re.updated_ms ?? now_ms, false,
-            )
-            kloks_blood.gaia_contract.GaiaSyncFileOutcome {
-                path: re.path.clone(), action: if is_conflict { .ConflictResolved } else { .Downloaded },
-                size_bytes: sz, error: .None
-            }
+    try {
+        let bytes = read_from_authoritative_backend(service, ws, re.path.clone(), now_ms)?
+        let sz = bytes.len()
+        let _ = service.working_area.write_file(
+            ws.workspace_id, re.path.clone(), move bytes,
+            kloks_blood.gaia_store.clone_opt_str(re.content_type), re.updated_ms ?? now_ms, false,
+        )
+        kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+            path: re.path.clone(), action: if is_conflict { .ConflictResolved } else { .Downloaded },
+            size_bytes: sz, error: .None
         }
-        .Err(err) => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+    } catch {
+        err => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
             path: re.path.clone(), action: .Failed, size_bytes: 0u64, error: .Some(err.message)
         }
     }
@@ -148,9 +147,11 @@ pub fn GaiaService.sync_detailed<
     if ws.storage.mode == .HydraManaged {
         let ctx = build_storage_context(ws, now_ms)
         let fid = ws.storage.hydra_folder_id ?? ""
-        match service.hydra_port.sync(ctx, fid) {
-            .Ok(hres) => { if !hres.success { failed += 1u64 } }
-            .Err(_) => { failed += 1u64 }
+        try {
+            let hres = service.hydra_port.sync(ctx, fid)?
+            if !hres.success { failed += 1u64 }
+        } catch {
+            _ => { failed += 1u64 }
         }
     }
     let ok = failed == 0u64
