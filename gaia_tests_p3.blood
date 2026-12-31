@@ -1,0 +1,141 @@
+namespace kloks_blood.gaia_tests
+
+// Gaia Test Suite (Part 3): Tests 12-15
+// Sync & conflict strategies, partial sync failures, clone replication & per-destination
+// error isolation, and durable snapshot restart/reload recovery.
+
+test "gaia 12: manual sync reconciliation and conflict resolution strategies" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-sync"
+        owner_id: "alice"
+        name: "Sync WS"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-sync")
+        root_path: "sync"
+        expires_at_ms: .None
+        sync_policy: .Manual
+        now_ms: 2000u64
+    })?
+    // Write locally (manual policy: not yet uploaded).
+    let _ = svc.write_text_file("alice", "ws-sync", "local.txt", "v1-local", 2100u64)?
+    // Seed a remote-only file directly on the provider.
+    let remote_ctx = kloks_blood.gaia_contract.GaiaStorageOperationContext {
+        owner_id: "alice", workspace_id: "ws-sync", account_ref: .Some("owner-b2"), now_ms: 2150u64
+    }
+    let rbytes: Vec<u8> = Vec.new()
+    for b in std.bytes.of_str("from-remote") { rbytes.push(b) }
+    let _ = svc.direct_port.write(remote_ctx, "bucket-sync", "sync/remote.txt", move rbytes, .Some("text/plain"))?
+    let rep1 = svc.sync_detailed("alice", "ws-sync", .NewestWins, 2200u64)?
+    assert rep1.summary.success
+    assert rep1.uploaded_count == 1u64
+    assert rep1.downloaded_count == 1u64
+    assert svc.read_text_file("alice", "ws-sync", "remote.txt", 2250u64)? == "from-remote"
+    // Create a conflict: update local at t=2300 and remote at t=2400.
+    let _ = svc.write_text_file("alice", "ws-sync", "local.txt", "local-older", 2300u64)?
+    let remote_ctx2 = kloks_blood.gaia_contract.GaiaStorageOperationContext {
+        owner_id: "alice", workspace_id: "ws-sync", account_ref: .Some("owner-b2"), now_ms: 2400u64
+    }
+    let rbytes2: Vec<u8> = Vec.new()
+    for b in std.bytes.of_str("remote-newer") { rbytes2.push(b) }
+    let _ = svc.direct_port.write(remote_ctx2, "bucket-sync", "sync/local.txt", move rbytes2, .Some("text/plain"))?
+    // FailOnConflict must report failure.
+    let fail_rep = svc.sync_detailed("alice", "ws-sync", .FailOnConflict, 2450u64)?
+    assert !fail_rep.summary.success && fail_rep.summary.conflicts == 1u64 && fail_rep.failed_count == 1u64
+    // NewestWins picks remote-newer (2400 > 2300).
+    let win_rep = svc.sync_detailed("alice", "ws-sync", .NewestWins, 2500u64)?
+    assert win_rep.summary.success && win_rep.summary.conflicts == 1u64
+    assert svc.read_text_file("alice", "ws-sync", "local.txt", 2550u64)? == "remote-newer"
+}
+
+test "gaia 13: partial synchronization failure never reports overall success" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-partial"
+        owner_id: "alice"
+        name: "Partial"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-partial")
+        root_path: "p"
+        expires_at_ms: .None
+        sync_policy: .Manual
+        now_ms: 2000u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-partial", "ok.txt", "good", 2100u64)?
+    let _ = svc.write_text_file("alice", "ws-partial", "bad.txt", "fails", 2100u64)?
+    svc.direct_port.inject_path_failure("p/bad.txt")
+    let report = svc.sync_detailed("alice", "ws-partial", .PrimaryWins, 2200u64)?
+    assert !report.summary.success
+    assert report.uploaded_count == 1u64
+    assert report.failed_count == 1u64
+    assert report.error is .Some(_)
+}
+
+test "gaia 14: clone replication, per-destination failure isolation, retry, and Hydra boundary" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-clone"
+        owner_id: "alice"
+        name: "Cloneable"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-main")
+        root_path: "main"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-clone", "doc.txt", "payload", 2100u64)?
+    let _ = svc.add_clone_destination("alice", "ws-clone", "c1", "EU Backup", .BackblazeB2, "owner-b2", "bucket-eu", 2150u64)?
+    let _ = svc.add_clone_destination("alice", "ws-clone", "c2", "US Backup", .BackblazeB2, "owner-b2", "bucket-us", 2150u64)?
+    svc.direct_port.inject_resource_failure("bucket-us")
+    let rep1 = svc.sync_clones("alice", "ws-clone", 2200u64)?
+    assert !rep1.success
+    assert rep1.succeeded_destinations == 1u64
+    assert rep1.failed_destinations == 1u64
+    // Clear fault and retry: both destinations now succeed and record last_synced_ms.
+    svc.direct_port.clear_failures()
+    let rep2 = svc.sync_clones("alice", "ws-clone", 2300u64)?
+    assert rep2.success && rep2.succeeded_destinations == 2u64 && rep2.total_files_synced == 2u64
+    let clones = svc.list_clone_destinations("alice", "ws-clone")?
+    assert clones.len() == 2u64 && clones[0].status == .Synced && clones[0].last_synced_ms == .Some(2300u64)
+    // Hydra-managed workspace must reject manual direct clone destinations.
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-hydra-noclone"
+        owner_id: "alice"
+        name: "Hydra WS"
+        kind: .Persistent
+        storage: make_hydra_selection()
+        root_path: "h"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2350u64
+    })?
+    let hydra_clone = svc.add_clone_destination("alice", "ws-hydra-noclone", "c3", "Bad", .BackblazeB2, "owner-b2", "b", 2400u64)
+    assert hydra_clone is .Err(err) && err.code == .PersistenceUnsupported
+}
+
+test "gaia 15: restart and reload recovery via durable workspace metadata snapshot" {
+    let svc1 = make_direct_service(.BackblazeB2)
+    let _ = svc1.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-durable"
+        owner_id: "alice"
+        name: "Durable"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-dur")
+        root_path: "dur"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    let _ = svc1.write_text_file("alice", "ws-durable", "persisted.txt", "survives-restart", 2100u64)?
+    let snapshot = svc1.export_metadata_snapshot()
+    // Simulate service restart: new GaiaService instance loaded solely from snapshot + authoritative port.
+    let svc2 = kloks_blood.gaia_service.GaiaService.reload_from_snapshot(
+        snapshot,
+        move svc1.direct_port,
+        move svc1.hydra_port,
+    )?
+    let reloaded = svc2.get_workspace("alice", "ws-durable")?
+    assert reloaded.name == "Durable"
+    assert svc2.read_text_file("alice", "ws-durable", "persisted.txt", 3000u64)? == "survives-restart"
+}
