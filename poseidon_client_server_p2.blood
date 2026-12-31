@@ -1,0 +1,178 @@
+namespace kloks_blood.poseidon_client_server
+
+@derive(Show)
+pub struct PoseidonRemoteEndpoint {
+    pub instance_id: str
+    pub endpoint_url: str
+    pub snapshot: kloks_blood.poseidon_contract.PoseidonProviderSnapshot
+    pub timeout_ms: u64
+}
+
+pub struct RemoteHttpPoseidonTransport<HT: kloks_blood.provider_http.HttpTransport> {
+    pub http: HT
+    pub endpoints: Vec<PoseidonRemoteEndpoint>
+}
+
+pub fn RemoteHttpPoseidonTransport.new<HT: kloks_blood.provider_http.HttpTransport>(
+    move http: HT,
+    move endpoints: Vec<PoseidonRemoteEndpoint>,
+) -> RemoteHttpPoseidonTransport<HT> {
+    RemoteHttpPoseidonTransport { http: http, endpoints: endpoints }
+}
+
+priv fn find_endpoint(endpoints: Vec<PoseidonRemoteEndpoint>, instance_id: str) -> Option<PoseidonRemoteEndpoint> {
+    for i in 0..endpoints.len() {
+        if endpoints[i].instance_id == instance_id { return .Some(endpoints[i].clone()) }
+    }
+    .None
+}
+
+priv fn build_poseidon_headers(
+    req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+) -> Vec<kloks_blood.provider_http.HttpHeader> {
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "application/json" })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "X-Poseidon-Instance-Id", value: req.instance_id.clone() })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "X-Poseidon-Model-Id", value: req.model_id.clone() })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "X-Poseidon-Caller-Id", value: req.caller_id.clone() })
+    match req.auth_token {
+        .Some(tok) => headers.push(kloks_blood.provider_http.HttpHeader { name: "Authorization", value: "Bearer ${tok}" })
+        .None => {}
+    }
+    move headers
+}
+
+priv fn map_poseidon_http_error(
+    status: u64,
+    body: str,
+    instance_id: str,
+    endpoint_url: str,
+    model_id: str,
+) -> kloks_blood.poseidon_contract.PoseidonError {
+    if status == 401u64 || status == 403u64 {
+        return kloks_blood.poseidon_contract.PoseidonError.new(
+            .Unauthorized,
+            "Poseidon endpoint ${endpoint_url} authentication failed (${status}): ${body}",
+            .Some(instance_id.clone()),
+            false,
+        )
+    }
+    if status == 404u64 {
+        return kloks_blood.poseidon_contract.PoseidonError.new(
+            .ModelNotFound,
+            "Poseidon model ${model_id} not found on ${instance_id} (${endpoint_url}): ${body}",
+            .Some(instance_id.clone()),
+            false,
+        )
+    }
+    if status == 400u64 || status == 422u64 {
+        return kloks_blood.poseidon_contract.PoseidonError.new(
+            .InvalidRequest,
+            "Poseidon endpoint ${endpoint_url} rejected request (${status}): ${body}",
+            .Some(instance_id.clone()),
+            false,
+        )
+    }
+    kloks_blood.poseidon_contract.PoseidonError.new(
+        .InstanceUnavailable,
+        "Poseidon endpoint ${endpoint_url} unavailable (${status}): ${body}",
+        .Some(instance_id.clone()),
+        true,
+    )
+}
+
+priv fn probe_remote_health<HT: kloks_blood.provider_http.HttpTransport>(
+    mut http: HT,
+    ep: PoseidonRemoteEndpoint,
+) -> kloks_blood.poseidon_contract.PoseidonHealthStatus {
+    let req = kloks_blood.provider_http.HttpRequest {
+        method: .Get
+        url: "${ep.endpoint_url}/v1/health"
+        headers: Vec.new()
+        body: .None
+        timeout_ms: ep.timeout_ms
+        trace_id: "poseidon-health-${ep.instance_id}"
+        idempotency_key: .None
+    }
+    match try http.send(req) {
+        .Ok(resp) => {
+            if resp.status_code >= 200u64 && resp.status_code < 300u64 { ep.snapshot.instance.health } else { .Offline }
+        }
+        .Err(_) => .Offline
+    }
+}
+
+impl<HT: kloks_blood.provider_http.HttpTransport> PoseidonTransport for RemoteHttpPoseidonTransport<HT> {
+    fn discover_snapshots(
+        mut transport: Self,
+    ) -> Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> fails { kloks_blood.poseidon_contract.PoseidonError } {
+        let out: Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> = Vec.new()
+        for i in 0..transport.endpoints.len() {
+            let ep = transport.endpoints[i].clone()
+            let live_health = probe_remote_health(mut transport.http, ep)
+            let snap = ep.snapshot.clone()
+            snap.instance.health = live_health
+            out.push(move snap)
+        }
+        move out
+    }
+
+    fn health(
+        mut transport: Self,
+        instance_id: str,
+    ) -> kloks_blood.poseidon_contract.PoseidonHealthStatus fails { kloks_blood.poseidon_contract.PoseidonError } {
+        let ep = match find_endpoint(transport.endpoints, instance_id) {
+            .Some(e) => e
+            .None => fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .InstanceUnavailable, "Remote Poseidon instance ${instance_id} is not registered", .Some(instance_id.clone()), false,
+            )
+        }
+        probe_remote_health(mut transport.http, ep)
+    }
+
+    fn infer(
+        mut transport: Self,
+        req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+    ) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
+        let ep = match find_endpoint(transport.endpoints, req.instance_id) {
+            .Some(e) => e
+            .None => fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .InstanceUnavailable, "Remote Poseidon instance ${req.instance_id} is not registered", .Some(req.instance_id.clone()), false,
+            )
+        }
+        let http_req = kloks_blood.provider_http.HttpRequest {
+            method: .Post
+            url: "${ep.endpoint_url}/v1/infer"
+            headers: build_poseidon_headers(req)
+            body: .Some("{\"model_id\":\"${req.model_id}\",\"prompt\":\"${req.prompt}\"}")
+            timeout_ms: ep.timeout_ms
+            trace_id: "poseidon-infer-${req.request_id}"
+            idempotency_key: .Some(req.request_id.clone())
+        }
+        let resp = try {
+            transport.http.send(http_req)?
+        } catch {
+            err => fail kloks_blood.poseidon_contract.PoseidonError.new(
+                .InstanceUnavailable,
+                "Poseidon endpoint ${ep.endpoint_url} transport error for ${req.instance_id}: ${err}",
+                .Some(req.instance_id.clone()),
+                true,
+            )
+        }
+        if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+            fail map_poseidon_http_error(resp.status_code, resp.body, req.instance_id, ep.endpoint_url, req.model_id)
+        }
+        kloks_blood.poseidon_contract.PoseidonInferenceResponse {
+            request_id: req.request_id.clone()
+            instance_id: req.instance_id.clone()
+            model_id: req.model_id.clone()
+            runtime: ep.snapshot.instance.runtime
+            output_text: resp.body.clone()
+            chunks: Vec.new()
+            prompt_tokens: req.prompt.len()
+            completion_tokens: resp.body.len()
+            latency_ms: resp.latency_ms
+            streamed: req.stream
+        }
+    }
+}
