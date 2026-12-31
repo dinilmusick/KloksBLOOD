@@ -1,0 +1,161 @@
+namespace kloks_blood.mycelium_beta_storage
+
+// Outbox events, dead-letter handling, and expired-lease reconciliation.
+
+pub fn store_append_outbox_event(
+    mut store: InMemoryBetaStore,
+    event: kloks_blood.mycelium_beta_contract.BetaOutboxEvent,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    if event.event_id.trim().len() == 0u64 || event.idempotency_key.trim().len() == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .InvalidRequest, "BETA_INVALID_EVENT", "event_id and idempotency_key are required", false,
+        )
+    }
+    for i in 0..store.outbox.len() {
+        if store.outbox[i].event.idempotency_key == event.idempotency_key {
+            fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                .DuplicateIdempotencyKey, "BETA_DUPLICATE_EVENT", "outbox event idempotency_key already exists", false,
+            )
+        }
+    }
+    store.outbox.push(StoredBetaOutbox {
+        event: event.clone()
+        state: .Pending
+        attempt: 0u64
+        fencing_token: 0u64
+        active_lease_id: .None
+        active_consumer_id: .None
+        lease_expires_at_ms: .None
+        acknowledged_at_ms: .None
+    })
+    ()
+}
+
+pub fn store_claim_next_event(
+    mut store: InMemoryBetaStore,
+    consumer_id: str,
+    now_ms: u64,
+    lease_ttl_ms: u64,
+) -> Option<kloks_blood.mycelium_beta_contract.BetaEventLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    for i in 0..store.outbox.len() {
+        let is_reclaimable = match store.outbox[i].lease_expires_at_ms {
+            .Some(exp) => store.outbox[i].state == .Claimed && exp <= now_ms
+            .None => false
+        }
+        if store.outbox[i].state == .Pending || is_reclaimable {
+            if store.outbox[i].attempt >= store.max_outbox_attempts {
+                store.outbox[i].state = .DeadLetter
+                store.outbox[i].active_lease_id = .None
+                continue
+            }
+            let token = store.next_fencing_token
+            store.next_fencing_token = store.next_fencing_token + 1u64
+            let seq = store.next_lease_seq
+            store.next_lease_seq = store.next_lease_seq + 1u64
+            let lease_id = "evlease-${seq}"
+            let exp = now_ms + lease_ttl_ms
+            store.outbox[i].state = .Claimed
+            store.outbox[i].attempt = store.outbox[i].attempt + 1u64
+            store.outbox[i].fencing_token = token
+            store.outbox[i].active_lease_id = .Some(lease_id.clone())
+            store.outbox[i].active_consumer_id = .Some(consumer_id.clone())
+            store.outbox[i].lease_expires_at_ms = .Some(exp)
+            return .Some(kloks_blood.mycelium_beta_contract.BetaEventLease {
+                event_id: store.outbox[i].event.event_id.clone()
+                consumer_id: consumer_id.clone()
+                lease_id
+                fencing_token: token
+                lease_expires_at_ms: exp
+                attempt: store.outbox[i].attempt
+                payload_ref: store.outbox[i].event.payload_ref.clone()
+            })
+        }
+    }
+    .None
+}
+
+pub fn store_acknowledge_event(
+    mut store: InMemoryBetaStore,
+    lease: kloks_blood.mycelium_beta_contract.BetaEventLease,
+    now_ms: u64,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    for i in 0..store.outbox.len() {
+        if store.outbox[i].event.event_id == lease.event_id {
+            if store.outbox[i].state == .Delivered { return () }
+            if store.outbox[i].fencing_token != lease.fencing_token {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .FencingTokenMismatch, "BETA_EVENT_FENCING_MISMATCH", "stale event fencing token", false,
+                )
+            }
+            store.outbox[i].state = .Delivered
+            store.outbox[i].active_lease_id = .None
+            store.outbox[i].lease_expires_at_ms = .None
+            store.outbox[i].acknowledged_at_ms = .Some(now_ms)
+            return ()
+        }
+    }
+    fail kloks_blood.mycelium_beta_contract.make_beta_error(
+        .NotFound, "BETA_EVENT_NOT_FOUND", "outbox event not found", false,
+    )
+}
+
+pub fn store_reconcile_detailed(
+    mut store: InMemoryBetaStore,
+    now_ms: u64,
+    stale_worker_ms: u64,
+) -> kloks_blood.mycelium_beta_contract.BetaReconciliationReport fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    ensure_store_available(store)?
+    let jobs_requeued = 0u64
+    let jobs_dlq = 0u64
+    let events_requeued = 0u64
+    let events_dlq = 0u64
+    let stale_workers = 0u64
+    for i in 0..store.jobs.len() {
+        if store.jobs[i].state == .Claimed || store.jobs[i].state == .Running {
+            let expired = match store.jobs[i].lease_expires_at_ms { .Some(exp) => exp <= now_ms, .None => false }
+            if expired {
+                store.jobs[i].active_lease_id = .None
+                store.jobs[i].active_consumer_id = .None
+                store.jobs[i].lease_expires_at_ms = .None
+                if store.jobs[i].attempt >= store.jobs[i].submission.max_attempts {
+                    store.jobs[i].state = .DeadLetter
+                    jobs_dlq = jobs_dlq + 1u64
+                } else {
+                    store.jobs[i].state = .Queued
+                    jobs_requeued = jobs_requeued + 1u64
+                }
+            }
+        }
+    }
+    for i in 0..store.outbox.len() {
+        if store.outbox[i].state == .Claimed {
+            let expired = match store.outbox[i].lease_expires_at_ms { .Some(exp) => exp <= now_ms, .None => false }
+            if expired {
+                store.outbox[i].active_lease_id = .None
+                store.outbox[i].lease_expires_at_ms = .None
+                if store.outbox[i].attempt >= store.max_outbox_attempts {
+                    store.outbox[i].state = .DeadLetter
+                    events_dlq = events_dlq + 1u64
+                } else {
+                    store.outbox[i].state = .Pending
+                    events_requeued = events_requeued + 1u64
+                }
+            }
+        }
+    }
+    for i in 0..store.workers.len() {
+        let av = store.workers[i].availability
+        if (av == .Available || av == .Busy) && now_ms > store.workers[i].heartbeat_at_ms + stale_worker_ms {
+            store.workers[i].availability = .Offline
+            stale_workers = stale_workers + 1u64
+        }
+    }
+    kloks_blood.mycelium_beta_contract.BetaReconciliationReport {
+        expired_jobs_requeued: jobs_requeued, expired_jobs_dead_lettered: jobs_dlq,
+        expired_events_requeued: events_requeued, expired_events_dead_lettered: events_dlq,
+        stale_workers_offlined: stale_workers, reconciled_at_ms: now_ms,
+    }
+}
