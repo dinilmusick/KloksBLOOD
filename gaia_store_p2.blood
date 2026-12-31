@@ -1,0 +1,156 @@
+namespace kloks_blood.gaia_store
+
+// Gaia Durable Workspace Metadata Store (Part 2):
+// Owner-scoped workspace CRUD, temporary workspace expiry scan, and clone records.
+
+pub fn DurableGaiaWorkspaceStore.find_any_by_id(
+    store: DurableGaiaWorkspaceStore,
+    workspace_id: str,
+) -> Option<kloks_blood.gaia_contract.GaiaWorkspace> {
+    for w in store.workspaces {
+        if w.workspace_id == workspace_id {
+            return .Some(clone_workspace(w))
+        }
+    }
+    .None
+}
+
+pub fn DurableGaiaWorkspaceStore.list_expired_temporary(
+    store: DurableGaiaWorkspaceStore,
+    now_ms: u64,
+) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace> {
+    let out: Vec<kloks_blood.gaia_contract.GaiaWorkspace> = Vec.new()
+    for w in store.workspaces {
+        if w.kind == .Temporary && w.state != .Expired && w.state != .Deleted {
+            if w.expires_at_ms is .Some(exp) {
+                if now_ms >= exp {
+                    out.push(clone_workspace(w))
+                }
+            }
+        }
+    }
+    move out
+}
+
+pub fn DurableGaiaWorkspaceStore.list_clones(
+    store: DurableGaiaWorkspaceStore,
+    owner_id: str,
+    workspace_id: str,
+) -> Vec<kloks_blood.gaia_contract.GaiaCloneDestination> {
+    let out: Vec<kloks_blood.gaia_contract.GaiaCloneDestination> = Vec.new()
+    for c in store.clones {
+        if c.owner_id == owner_id && c.workspace_id == workspace_id {
+            out.push(clone_destination(c))
+        }
+    }
+    move out
+}
+
+pub fn DurableGaiaWorkspaceStore.upsert_clone(
+    mut store: DurableGaiaWorkspaceStore,
+    dest: kloks_blood.gaia_contract.GaiaCloneDestination,
+) -> () {
+    for i in 0..store.clones.len() {
+        if store.clones[i].clone_id == dest.clone_id
+            && store.clones[i].workspace_id == dest.workspace_id
+        {
+            store.clones[i] = clone_destination(dest)
+            return ()
+        }
+    }
+    store.clones.push(clone_destination(dest))
+    ()
+}
+
+pub fn DurableGaiaWorkspaceStore.remove_clone(
+    mut store: DurableGaiaWorkspaceStore,
+    owner_id: str,
+    workspace_id: str,
+    clone_id: str,
+) -> bool {
+    let next: Vec<kloks_blood.gaia_contract.GaiaCloneDestination> = Vec.new()
+    let removed = false
+    for c in store.clones {
+        if c.owner_id == owner_id && c.workspace_id == workspace_id && c.clone_id == clone_id {
+            removed = true
+        } else {
+            next.push(clone_destination(c))
+        }
+    }
+    store.clones = move next
+    removed
+}
+
+impl kloks_blood.gaia_service.GaiaWorkspaceStore for DurableGaiaWorkspaceStore {
+    fn get(
+        store: DurableGaiaWorkspaceStore,
+        owner_id: str,
+        workspace_id: str,
+    ) -> Option<kloks_blood.gaia_contract.GaiaWorkspace> {
+        for w in store.workspaces {
+            if w.owner_id == owner_id && w.workspace_id == workspace_id {
+                return .Some(clone_workspace(w))
+            }
+        }
+        .None
+    }
+
+    fn list(
+        store: DurableGaiaWorkspaceStore,
+        owner_id: str,
+    ) -> Vec<kloks_blood.gaia_contract.GaiaWorkspace> {
+        let out: Vec<kloks_blood.gaia_contract.GaiaWorkspace> = Vec.new()
+        for w in store.workspaces {
+            if w.owner_id == owner_id && w.state != .Deleted {
+                out.push(clone_workspace(w))
+            }
+        }
+        move out
+    }
+
+    fn insert(
+        mut store: DurableGaiaWorkspaceStore,
+        workspace: kloks_blood.gaia_contract.GaiaWorkspace,
+    ) -> bool {
+        for w in store.workspaces {
+            if w.workspace_id == workspace.workspace_id {
+                return false
+            }
+        }
+        store.workspaces.push(clone_workspace(workspace))
+        true
+    }
+
+    fn replace(
+        mut store: DurableGaiaWorkspaceStore,
+        workspace: kloks_blood.gaia_contract.GaiaWorkspace,
+    ) -> bool {
+        for i in 0..store.workspaces.len() {
+            if store.workspaces[i].workspace_id == workspace.workspace_id
+                && store.workspaces[i].owner_id == workspace.owner_id
+            {
+                store.workspaces[i] = clone_workspace(workspace)
+                return true
+            }
+        }
+        false
+    }
+
+    fn remove(
+        mut store: DurableGaiaWorkspaceStore,
+        owner_id: str,
+        workspace_id: str,
+    ) -> bool {
+        let next: Vec<kloks_blood.gaia_contract.GaiaWorkspace> = Vec.new()
+        let removed = false
+        for w in store.workspaces {
+            if w.owner_id == owner_id && w.workspace_id == workspace_id {
+                removed = true
+            } else {
+                next.push(clone_workspace(w))
+            }
+        }
+        store.workspaces = move next
+        removed
+    }
+}
