@@ -1,0 +1,123 @@
+namespace kloks_blood.agora_storage
+
+// Reference In-Memory Durable-Semantics Store (Part 3):
+// Message persistence (idempotency, pagination, delivery state transitions, retention).
+
+pub fn mem_append_message(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.Message,
+) -> kloks_blood.agora_contract.AgoraMutationReceipt fails { kloks_blood.agora_contract.AgoraError } {
+    match row.idempotency_key {
+        .Some(key) => {
+            for i in 0..store.messages.len() {
+                let m = store.messages[i]
+                if m.owner_id == row.owner_id && m.conversation_id == row.conversation_id && m.sender_id == row.sender_id {
+                    match m.idempotency_key {
+                        .Some(existing) => {
+                            if existing == key {
+                                return kloks_blood.agora_contract.AgoraMutationReceipt {
+                                    entity_id: m.id.clone()
+                                    revision: 1u64
+                                    replayed: true
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    let saved = kloks_blood.agora_contract.clone_message(row)
+    if saved.id.trim().len() == 0u64 || saved.id == "pending" {
+        saved.id = mem_next_id(mut store, "msg")
+    }
+    let id = saved.id.clone()
+    store.messages.push(move saved)
+    kloks_blood.agora_contract.AgoraMutationReceipt { entity_id: id, revision: 1u64, replayed: false }
+}
+
+pub fn mem_get_message(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    message_id: str,
+) -> Option<kloks_blood.agora_contract.Message> {
+    for i in 0..store.messages.len() {
+        if store.messages[i].owner_id == owner_id && store.messages[i].id == message_id {
+            return .Some(kloks_blood.agora_contract.clone_message(store.messages[i]))
+        }
+    }
+    .None
+}
+
+pub fn mem_list_messages(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    conversation_id: str,
+    cursor: Option<str>,
+    limit: u64,
+) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Message> {
+    let eff_limit = kloks_blood.agora_contract.clamp_page_limit(limit)
+    let start_after = match cursor { .Some(c) => c.clone(), .None => "" }
+    let passed = start_after.len() == 0u64
+    let items: Vec<kloks_blood.agora_contract.Message> = Vec.new()
+    let next_cursor: Option<str> = .None
+    for i in 0..store.messages.len() {
+        if store.messages[i].owner_id != owner_id || store.messages[i].conversation_id != conversation_id {
+            continue
+        }
+        if !passed {
+            if store.messages[i].id == start_after { passed = true }
+            continue
+        }
+        if items.len() < eff_limit {
+            items.push(kloks_blood.agora_contract.clone_message(store.messages[i]))
+        } else {
+            next_cursor = .Some(items[items.len() - 1u64].id.clone())
+            break
+        }
+    }
+    kloks_blood.agora_contract.AgoraPage { items: move items, next_cursor: next_cursor }
+}
+
+pub fn mem_update_message_state(
+    mut store: InMemoryAgoraStore,
+    owner_id: str,
+    message_id: str,
+    state: kloks_blood.agora_contract.MessageDeliveryState,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Message fails { kloks_blood.agora_contract.AgoraError } {
+    for i in 0..store.messages.len() {
+        if store.messages[i].owner_id == owner_id && store.messages[i].id == message_id {
+            if !kloks_blood.agora_contract.can_transition_delivery_state(store.messages[i].delivery_state, state) {
+                fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "invalid message delivery state transition", false)
+            }
+            store.messages[i].delivery_state = state
+            store.messages[i].updated_at_ms = now_ms
+            if state == .Delivered { store.messages[i].delivered_at_ms = .Some(now_ms) }
+            if state == .Displayed || state == .Read { store.messages[i].ack_at_ms = .Some(now_ms) }
+            if state == .Dispatched { store.messages[i].delivery_attempt += 1u64 }
+            return kloks_blood.agora_contract.clone_message(store.messages[i])
+        }
+    }
+    fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "message not found", false)
+}
+
+pub fn mem_prune_expired_messages(
+    mut store: InMemoryAgoraStore,
+    owner_id: str,
+    now_ms: u64,
+) -> u64 {
+    let kept: Vec<kloks_blood.agora_contract.Message> = Vec.new()
+    let pruned = 0u64
+    for i in 0..store.messages.len() {
+        if store.messages[i].owner_id == owner_id && store.messages[i].expires_at_ms <= now_ms {
+            pruned += 1u64
+        } else {
+            kept.push(kloks_blood.agora_contract.clone_message(store.messages[i]))
+        }
+    }
+    store.messages = move kept
+    pruned
+}

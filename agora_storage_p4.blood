@@ -1,0 +1,137 @@
+namespace kloks_blood.agora_storage
+
+// Reference In-Memory Durable-Semantics Store (Part 4):
+// Plans and revisioned PlanBoards (optimistic concurrency).
+
+pub fn mem_create_plan(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.AgoraPlan,
+) -> kloks_blood.agora_contract.AgoraPlan {
+    let saved = kloks_blood.agora_contract.clone_plan(row)
+    if saved.id.trim().len() == 0u64 || saved.id == "pending" {
+        saved.id = mem_next_id(mut store, "plan")
+    }
+    store.plans.push(kloks_blood.agora_contract.clone_plan(saved))
+    move saved
+}
+
+pub fn mem_get_plan(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    plan_id: str,
+) -> Option<kloks_blood.agora_contract.AgoraPlan> {
+    for i in 0..store.plans.len() {
+        if store.plans[i].owner_id == owner_id && store.plans[i].id == plan_id {
+            return .Some(kloks_blood.agora_contract.clone_plan(store.plans[i]))
+        }
+    }
+    .None
+}
+
+pub fn mem_list_plans(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    conversation_id: str,
+) -> Vec<kloks_blood.agora_contract.AgoraPlan> {
+    let out: Vec<kloks_blood.agora_contract.AgoraPlan> = Vec.new()
+    for i in 0..store.plans.len() {
+        if store.plans[i].owner_id == owner_id && store.plans[i].conversation_id == conversation_id && !store.plans[i].archived {
+            out.push(kloks_blood.agora_contract.clone_plan(store.plans[i]))
+        }
+    }
+    move out
+}
+
+pub fn mem_update_plan(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.AgoraPlan,
+    expected_revision: u64,
+) -> kloks_blood.agora_contract.AgoraPlan fails { kloks_blood.agora_contract.AgoraError } {
+    for i in 0..store.plans.len() {
+        if store.plans[i].owner_id == row.owner_id && store.plans[i].id == row.id {
+            if store.plans[i].revision != expected_revision {
+                fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "plan revision conflict", true)
+            }
+            let updated = kloks_blood.agora_contract.clone_plan(row)
+            store.plans[i] = kloks_blood.agora_contract.clone_plan(updated)
+            return move updated
+        }
+    }
+    fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "plan not found", false)
+}
+
+pub fn mem_create_plan_board(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.PlanBoard,
+) -> kloks_blood.agora_contract.PlanBoard {
+    let saved = kloks_blood.agora_contract.clone_plan_board(row)
+    if saved.id.trim().len() == 0u64 || saved.id == "pending" {
+        saved.id = mem_next_id(mut store, "brd")
+    }
+    store.boards.push(kloks_blood.agora_contract.clone_plan_board(saved))
+    move saved
+}
+
+pub fn mem_get_plan_board(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    board_id: str,
+) -> Option<kloks_blood.agora_contract.PlanBoard> {
+    for i in 0..store.boards.len() {
+        if store.boards[i].owner_id == owner_id && store.boards[i].id == board_id && !store.boards[i].archived {
+            return .Some(kloks_blood.agora_contract.clone_plan_board(store.boards[i]))
+        }
+    }
+    .None
+}
+
+pub fn mem_list_plan_boards(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    conversation_id: str,
+) -> Vec<kloks_blood.agora_contract.PlanBoard> {
+    let out: Vec<kloks_blood.agora_contract.PlanBoard> = Vec.new()
+    for i in 0..store.boards.len() {
+        if store.boards[i].owner_id == owner_id && store.boards[i].conversation_id == conversation_id && !store.boards[i].archived {
+            out.push(kloks_blood.agora_contract.clone_plan_board(store.boards[i]))
+        }
+    }
+    move out
+}
+
+pub fn mem_save_plan_board(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.PlanBoard,
+    expected_revision: u64,
+) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } {
+    for i in 0..store.boards.len() {
+        if store.boards[i].owner_id == row.owner_id && store.boards[i].id == row.id {
+            if store.boards[i].revision != expected_revision {
+                fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "board revision conflict", true)
+            }
+            let updated = kloks_blood.agora_contract.clone_plan_board(row)
+            store.boards[i] = kloks_blood.agora_contract.clone_plan_board(updated)
+            return move updated
+        }
+    }
+    fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "plan board not found", false)
+}
+
+pub fn mem_delete_plan_board(
+    mut store: InMemoryAgoraStore,
+    owner_id: str,
+    board_id: str,
+    expected_revision: u64,
+) -> () fails { kloks_blood.agora_contract.AgoraError } {
+    for i in 0..store.boards.len() {
+        if store.boards[i].owner_id == owner_id && store.boards[i].id == board_id {
+            if store.boards[i].revision != expected_revision {
+                fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "board revision conflict", true)
+            }
+            store.boards[i].archived = true
+            store.boards[i].revision += 1u64
+            return ()
+        }
+    }
+    fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "plan board not found", false)
+}

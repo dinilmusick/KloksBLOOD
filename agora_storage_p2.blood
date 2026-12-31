@@ -1,0 +1,158 @@
+namespace kloks_blood.agora_storage
+
+// Reference In-Memory Durable-Semantics Store (Part 2):
+// Store container plus conversation and membership persistence methods.
+
+pub struct InMemoryAgoraStore {
+    pub conversations: Vec<kloks_blood.agora_contract.Conversation>
+    pub members: Vec<kloks_blood.agora_contract.ConversationMember>
+    pub messages: Vec<kloks_blood.agora_contract.Message>
+    pub plans: Vec<kloks_blood.agora_contract.AgoraPlan>
+    pub boards: Vec<kloks_blood.agora_contract.PlanBoard>
+    pub artifacts: Vec<kloks_blood.agora_contract.CollaborationArtifact>
+    pub approvals: Vec<kloks_blood.agora_contract.AgoraApproval>
+    pub next_seq: u64
+}
+
+pub fn InMemoryAgoraStore.new() -> InMemoryAgoraStore {
+    InMemoryAgoraStore {
+        conversations: Vec.new()
+        members: Vec.new()
+        messages: Vec.new()
+        plans: Vec.new()
+        boards: Vec.new()
+        artifacts: Vec.new()
+        approvals: Vec.new()
+        next_seq: 1u64
+    }
+}
+
+pub fn mem_next_id(mut store: InMemoryAgoraStore, prefix: str) -> str {
+    let seq = store.next_seq
+    store.next_seq += 1u64
+    "${prefix}_${seq}"
+}
+
+pub fn mem_create_conversation(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.Conversation,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    let saved = kloks_blood.agora_contract.clone_conversation(row)
+    if saved.id.trim().len() == 0u64 || saved.id == "pending" {
+        let prefix = if saved.kind == .Group { "grp" } else { "dm" }
+        saved.id = mem_next_id(mut store, prefix)
+    }
+    store.conversations.push(kloks_blood.agora_contract.clone_conversation(saved))
+    for i in 0..saved.participant_ids.len() {
+        let pid = saved.participant_ids[i].clone()
+        let role = if pid == saved.created_by { "owner" } else { "member" }
+        store.members.push(kloks_blood.agora_contract.ConversationMember {
+            conversation_id: saved.id.clone()
+            owner_id: saved.owner_id.clone()
+            actor_id: pid
+            role: role
+            joined_at_ms: saved.created_at_ms
+            active: true
+        })
+    }
+    move saved
+}
+
+pub fn mem_get_conversation(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    conversation_id: str,
+) -> Option<kloks_blood.agora_contract.Conversation> {
+    for i in 0..store.conversations.len() {
+        if store.conversations[i].owner_id == owner_id && store.conversations[i].id == conversation_id {
+            return .Some(kloks_blood.agora_contract.clone_conversation(store.conversations[i]))
+        }
+    }
+    .None
+}
+
+pub fn mem_list_conversations(
+    store: InMemoryAgoraStore,
+    owner_id: str,
+    actor_id: str,
+    cursor: Option<str>,
+    limit: u64,
+) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Conversation> {
+    let eff_limit = kloks_blood.agora_contract.clamp_page_limit(limit)
+    let start_after = match cursor { .Some(c) => c.clone(), .None => "" }
+    let passed = start_after.len() == 0u64
+    let items: Vec<kloks_blood.agora_contract.Conversation> = Vec.new()
+    let next_cursor: Option<str> = .None
+    for i in 0..store.conversations.len() {
+        if store.conversations[i].owner_id != owner_id
+            || !kloks_blood.agora_contract.str_vec_contains(store.conversations[i].participant_ids, actor_id)
+        {
+            continue
+        }
+        if !passed {
+            if store.conversations[i].id == start_after { passed = true }
+            continue
+        }
+        if items.len() < eff_limit {
+            items.push(kloks_blood.agora_contract.clone_conversation(store.conversations[i]))
+        } else {
+            next_cursor = .Some(items[items.len() - 1u64].id.clone())
+            break
+        }
+    }
+    kloks_blood.agora_contract.AgoraPage { items: move items, next_cursor: next_cursor }
+}
+
+pub fn mem_update_conversation(
+    mut store: InMemoryAgoraStore,
+    row: kloks_blood.agora_contract.Conversation,
+    expected_revision: u64,
+) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError } {
+    for i in 0..store.conversations.len() {
+        if store.conversations[i].owner_id == row.owner_id && store.conversations[i].id == row.id {
+            if store.conversations[i].revision != expected_revision {
+                fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "conversation revision conflict", true)
+            }
+            let updated = kloks_blood.agora_contract.clone_conversation(row)
+            store.conversations[i] = kloks_blood.agora_contract.clone_conversation(updated)
+            return move updated
+        }
+    }
+    fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "conversation not found", false)
+}
+
+pub fn mem_add_member(mut store: InMemoryAgoraStore, member: kloks_blood.agora_contract.ConversationMember) -> () {
+    for i in 0..store.members.len() {
+        if store.members[i].owner_id == member.owner_id
+            && store.members[i].conversation_id == member.conversation_id
+            && store.members[i].actor_id == member.actor_id
+        {
+            store.members[i] = kloks_blood.agora_contract.clone_member(member)
+            return ()
+        }
+    }
+    store.members.push(kloks_blood.agora_contract.clone_member(member))
+    ()
+}
+
+pub fn mem_remove_member(mut store: InMemoryAgoraStore, owner_id: str, conversation_id: str, actor_id: str) -> () {
+    for i in 0..store.members.len() {
+        if store.members[i].owner_id == owner_id
+            && store.members[i].conversation_id == conversation_id
+            && store.members[i].actor_id == actor_id
+        {
+            store.members[i].active = false
+        }
+    }
+    ()
+}
+
+pub fn mem_list_members(store: InMemoryAgoraStore, owner_id: str, conversation_id: str) -> Vec<kloks_blood.agora_contract.ConversationMember> {
+    let out: Vec<kloks_blood.agora_contract.ConversationMember> = Vec.new()
+    for i in 0..store.members.len() {
+        if store.members[i].owner_id == owner_id && store.members[i].conversation_id == conversation_id && store.members[i].active {
+            out.push(kloks_blood.agora_contract.clone_member(store.members[i]))
+        }
+    }
+    move out
+}
