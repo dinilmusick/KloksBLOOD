@@ -1,0 +1,162 @@
+namespace kloks_blood.acorn
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8
+}
+
+priv fn is_ident_part(b: u8) -> bool {
+    is_ident_start(b) || is_digit(b)
+}
+
+priv fn keyword_kind(word: str) -> AcornTokenKind {
+    if word == "let" { return .KwLet }
+    if word == "const" { return .KwConst }
+    if word == "var" { return .KwVar }
+    if word == "if" { return .KwIf }
+    if word == "else" { return .KwElse }
+    if word == "while" { return .KwWhile }
+    if word == "return" { return .KwReturn }
+    if word == "true" { return .KwTrue }
+    if word == "false" { return .KwFalse }
+    if word == "null" { return .KwNull }
+    if word == "undefined" { return .KwUndefined }
+    .Ident
+}
+
+priv fn lex_string(src: str, start: u64) -> (AcornToken, u64) fails { AcornError } {
+    let quote = src.byte(start)
+    let i = start + 1u64
+    let out = ""
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == quote {
+            return (AcornToken { kind: .StringLit, text: out, position: start }, i + 1u64)
+        }
+        if b == 92u8 {
+            i = i + 1u64
+            if i >= src.len() { fail AcornError.new(.LexError, "Unterminated escape in string", start) }
+            let esc = src.byte(i)
+            if esc == 110u8 { out.push("\n") }
+            else if esc == 116u8 { out.push("\t") }
+            else { out.push_char(std.text.Char(esc.to_u32())) }
+        } else {
+            out.push_char(std.text.Char(b.to_u32()))
+        }
+        i = i + 1u64
+    }
+    fail AcornError.new(.LexError, "Unterminated string literal", start)
+}
+
+priv fn lex_number(src: str, start: u64) -> (AcornToken, u64) {
+    let i = start
+    let out = ""
+    let saw_dot = false
+    while i < src.len() {
+        let b = src.byte(i)
+        if is_digit(b) {
+            out.push_char(std.text.Char(b.to_u32()))
+            i = i + 1u64
+        } else if b == 46u8 && !saw_dot {
+            saw_dot = true
+            out.push(".")
+            i = i + 1u64
+        } else {
+            break
+        }
+    }
+    (AcornToken { kind: .NumberLit, text: out, position: start }, i)
+}
+
+priv fn lex_ident(src: str, start: u64) -> (AcornToken, u64) {
+    let i = start
+    let out = ""
+    while i < src.len() && is_ident_part(src.byte(i)) {
+        out.push_char(std.text.Char(src.byte(i).to_u32()))
+        i = i + 1u64
+    }
+    let k = keyword_kind(out)
+    (AcornToken { kind: k, text: out, position: start }, i)
+}
+
+priv fn lex_two_char_op(src: str, i: u64, b: u8) -> Option<(AcornToken, u64)> {
+    let has_next = i + 1u64 < src.len()
+    let n = if has_next { src.byte(i + 1u64) } else { 0u8 }
+    let has_third = i + 2u64 < src.len()
+    let t = if has_third { src.byte(i + 2u64) } else { 0u8 }
+    if b == 61u8 && n == 61u8 {
+        let step = if t == 61u8 { 3u64 } else { 2u64 }
+        return .Some((AcornToken { kind: .EqEq, text: "==", position: i }, i + step))
+    }
+    if b == 33u8 && n == 61u8 {
+        let step = if t == 61u8 { 3u64 } else { 2u64 }
+        return .Some((AcornToken { kind: .BangEq, text: "!=", position: i }, i + step))
+    }
+    if b == 60u8 && n == 61u8 { return .Some((AcornToken { kind: .LtEq, text: "<=", position: i }, i + 2u64)) }
+    if b == 62u8 && n == 61u8 { return .Some((AcornToken { kind: .GtEq, text: ">=", position: i }, i + 2u64)) }
+    if b == 38u8 && n == 38u8 { return .Some((AcornToken { kind: .AndAnd, text: "&&", position: i }, i + 2u64)) }
+    if b == 124u8 && n == 124u8 { return .Some((AcornToken { kind: .OrOr, text: "||", position: i }, i + 2u64)) }
+    .None
+}
+
+priv fn lex_single_punct(b: u8, pos: u64) -> Option<AcornToken> {
+    if b == 43u8 { return .Some(AcornToken { kind: .Plus, text: "+", position: pos }) }
+    if b == 45u8 { return .Some(AcornToken { kind: .Minus, text: "-", position: pos }) }
+    if b == 42u8 { return .Some(AcornToken { kind: .Star, text: "*", position: pos }) }
+    if b == 47u8 { return .Some(AcornToken { kind: .Slash, text: "/", position: pos }) }
+    if b == 37u8 { return .Some(AcornToken { kind: .Percent, text: "%", position: pos }) }
+    if b == 61u8 { return .Some(AcornToken { kind: .Eq, text: "=", position: pos }) }
+    if b == 60u8 { return .Some(AcornToken { kind: .Lt, text: "<", position: pos }) }
+    if b == 62u8 { return .Some(AcornToken { kind: .Gt, text: ">", position: pos }) }
+    if b == 33u8 { return .Some(AcornToken { kind: .Bang, text: "!", position: pos }) }
+    if b == 40u8 { return .Some(AcornToken { kind: .LParen, text: "(", position: pos }) }
+    if b == 41u8 { return .Some(AcornToken { kind: .RParen, text: ")", position: pos }) }
+    if b == 123u8 { return .Some(AcornToken { kind: .LBrace, text: "{", position: pos }) }
+    if b == 125u8 { return .Some(AcornToken { kind: .RBrace, text: "}", position: pos }) }
+    if b == 59u8 { return .Some(AcornToken { kind: .Semicolon, text: ";", position: pos }) }
+    if b == 44u8 { return .Some(AcornToken { kind: .Comma, text: ",", position: pos }) }
+    if b == 46u8 { return .Some(AcornToken { kind: .Dot, text: ".", position: pos }) }
+    .None
+}
+
+pub fn tokenize_js(src: str) -> Vec<AcornToken> fails { AcornError } {
+    let out: Vec<AcornToken> = Vec.new()
+    let i = 0u64
+    while i < src.len() {
+        let b = src.byte(i)
+        if is_ws(b) {
+            i = i + 1u64
+        } else if b == 47u8 && i + 1u64 < src.len() && src.byte(i + 1u64) == 47u8 {
+            while i < src.len() && src.byte(i) != 10u8 { i = i + 1u64 }
+        } else if b == 34u8 || b == 39u8 {
+            let (tok, next_i) = lex_string(src, i)?
+            out.push(tok)
+            i = next_i
+        } else if is_digit(b) {
+            let (tok, next_i) = lex_number(src, i)
+            out.push(tok)
+            i = next_i
+        } else if is_ident_start(b) {
+            let (tok, next_i) = lex_ident(src, i)
+            out.push(tok)
+            i = next_i
+        } else {
+            match lex_two_char_op(src, i, b) {
+                .Some((tok, next_i)) => { out.push(tok); i = next_i }
+                .None => match lex_single_punct(b, i) {
+                    .Some(tok) => { out.push(tok); i = i + 1u64 }
+                    .None => fail AcornError.new(.LexError, "Unexpected character at position ${i}", i)
+                }
+            }
+        }
+    }
+    out.push(AcornToken { kind: .Eof, text: "", position: src.len() })
+    move out
+}
