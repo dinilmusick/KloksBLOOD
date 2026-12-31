@@ -1,0 +1,88 @@
+namespace kloks_blood.karma_server_runtime
+
+pub struct KarmaEngineServerHandler<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+> {
+    pub engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PK, PC, D>
+    pub now_ms: u64
+    pub execute_immediately: bool
+}
+
+pub fn KarmaEngineServerHandler.new<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    move engine: kloks_blood.karma_engine.KarmaEngine<S, PS, PK, PC, D>,
+    now_ms: u64,
+    execute_immediately: bool,
+) -> KarmaEngineServerHandler<S, PS, PK, PC, D> {
+    KarmaEngineServerHandler { engine: engine, now_ms: now_ms, execute_immediately: execute_immediately }
+}
+
+pub fn KarmaEngineServerHandler.advance_clock<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut handler: KarmaEngineServerHandler<S, PS, PK, PC, D>,
+    now_ms: u64,
+) -> () {
+    handler.now_ms = now_ms
+    ()
+}
+
+pub fn KarmaEngineServerHandler.recover_stale<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut handler: KarmaEngineServerHandler<S, PS, PK, PC, D>,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.karma_contract.KarmaEngineError } {
+    handler.now_ms = now_ms
+    handler.engine.recover_stale_workers(now_ms)?
+}
+
+impl<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+> kloks_blood.karma_client_server.KarmaServerHandler for KarmaEngineServerHandler<S, PS, PK, PC, D> {
+    fn submit(
+        mut handler: Self,
+        submission: kloks_blood.karma_contract.WorkloadSubmission,
+        target_candidate_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        handler.engine.submit_pinned_workload(submission, target_candidate_id, handler.now_ms)?
+    }
+
+    fn get(
+        handler: Self,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        handler.engine.get_execution(execution_id, owner_id)?
+    }
+
+    fn cancel(
+        mut handler: Self,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        handler.engine.cancel_execution(execution_id, owner_id, reason, handler.now_ms)?
+    }
+}
