@@ -1,9 +1,11 @@
 namespace kloks_blood.gaia_contract
 
-// Gaia is the logical workspace and filesystem service.
-// Storage backends are selectable per workspace: direct provider storage or Hydra.
-// Gaia owns workspace semantics and file operations, never provider credentials,
-// provider-specific HTTP, Hydra replication engines, or compute execution.
+// Gaia (`gaia.v1`) — Standalone Workspace and Filesystem Service Contract.
+// Storage backends are selectable per workspace: DirectProvider or HydraManaged.
+// Gaia owns workspace semantics, local working areas, and filesystem operations,
+// never permanent credentials, provider HTTP, Hydra replication, or compute.
+
+pub const GAIA_CONTRACT_VERSION: str = "gaia.v1"
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum GaiaErrorCode {
@@ -64,6 +66,31 @@ pub enum GaiaSyncPolicy {
     Scheduled
 }
 
+@derive(Copy, Eq, Show, std.Json)
+pub enum GaiaConflictStrategy {
+    PrimaryWins
+    BackupWins
+    NewestWins
+    FailOnConflict
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GaiaSyncFileAction {
+    Uploaded
+    Downloaded
+    Deleted
+    UpToDate
+    ConflictResolved
+    Failed
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GaiaCloneStatus {
+    Connected
+    Synced
+    Error
+}
+
 @derive(Show, std.Json)
 pub struct GaiaStorageSelection {
     pub mode: GaiaStorageMode
@@ -117,122 +144,17 @@ pub struct GaiaWorkspaceCreateInput {
 }
 
 @derive(Show, std.Json)
-pub struct GaiaWorkspaceMutation {
-    pub workspace: GaiaWorkspace
-    pub created: bool
-}
-
-@derive(Show, std.Json)
-pub struct GaiaSyncResult {
-    pub workspace_id: str
-    pub storage_mode: GaiaStorageMode
-    pub files_considered: u64
-    pub files_transferred: u64
-    pub conflicts: u64
-    pub completed_ms: u64
-    pub success: bool
-}
-
-@derive(Show, std.Json)
-pub struct GaiaStorageOperationContext {
+pub struct GaiaWorkspaceUpdateInput {
     pub owner_id: str
     pub workspace_id: str
-    pub account_ref: Option<str>
+    pub name: Option<str>
+    pub sync_policy: Option<GaiaSyncPolicy>
+    pub expires_at_ms: Option<u64>
     pub now_ms: u64
 }
 
-// Provider-neutral direct storage port. Implementations adapt provider services
-// (Google Drive, Backblaze B2, and future providers) and obtain grants via Pandora.
-pub trait GaiaDirectStoragePort {
-    fn list(
-        port: Self,
-        context: GaiaStorageOperationContext,
-        resource_ref: str,
-        path: str,
-    ) -> Vec<GaiaFileEntry> fails { GaiaErrorCode }
-
-    fn read(
-        port: Self,
-        context: GaiaStorageOperationContext,
-        resource_ref: str,
-        path: str,
-    ) -> Vec<u8> fails { GaiaErrorCode }
-
-    fn write(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        resource_ref: str,
-        path: str,
-        content: Vec<u8>,
-        content_type: Option<str>,
-    ) -> GaiaFileEntry fails { GaiaErrorCode }
-
-    fn delete(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        resource_ref: str,
-        path: str,
-    ) -> bool fails { GaiaErrorCode }
-
-    fn mkdir(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        resource_ref: str,
-        path: str,
-    ) -> bool fails { GaiaErrorCode }
-}
-
-// Hydra-managed storage port. Gaia delegates durability, Head/Shard layout,
-// replication, integrity, backup and recovery to Hydra; Gaia retains workspace
-// identity, logical paths and filesystem semantics.
-pub trait GaiaHydraStoragePort {
-    fn create_workspace_folder(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        name: str,
-        parent_folder_id: Option<str>,
-    ) -> str fails { GaiaErrorCode }
-
-    fn list(
-        port: Self,
-        context: GaiaStorageOperationContext,
-        hydra_folder_id: str,
-        path: str,
-    ) -> Vec<GaiaFileEntry> fails { GaiaErrorCode }
-
-    fn read(
-        port: Self,
-        context: GaiaStorageOperationContext,
-        hydra_folder_id: str,
-        path: str,
-    ) -> Vec<u8> fails { GaiaErrorCode }
-
-    fn write(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        hydra_folder_id: str,
-        path: str,
-        content: Vec<u8>,
-        content_type: Option<str>,
-    ) -> GaiaFileEntry fails { GaiaErrorCode }
-
-    fn delete(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        hydra_folder_id: str,
-        path: str,
-    ) -> bool fails { GaiaErrorCode }
-
-    fn mkdir(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        hydra_folder_id: str,
-        path: str,
-    ) -> bool fails { GaiaErrorCode }
-
-    fn sync(
-        mut port: Self,
-        context: GaiaStorageOperationContext,
-        hydra_folder_id: str,
-    ) -> GaiaSyncResult fails { GaiaErrorCode }
+@derive(Show, std.Json)
+pub struct GaiaWorkspaceMutation {
+    pub workspace: GaiaWorkspace
+    pub created: bool
 }
