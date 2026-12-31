@@ -67,7 +67,7 @@ pub fn KarmaServer.new<H: KarmaServerHandler>(
             false,
         )
     }
-    KarmaServer { shard: shard, handler: handler }
+    KarmaServer { shard: shard.clone(), handler: handler }
 }
 
 pub fn KarmaServer.submit<H: KarmaServerHandler>(
@@ -103,7 +103,7 @@ pub fn KarmaServer.submit<H: KarmaServerHandler>(
             false,
         )
     }
-    server.handler.submit(request.submission, request.target_candidate_id)
+    server.handler.submit(request.submission, request.target_candidate_id)?
 }
 
 pub fn KarmaServer.get<H: KarmaServerHandler>(
@@ -111,7 +111,7 @@ pub fn KarmaServer.get<H: KarmaServerHandler>(
     execution_id: str,
     owner_id: str,
 ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
-    server.handler.get(execution_id, owner_id)
+    server.handler.get(execution_id, owner_id)?
 }
 
 pub fn KarmaServer.cancel<H: KarmaServerHandler>(
@@ -120,7 +120,7 @@ pub fn KarmaServer.cancel<H: KarmaServerHandler>(
     owner_id: str,
     reason: str,
 ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
-    server.handler.cancel(execution_id, owner_id, reason)
+    server.handler.cancel(execution_id, owner_id, reason)?
 }
 
 // One installed Karma service may expose its own site and consume other sites.
