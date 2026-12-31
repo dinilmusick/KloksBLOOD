@@ -36,7 +36,7 @@ pub fn GaiaService.add_clone_destination<
     }
     let dest = kloks_blood.gaia_contract.GaiaCloneDestination {
         clone_id: clone_id.clone(), workspace_id: workspace_id.clone(), owner_id: owner_id.clone(),
-        label: label.clone(), provider_family: provider_family, account_ref: account_ref.clone(),
+        label: label.clone(), provider_family: provider_family.clone(), account_ref: account_ref.clone(),
         resource_ref: resource_ref.clone(), status: .Connected, created_ms: now_ms,
         last_synced_ms: .None, files_synced: 0u64
     }
@@ -89,7 +89,7 @@ priv fn replicate_to_single_clone<
             .Ok(p) => p
             .Err(err) => return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
                 clone_id: dest.clone_id.clone(), label: dest.label.clone(),
-                provider_family: dest.provider_family, files_synced: copied,
+                provider_family: dest.provider_family.clone(), files_synced: copied,
                 status: .Error, error: .Some(err.message)
             }
         }
@@ -101,7 +101,7 @@ priv fn replicate_to_single_clone<
         if wres is .Err(_) {
             return kloks_blood.gaia_contract.GaiaCloneDestinationResult {
                 clone_id: dest.clone_id.clone(), label: dest.label.clone(),
-                provider_family: dest.provider_family, files_synced: copied,
+                provider_family: dest.provider_family.clone(), files_synced: copied,
                 status: .Error, error: .Some("Clone replication failed on destination '${dest.label}'")
             }
         }
@@ -109,7 +109,7 @@ priv fn replicate_to_single_clone<
     }
     kloks_blood.gaia_contract.GaiaCloneDestinationResult {
         clone_id: dest.clone_id.clone(), label: dest.label.clone(),
-        provider_family: dest.provider_family, files_synced: copied, status: .Synced, error: .None
+        provider_family: dest.provider_family.clone(), files_synced: copied, status: .Synced, error: .None
     }
 }
 
