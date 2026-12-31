@@ -63,9 +63,10 @@ pub fn verify_pandora_direct_grant<P: kloks_blood.provider_contract.PandoraCrede
         account_id: .None
         requested_scopes: move scopes
     }
-    let grant = match pandora.resolve_grant(cred_ref, now_ms) {
-        .Ok(g) => g
-        .Err(err) => {
+    let grant = try {
+        pandora.resolve_grant(cred_ref, now_ms)?
+    } catch {
+        err => {
             if err.kind == .AuthExpired || err.kind == .CredentialRevoked || err.kind == .PermissionDenied {
                 fail .OwnerAccessDenied
             }
@@ -90,7 +91,7 @@ pub struct GaiaDirectProviderPort<P: kloks_blood.provider_contract.PandoraCreden
 
 pub fn GaiaDirectProviderPort.new<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
     family: kloks_blood.gaia_contract.GaiaProviderFamily,
-    pandora: P,
+    move pandora: P,
 ) -> GaiaDirectProviderPort<P> {
     GaiaDirectProviderPort {
         family: family.clone()
@@ -104,13 +105,13 @@ pub fn GaiaDirectProviderPort.new<P: kloks_blood.provider_contract.PandoraCreden
 }
 
 pub fn GaiaDirectProviderPort.google_drive<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
-    pandora: P,
+    move pandora: P,
 ) -> GaiaDirectProviderPort<P> {
     GaiaDirectProviderPort.new(.GoogleDrive, move pandora)
 }
 
 pub fn GaiaDirectProviderPort.backblaze_b2<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
-    pandora: P,
+    move pandora: P,
 ) -> GaiaDirectProviderPort<P> {
     GaiaDirectProviderPort.new(.BackblazeB2, move pandora)
 }
