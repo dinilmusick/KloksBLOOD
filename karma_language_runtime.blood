@@ -1,0 +1,183 @@
+namespace kloks_blood.karma_language_runtime
+
+// Pluggable language execution engines for Karma Servers.
+// AcornLanguageEngine executes JavaScript via kloks_blood.acorn.AcornService;
+// future engines (Python, Blood, etc.) implement KarmaLanguageEngine identically.
+
+@derive(Show, std.Json)
+pub struct KarmaLanguageOutput {
+    pub exit_code: i64
+    pub output_summary: str
+    pub logs: Vec<str>
+}
+
+pub trait KarmaLanguageEngine {
+    fn language_id(engine: Self) -> str
+
+    fn execute_script(
+        mut engine: Self,
+        execution_id: str,
+        source: str,
+        env_vars: Vec<kloks_blood.karma.KarmaEnvVar>,
+    ) -> KarmaLanguageOutput fails { kloks_blood.karma_contract.KarmaEngineError }
+}
+
+@derive(Copy, Show)
+pub struct AcornLanguageEngine {
+    pub service: kloks_blood.acorn.AcornService
+    pub max_steps: u64
+}
+
+pub fn AcornLanguageEngine.new() -> AcornLanguageEngine {
+    AcornLanguageEngine {
+        service: kloks_blood.acorn.AcornService.new()
+        max_steps: kloks_blood.acorn.ACORN_DEFAULT_MAX_STEPS
+    }
+}
+
+impl KarmaLanguageEngine for AcornLanguageEngine {
+    fn language_id(engine: Self) -> str {
+        let _ = engine.max_steps
+        kloks_blood.acorn.ACORN_LANGUAGE_ID
+    }
+
+    fn execute_script(
+        mut engine: Self,
+        execution_id: str,
+        source: str,
+        env_vars: Vec<kloks_blood.karma.KarmaEnvVar>,
+    ) -> KarmaLanguageOutput fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let bindings: Vec<kloks_blood.acorn.AcornBinding> = Vec.new()
+        for i in 0..env_vars.len() {
+            bindings.push(kloks_blood.acorn.AcornBinding {
+                name: env_vars[i].key.clone()
+                value: .StringVal(env_vars[i].value.clone())
+                is_const: true
+            })
+        }
+        let req = kloks_blood.acorn.AcornExecutionRequest {
+            script_id: execution_id.clone(), source: source.clone(), bindings: bindings, max_steps: engine.max_steps,
+        }
+        let res = try {
+            engine.service.execute(req)?
+        } catch {
+            err => fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .ExecutionFailure,
+                "Acorn JS execution failed (${err.kind}): ${err.message}",
+                false,
+            )
+        }
+        KarmaLanguageOutput {
+            exit_code: 0i64
+            output_summary: res.output_text
+            logs: res.logs
+        }
+    }
+}
+
+pub struct LanguageEngineServerHandler<E: KarmaLanguageEngine> {
+    pub engine: E
+    pub provider_name: str
+    pub account_alias: str
+    pub adapter_id: str
+    pub next_seq: u64
+    pub executions: Vec<kloks_blood.karma_contract.KarmaExecutionResult>
+    pub owners: Vec<str>
+}
+
+pub fn LanguageEngineServerHandler.new<E: KarmaLanguageEngine>(
+    move engine: E,
+    provider_name: str,
+    account_alias: str,
+    adapter_id: str,
+) -> LanguageEngineServerHandler<E> {
+    LanguageEngineServerHandler {
+        engine: move engine, provider_name: provider_name.clone(), account_alias: account_alias.clone(),
+        adapter_id: adapter_id.clone(), next_seq: 1u64, executions: Vec.new(), owners: Vec.new(),
+    }
+}
+
+priv fn build_karma_logs(exec_id: str, lines: Vec<str>, ts_ms: u64) -> Vec<kloks_blood.karma_contract.KarmaLogEntry> {
+    let out: Vec<kloks_blood.karma_contract.KarmaLogEntry> = Vec.new()
+    for i in 0..lines.len() {
+        out.push(kloks_blood.karma_contract.KarmaLogEntry {
+            execution_id: exec_id.clone(), seq: i + 1u64, timestamp_ms: ts_ms,
+            level: .Info, stream: "stdout", message: lines[i].clone(),
+        })
+    }
+    move out
+}
+
+impl<E: KarmaLanguageEngine> kloks_blood.karma_client_server.KarmaServerHandler for LanguageEngineServerHandler<E> {
+    fn submit(
+        mut handler: Self,
+        submission: kloks_blood.karma_contract.WorkloadSubmission,
+        target_candidate_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let want = kloks_blood.karma_contract.normalize_language_id(submission.runtime)
+        let cap = kloks_blood.karma_contract.normalize_language_id(handler.engine.language_id())
+        if want != cap {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .InvalidWorkload,
+                "Language engine '${cap}' cannot execute runtime '${submission.runtime}'",
+                false,
+            )
+        }
+        let source = match submission.source_code {
+            .Some(src) => src
+            .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .InvalidWorkload, "Script workload requires source_code", false,
+            )
+        }
+        let seq = handler.next_seq
+        handler.next_seq = handler.next_seq + 1u64
+        let exec_id = "kexec-${cap}-${seq}"
+        let out = handler.engine.execute_script(exec_id, source, submission.env_vars)?
+        let ts = 1000u64 + seq
+        let res = kloks_blood.karma_contract.KarmaExecutionResult {
+            execution_id: exec_id.clone()
+            accepted: true
+            status: .Succeeded
+            routing: kloks_blood.karma_contract.KarmaRoutingRecord {
+                decision_id: "grav-${exec_id}", candidate_id: target_candidate_id.clone(),
+                provider: handler.provider_name.clone(), account_alias: handler.account_alias.clone(),
+                profile_id: "lang:${cap}", adapter_id: handler.adapter_id.clone(),
+                adapter_family: .CloudSandbox, gravity_score: 0.95f64,
+                admitted_candidates: 1u64, filtered_candidates: 0u64, routing_mode: "language-engine",
+            }
+            provider_ref: .None, exit_code: .Some(out.exit_code), output_summary: .Some(out.output_summary)
+            output_refs: Vec.new(), logs: build_karma_logs(exec_id, out.logs, ts), artifacts: Vec.new()
+            attempt_count: 1u64, error_code: .None, error_message: .None
+            created_at_ms: ts, updated_at_ms: ts, completed_at_ms: .Some(ts)
+        }
+        handler.executions.push(res.clone())
+        handler.owners.push(submission.auth.owner_id.clone())
+        res
+    }
+
+    fn get(
+        handler: Self,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        for i in 0..handler.executions.len() {
+            if handler.executions[i].execution_id == execution_id {
+                if handler.owners[i] != owner_id {
+                    fail kloks_blood.karma_contract.KarmaEngineError.new(.OwnerAccessDenied, "Owner mismatch", false)
+                }
+                return handler.executions[i].clone()
+            }
+        }
+        fail kloks_blood.karma_contract.KarmaEngineError.new(.ExecutionNotFound, "Execution ${execution_id} not found", false)
+    }
+
+    fn cancel(
+        mut handler: Self,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = reason
+        handler.get(execution_id, owner_id)?
+    }
+}
