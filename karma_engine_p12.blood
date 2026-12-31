@@ -1,0 +1,129 @@
+namespace kloks_blood.karma_engine
+
+// Pinned candidate submission for KarmaServer: validates caller, Pandora auth,
+// workload, and idempotency, then executes the exact Gravity-selected candidate
+// unchanged without performing a second global placement decision.
+priv fn find_pinned_candidate(
+    resources: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+    candidate_id: str,
+) -> Option<kloks_blood.karma_contract.KarmaResourceCandidate> {
+    for i in 0..resources.len() {
+        if resources[i].candidate_id == candidate_id {
+            return .Some(resources[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn collect_pinned_scopes(
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+) -> Vec<str> {
+    let scopes: Vec<str> = Vec.new()
+    for i in 0..sub.required_provider_scopes.len() {
+        scopes.push(sub.required_provider_scopes[i].clone())
+    }
+    for i in 0..sub.secret_refs.len() {
+        if sub.secret_refs[i].required_scope is .Some(sc) {
+            if !str_vec_contains(scopes, sc) {
+                scopes.push(sc.clone())
+            }
+        }
+    }
+    move scopes
+}
+
+pub fn KarmaEngine.submit_pinned_workload<
+    S: kloks_blood.karma_storage.KarmaStore,
+    PS: kloks_blood.pandora_storage.PandoraStore,
+    PK: kloks_blood.pandora_storage.KeyManagementService,
+    PC: kloks_blood.pandora_storage.VaultCipher,
+    D: kloks_blood.karma_adapters.KarmaProviderDispatcher,
+>(
+    mut engine: KarmaEngine<S, PS, PK, PC, D>,
+    sub: kloks_blood.karma_contract.WorkloadSubmission,
+    target_candidate_id: str,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    kloks_blood.karma_contract.validate_workload_submission(sub)?
+    let effective_timeout_ms = if sub.timeout_ms == 0u64 {
+        kloks_blood.karma_contract.KARMA_DEFAULT_TIMEOUT_MS
+    } else {
+        sub.timeout_ms
+    }
+    authenticate_caller(engine, sub, effective_timeout_ms)?
+    if sub.idempotency_key is .Some(ikey) {
+        if engine.store.find_by_idempotency(sub.auth.owner_id, ikey)? is .Some(existing) {
+            return build_result(engine, existing)?
+        }
+    }
+    let chosen = match find_pinned_candidate(engine.resources, target_candidate_id) {
+        .Some(c) => c
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "Pinned candidate ${target_candidate_id} is not registered on this Karma Engine",
+            false,
+        )
+    }
+    if !resource_is_compatible(chosen, sub) || !engine.dispatcher.supports_provider(chosen.provider) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource,
+            "Pinned candidate ${target_candidate_id} is incompatible or unavailable",
+            true,
+        )
+    }
+    let picked = kloks_blood.gravity.MagniScoredItem {
+        id: chosen.candidate_id.clone()
+        score: chosen.reliability_score
+    }
+    let scored: Vec<kloks_blood.gravity.MagniScoredItem> = Vec.new()
+    scored.push(picked.clone())
+    let admitted: Vec<kloks_blood.gravity.MagniScoredItem> = Vec.new()
+    admitted.push(picked.clone())
+    let grav_res = kloks_blood.gravity.GravityRouteResult {
+        scoring: kloks_blood.gravity.MagniBatchResult {
+            scored: move scored
+            admitted: move admitted
+            filtered_out: Vec.new()
+        }
+        routing: kloks_blood.gravity.YangZSelectionResult {
+            mode: .HighestScore
+            selected: .Some(picked.clone())
+            probabilities: Vec.new()
+            round_robin_index: .None
+        }
+    }
+    let exec_id = next_id(mut engine, "krm")
+    let decision_id = next_id(mut engine, "grav")
+    let pandora_provider = kloks_blood.karma_adapters.normalize_canonical_provider(chosen.provider)
+    let access_req = kloks_blood.pandora_contract.AccountAccessRequest {
+        auth: kloks_blood.pandora_contract.ServiceAuthContext {
+            service_id: engine.karma_service_id.clone()
+            owner_id: sub.auth.owner_id.clone()
+            auth_token: engine.karma_pandora_token.clone()
+        }
+        provider_id: pandora_provider
+        selection: kloks_blood.pandora_contract.AccountSelectionCriteria.by_alias(chosen.account_alias)
+        purpose: "karma.execute:${exec_id}"
+        required_scopes: collect_pinned_scopes(sub)
+        requested_ttl_ms: effective_timeout_ms + 60000u64
+        idempotency_key: .Some("karma-grant-${exec_id}")
+    }
+    let access_res = try {
+        engine.pandora.request_account_access(access_req, now_ms)?
+    } catch {
+        pe => fail map_pandora_error(chosen.provider, pe)
+    }
+    let grant = match access_res.grant {
+        .Some(g) => g
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.with_provider(
+            .UnauthorizedCaller,
+            "Pandora denied account access for execution",
+            false,
+            chosen.provider,
+            match access_res.denial_reason { .Some(r) => r, .None => "denied" },
+        )
+    }
+    persist_and_dispatch_execution(
+        mut engine, sub, exec_id, move decision_id, chosen, picked, grav_res, effective_timeout_ms, grant, now_ms,
+    )?
+}
