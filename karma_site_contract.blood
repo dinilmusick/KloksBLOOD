@@ -2,7 +2,7 @@ namespace kloks_blood.karma_contract
 
 // A Karma compute shard represents a compute site. A site exposes a Karma
 // Server; execution workers remain an internal server-side implementation detail.
-pub const KARMA_SERVER_CONTRACT_VERSION: str = "karma.server.v1"
+pub const KARMA_SERVER_CONTRACT_VERSION: str = "karma.server.v2"
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum KarmaServerStatus {
@@ -17,6 +17,31 @@ pub fn KarmaServerStatus.accepts_workload(status: KarmaServerStatus) -> bool {
     status == .Ready
 }
 
+priv fn ascii_lower_str(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65u32 && c <= 90u32 { out.push_char(std.text.Char(c + 32u32)) } else { out.push_char(c) }
+    }
+    out
+}
+
+pub fn normalize_language_id(raw: str) -> str {
+    let lower = ascii_lower_str(raw.trim())
+    if lower == "js" || lower == "javascript" || lower == "node" || lower == "nodejs" || lower == "acorn" {
+        return "javascript"
+    }
+    if lower == "py" || lower == "python" || lower == "python3" {
+        return "python"
+    }
+    if lower == "blood" || lower == "blood-techne-worker" {
+        return "blood"
+    }
+    if lower == "ts" || lower == "typescript" {
+        return "typescript"
+    }
+    lower
+}
+
 @derive(Show, std.Json)
 pub struct KarmaServerDescriptor {
     pub server_id: str
@@ -27,6 +52,8 @@ pub struct KarmaServerDescriptor {
     pub site_kind: str
     pub provider_id: Option<str>
     pub account_alias: Option<str>
+    // Primary capability advertised to Karma Clients: languages/runtimes this server executes.
+    pub supported_languages: Vec<str>
     pub supported_families: Vec<kloks_blood.karma.KarmaAdapterFamily>
     pub supported_providers: Vec<str>
     pub supported_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>
@@ -34,6 +61,18 @@ pub struct KarmaServerDescriptor {
     pub active_jobs: u64
     pub status: KarmaServerStatus
     pub last_heartbeat_at_ms: u64
+}
+
+pub fn KarmaServerDescriptor.supports_language(desc: KarmaServerDescriptor, runtime: str) -> bool {
+    let want = normalize_language_id(runtime)
+    if want.is_empty() { return false }
+    for i in 0..desc.supported_languages.len() {
+        let lang = normalize_language_id(desc.supported_languages[i])
+        if lang == want || lang == "*" {
+            return true
+        }
+    }
+    false
 }
 
 @derive(Show, std.Json)
