@@ -76,7 +76,7 @@ pub fn KarmaClient.submit<T: KarmaClientTransport>(
         )
     }
     let request_id = match submission.idempotency_key {
-        .Some(key) => key
+        .Some(key) => key.clone()
         .None => "karma-request"
     }
     let request = kloks_blood.karma_contract.KarmaServerRequest {
