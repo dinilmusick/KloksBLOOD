@@ -1,0 +1,103 @@
+namespace kloks_blood.acorn
+
+priv fn eval_unary(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let tok = vm_peek(vm)
+    if tok.kind == .Minus {
+        let _ = vm_advance(mut vm)
+        let v = eval_unary(mut vm)?
+        return .NumberVal(0.0f64 - v.to_number())
+    }
+    if tok.kind == .Bang {
+        let _ = vm_advance(mut vm)
+        let v = eval_unary(mut vm)?
+        return .BoolVal(!v.is_truthy())
+    }
+    eval_primary(mut vm)?
+}
+
+priv fn eval_mul(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let left = eval_unary(mut vm)?
+    while vm_peek(vm).kind == .Star || vm_peek(vm).kind == .Slash || vm_peek(vm).kind == .Percent {
+        let op = vm_advance(mut vm)
+        let right = eval_unary(mut vm)?
+        let a = left.to_number()
+        let b = right.to_number()
+        if op.kind == .Star {
+            left = .NumberVal(a * b)
+        } else if op.kind == .Slash {
+            if b == 0.0f64 { fail AcornError.new(.DivisionByZero, "Division by zero", op.position) }
+            left = .NumberVal(a / b)
+        } else {
+            if b == 0.0f64 { fail AcornError.new(.DivisionByZero, "Modulo by zero", op.position) }
+            let q = (a / b).to_i64().to_f64()
+            left = .NumberVal(a - q * b)
+        }
+    }
+    left
+}
+
+priv fn eval_add(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let left = eval_mul(mut vm)?
+    while vm_peek(vm).kind == .Plus || vm_peek(vm).kind == .Minus {
+        let op = vm_advance(mut vm)
+        let right = eval_mul(mut vm)?
+        if op.kind == .Plus {
+            if left is .StringVal(_) || right is .StringVal(_) {
+                left = .StringVal("${left.to_display()}${right.to_display()}")
+            } else {
+                left = .NumberVal(left.to_number() + right.to_number())
+            }
+        } else {
+            left = .NumberVal(left.to_number() - right.to_number())
+        }
+    }
+    left
+}
+
+priv fn eval_cmp(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let left = eval_add(mut vm)?
+    while vm_peek(vm).kind == .Lt || vm_peek(vm).kind == .LtEq
+        || vm_peek(vm).kind == .Gt || vm_peek(vm).kind == .GtEq {
+        let op = vm_advance(mut vm)
+        let right = eval_add(mut vm)?
+        let a = left.to_number()
+        let b = right.to_number()
+        let res = match op.kind {
+            .Lt => a < b
+            .LtEq => a <= b
+            .Gt => a > b
+            _ => a >= b
+        }
+        left = .BoolVal(res)
+    }
+    left
+}
+
+priv fn eval_eq(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let left = eval_cmp(mut vm)?
+    while vm_peek(vm).kind == .EqEq || vm_peek(vm).kind == .BangEq {
+        let op = vm_advance(mut vm)
+        let right = eval_cmp(mut vm)?
+        let same = left == right
+        left = .BoolVal(if op.kind == .EqEq { same } else { !same })
+    }
+    left
+}
+
+priv fn eval_logic(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let left = eval_eq(mut vm)?
+    while vm_peek(vm).kind == .AndAnd || vm_peek(vm).kind == .OrOr {
+        let op = vm_advance(mut vm)
+        let right = eval_eq(mut vm)?
+        if op.kind == .AndAnd {
+            left = .BoolVal(left.is_truthy() && right.is_truthy())
+        } else {
+            left = .BoolVal(left.is_truthy() || right.is_truthy())
+        }
+    }
+    left
+}
+
+pub fn eval_expr(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    eval_logic(mut vm)?
+}
