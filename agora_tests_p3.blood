@@ -1,0 +1,120 @@
+namespace kloks_blood.agora_tests
+
+// Agora Native Blood Test Suite (Part 3):
+// Mention authorization, poll & questionnaire persistence, approval lifecycle,
+// and event delivery & reconnect reconciliation.
+
+test "agora 11: scoped mention authorization, legacy task rejection, and revocation" {
+    let mentions = kloks_blood.agora_mentions.parse_resource_mentions("Ask @Atax and @brain:core-1[read_viewport] about @model:gpt-5")?
+    assert mentions.len() == 3u64
+    let legacy_rejected = try {
+        let _bad = kloks_blood.agora_mentions.parse_resource_mentions("Check @task:t-1")?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .InvalidInput
+    }
+    assert legacy_rejected
+    let rules: Vec<kloks_blood.agora_mentions.MentionPolicyRule> = Vec.new()
+    let brain_ops: Vec<str> = Vec.new(); brain_ops.push("read_viewport")
+    rules.push(kloks_blood.agora_mentions.MentionPolicyRule {
+        kind: .Brain, resource_id: "core-1", allowed_operations: move brain_ops
+    })
+    let model_ops: Vec<str> = Vec.new(); model_ops.push("invoke")
+    rules.push(kloks_blood.agora_mentions.MentionPolicyRule {
+        kind: .Model, resource_id: "gpt-5", allowed_operations: move model_ops
+    })
+    let atax_ops: Vec<str> = Vec.new(); atax_ops.push("discover_capabilities")
+    let policy = kloks_blood.agora_mentions.MentionPolicy { rules: move rules, allow_atax_operations: move atax_ops }
+    let eval = kloks_blood.agora_mentions.evaluate_mention_authorization(mentions, "owner-1", "run-1", policy, 1000u64)?
+    assert eval.grants.len() == 3u64
+    assert !eval.grants[1].exposes_credentials
+    assert eval.grants[1].operations.len() == 1u64
+    let gid = kloks_blood.agora_mentions.assert_mention_grant_authorized(eval.grants, .Brain, "core-1", "read_viewport", 1500u64)?
+    assert gid.len() > 0u64
+    kloks_blood.agora_mentions.revoke_mention_grant(mut eval.grants[1], "owner-1", 2000u64)
+    let post_revoke_denied = try {
+        let _g = kloks_blood.agora_mentions.assert_mention_grant_authorized(eval.grants, .Brain, "core-1", "read_viewport", 2100u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Unauthorized
+    }
+    assert post_revoke_denied
+}
+
+test "agora 12: poll and questionnaire voting, validation, and artifact persistence" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let opts: Vec<kloks_blood.agora_contract.PollOption> = Vec.new()
+    opts.push(kloks_blood.agora_contract.PollOption { id: "a", label: "Option A", votes: Vec.new() })
+    opts.push(kloks_blood.agora_contract.PollOption { id: "b", label: "Option B", votes: Vec.new() })
+    let poll = kloks_blood.agora_contract.AgoraPoll {
+        id: "poll-1", conversation_id: conv.id.clone(), message_id: .None, question: "Ship today?",
+        allow_multiple: false, closed: false, options: move opts, created_by: "alice", created_at_ms: 1000u64, updated_at_ms: 1000u64
+    }
+    kloks_blood.agora_contract.toggle_poll_vote(mut poll, "a", "bob", "Bob", 1010u64)?
+    assert poll.options[0].votes.len() == 1u64
+    kloks_blood.agora_contract.toggle_poll_vote(mut poll, "b", "bob", "Bob", 1020u64)?
+    assert poll.options[0].votes.len() == 0u64
+    assert poll.options[1].votes.len() == 1u64
+    let qs: Vec<kloks_blood.agora_contract.QuestionnaireQuestion> = Vec.new()
+    let choices: Vec<str> = Vec.new(); choices.push("yes"); choices.push("no")
+    qs.push(kloks_blood.agora_contract.QuestionnaireQuestion { id: "q1", prompt: "Ready?", kind: .SingleChoice, required: true, options: move choices })
+    let qnr = kloks_blood.agora_contract.AgoraQuestionnaire {
+        id: "qnr-1", conversation_id: conv.id.clone(), message_id: .None, title: "Launch Check",
+        closed: false, questions: move qs, responses: Vec.new(), created_by: "alice", created_at_ms: 1000u64, updated_at_ms: 1000u64
+    }
+    let ans: Vec<kloks_blood.agora_contract.QuestionAnswer> = Vec.new()
+    ans.push(kloks_blood.agora_contract.QuestionAnswer { question_id: "q1", value: "yes" })
+    kloks_blood.agora_contract.submit_questionnaire_answers(mut qnr, "bob", "Bob", ans, 1030u64)?
+    assert qnr.responses.len() == 1u64
+    let art = svc.save_collaboration_artifact(alice, conv.id.clone(), .None, "poll", "{\"id\":\"poll-1\"}", .None, 1040u64)?
+    assert art.revision == 1u64
+    let listed = svc.list_collaboration_artifacts(alice, conv.id.clone(), .None, 10u64)?
+    assert listed.items.len() == 1u64
+}
+
+test "agora 13: destructive approval lifecycle, scope check, and expiry enforcement" {
+    let svc = new_test_service()
+    let requester = make_caller("owner-1", "agent-1", "agora:read,agora:write")
+    let approver = make_caller("owner-1", "alice", "agora:read,agora:write,agora:approve")
+    let req = svc.request_approval(
+        requester, .None, "gmail_message_delete", "Delete spam", "Permanent delete",
+        "msg-99", .Some("work"), "{\"action\":\"delete\"}", "cleanup", .Some(5000u64), 1000u64,
+    )?
+    assert req.state == .Pending
+    let no_scope = try {
+        let _d = svc.decide_approval(requester, req.id.clone(), .Approved, .Some("ok"), .None, .None, 1u64, 1500u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Forbidden
+    }
+    assert no_scope
+    let approved = svc.decide_approval(approver, req.id.clone(), .Approved, .Some("verified"), .None, .None, 1u64, 2000u64)?
+    assert approved.state == .Approved
+    let executed = svc.decide_approval(approver, req.id.clone(), .Executed, .None, .Some("{\"deleted\":true}"), .None, 2u64, 2100u64)?
+    assert executed.state == .Executed
+    let req2 = svc.request_approval(requester, .None, "remote_chat_group_delete", "Delete grp", "Remove group", "grp-1", .None, "{}", "old", .Some(3000u64), 2500u64)?
+    let expired_blocked = try {
+        let _late = svc.decide_approval(approver, req2.id.clone(), .Approved, .None, .None, .None, 1u64, 3500u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Conflict
+    }
+    assert expired_blocked
+}
+
+test "agora 14: event delivery and reconnect reconciliation snapshot" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = make_caller("owner-1", "bob", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let plan = svc.create_plan(alice, conv.id.clone(), "Sync Plan", 1100u64)?
+    let _board = svc.create_plan_board(alice, conv.id.clone(), plan.id.clone(), "Main Board", "{}", 1200u64)?
+    let _m1 = svc.send_message(alice, conv.id.clone(), "msg 1", .PlainText, .None, .None, "{}", 1300u64)?
+    let snap = svc.reconcile_conversation(bob, conv.id.clone(), 1u64, 50u64)?
+    assert snap.conversation.id == conv.id
+    assert snap.board_revisions.len() == 1u64
+    assert snap.missed_events.len() == 3u64
+    assert snap.latest_seq == 4u64
+}
