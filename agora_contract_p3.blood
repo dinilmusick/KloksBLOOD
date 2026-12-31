@@ -1,0 +1,150 @@
+namespace kloks_blood.agora_contract
+
+// Agora Domain Contracts (Part 3):
+// Validation, scope checks, secret hygiene, HTML sanitization, and helpers.
+
+pub fn normalize_id(value: str) -> str { value.trim().clone() }
+
+pub fn clone_opt_str(val: Option<str>) -> Option<str> {
+    match val {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+pub fn clone_str_vec(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..items.len() {
+        out.push(items[i].clone())
+    }
+    move out
+}
+
+pub fn str_vec_contains(items: Vec<str>, target: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == target { return true }
+    }
+    false
+}
+
+pub fn has_scope(caller: AgoraCaller, required_scope: str) -> bool {
+    if caller.owner_id.trim().len() == 0u64 || caller.actor_id.trim().len() == 0u64 {
+        return false
+    }
+    if required_scope.trim().len() == 0u64 { return true }
+    if caller.scopes.len() == 0u64 { return false }
+    for i in 0..caller.scopes.len() {
+        let s = caller.scopes[i].trim()
+        if s == required_scope || s == "*" || s == "agora:*" { return true }
+    }
+    false
+}
+
+pub fn validate_caller(caller: AgoraCaller, required_scope: str) -> () fails { AgoraError } {
+    if caller.owner_id.trim().len() == 0u64
+        || caller.application_id.trim().len() == 0u64
+        || caller.actor_id.trim().len() == 0u64
+    {
+        fail AgoraError.new(.Unauthorized, "caller owner_id, application_id, and actor_id are required", false)
+    }
+    if !has_scope(caller, required_scope) {
+        fail AgoraError.new(.Forbidden, "caller lacks required scope '${required_scope}'", false)
+    }
+    ()
+}
+
+pub fn validate_conversation_input(
+    owner_id: str,
+    actor_id: str,
+    participant_ids: Vec<str>,
+    kind: ConversationKind,
+) -> bool {
+    if owner_id.trim().len() == 0u64 || actor_id.trim().len() == 0u64 { return false }
+    if participant_ids.len() == 0u64 || participant_ids.len() > AGORA_MAX_GROUP_MEMBERS { return false }
+    if kind == .Direct {
+        if participant_ids.len() != 2u64 { return false }
+        if participant_ids[0].trim() == participant_ids[1].trim() { return false }
+    }
+    true
+}
+
+pub fn validate_message_input(
+    conversation_id: str,
+    sender_id: str,
+    body: str,
+    idempotency_key: Option<str>,
+) -> bool {
+    if conversation_id.trim().len() == 0u64 || sender_id.trim().len() == 0u64 { return false }
+    if body.trim().len() == 0u64 || body.len() > AGORA_MAX_BODY_CHARS { return false }
+    match idempotency_key {
+        .Some(key) => {
+            let clean = key.trim()
+            clean.len() >= 4u64 && clean.len() <= AGORA_MAX_IDEMPOTENCY_KEY_CHARS
+        }
+        .None => true
+    }
+}
+
+pub fn validate_plan_board_input(
+    conversation_id: str,
+    title: str,
+    document_json: str,
+) -> bool {
+    conversation_id.trim().len() > 0u64
+        && title.trim().len() > 0u64
+        && title.len() <= AGORA_MAX_TITLE_CHARS
+        && document_json.len() <= AGORA_MAX_BOARD_DOC_CHARS
+}
+
+pub fn clamp_page_limit(limit: u64) -> u64 {
+    if limit == 0u64 { return AGORA_DEFAULT_PAGE_LIMIT }
+    if limit > AGORA_MAX_PAGE_LIMIT { return AGORA_MAX_PAGE_LIMIT }
+    limit
+}
+
+pub fn contains_embedded_secret(text: str) -> bool {
+    let lower = text.lower()
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") { return true }
+    if text.contains("ya29.") || text.contains("ghp_") || text.contains("gho_") || text.contains("ghs_") { return true }
+    if text.contains("sk-live-") || text.contains("sk-proj-") || text.contains("sk-ant-") { return true }
+    if lower.contains("bearer ") || lower.contains("service_role_key") { return true }
+    false
+}
+
+pub fn redact_secrets_and_bound(text: str, max_chars: u64) -> str {
+    let cleaned = if contains_embedded_secret(text) { "[REDACTED_SECRET]" } else { text.clone() }
+    let limit = if max_chars == 0u64 { 32768u64 } else { max_chars }
+    if cleaned.len() > limit {
+        let prefix = cleaned[0u64..limit]
+        return "${prefix}...[truncated]"
+    }
+    cleaned
+}
+
+pub fn sanitize_html_body(raw_html: str) -> str {
+    let lower = raw_html.lower()
+    if lower.contains("<script")
+        || lower.contains("</script")
+        || lower.contains("<iframe")
+        || lower.contains("<object")
+        || lower.contains("<embed")
+        || lower.contains("javascript:")
+        || lower.contains("onerror=")
+        || lower.contains("onload=")
+        || lower.contains("onclick=")
+    {
+        return raw_html
+            .replace("<script", "&lt;script")
+            .replace("</script", "&lt;/script")
+            .replace("<SCRIPT", "&lt;script")
+            .replace("</SCRIPT", "&lt;/script")
+            .replace("<iframe", "&lt;iframe")
+            .replace("<object", "&lt;object")
+            .replace("<embed", "&lt;embed")
+            .replace("javascript:", "blocked:")
+            .replace("onerror=", "data-blocked-onerror=")
+            .replace("onload=", "data-blocked-onload=")
+            .replace("onclick=", "data-blocked-onclick=")
+    }
+    raw_html.clone()
+}
