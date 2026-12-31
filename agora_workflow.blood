@@ -1,0 +1,147 @@
+namespace kloks_blood.agora_workflow
+
+// Agora Techne Workflow Integration Contract (Part 1):
+// Exhaustive 19-operation catalog (10 Gmail + 9 ATAX Remote) matching
+// ATAX shared/elements/agora/contract.mjs without duplicating business logic.
+
+pub const AGORA_WORKFLOW_NODE_KIND: str = "agora_message"
+pub const AGORA_WORKFLOW_ADAPTER_ID: str = "agora.collaboration.v1"
+pub const AGORA_WORKFLOW_MAX_OUTPUT_CHARS: u64 = 32768u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AgoraChannel {
+    Gmail
+    AtaxRemote
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AgoraSideEffectClass {
+    Read
+    Write
+    ExternalSend
+    Destructive
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ConfirmationPolicy {
+    NotRequired
+    AlwaysRequired
+    ConditionalPermanentDelete
+}
+
+@derive(Show, std.Json)
+pub struct AgoraOperationSpec {
+    pub operation: str
+    pub channel: AgoraChannel
+    pub kloks_service_id: str
+    pub underlying_tool: str
+    pub side_effect: AgoraSideEffectClass
+    pub required_scope: str
+    pub confirmation: ConfirmationPolicy
+    pub supports_idempotency: bool
+    pub account_routing: str
+}
+
+@derive(Show, std.Json)
+pub struct AgoraWorkflowAuditEvent {
+    pub run_id: str
+    pub workflow_id: str
+    pub node_id: str
+    pub owner_id: str
+    pub operation: str
+    pub channel: AgoraChannel
+    pub underlying_tool: str
+    pub confirmation_required: bool
+    pub confirmation_satisfied: bool
+    pub idempotency_key: Option<str>
+    pub idempotent_replay: bool
+    pub outcome: str
+    pub error_code: Option<str>
+    pub timestamp_ms: u64
+}
+
+pub fn list_agora_operation_names() -> Vec<str> {
+    let ops: Vec<str> = Vec.new()
+    ops.push("gmail_profile_get")
+    ops.push("gmail_labels_list")
+    ops.push("gmail_messages_list")
+    ops.push("gmail_message_get")
+    ops.push("gmail_thread_get")
+    ops.push("gmail_drafts_list")
+    ops.push("gmail_draft_create")
+    ops.push("gmail_message_send")
+    ops.push("gmail_message_modify")
+    ops.push("gmail_message_delete")
+    ops.push("remote_messages_list")
+    ops.push("remote_message_send")
+    ops.push("remote_chat_groups_list")
+    ops.push("remote_chat_group_create")
+    ops.push("remote_chat_group_update")
+    ops.push("remote_chat_group_delete")
+    ops.push("remote_chat_mentions_list")
+    ops.push("remote_message_poll_vote")
+    ops.push("remote_message_questionnaire_submit")
+    move ops
+}
+
+pub fn get_agora_operation_spec(operation: str) -> Option<AgoraOperationSpec> {
+    let op = operation.trim().lower()
+    if op.starts_with("gmail_") {
+        return get_gmail_operation_spec(op)
+    }
+    if op.starts_with("remote_") {
+        return get_remote_operation_spec(op)
+    }
+    .None
+}
+
+priv fn get_gmail_operation_spec(op: str) -> Option<AgoraOperationSpec> {
+    if op == "gmail_profile_get" { return .Some(make_spec(op, .Gmail, "atax_gmail_profile_get", .Read, "atax:read", .NotRequired, false, "gmail_unified_alias")) }
+    if op == "gmail_labels_list" { return .Some(make_spec(op, .Gmail, "atax_gmail_labels_list", .Read, "atax:read", .NotRequired, false, "gmail_unified_alias")) }
+    if op == "gmail_messages_list" { return .Some(make_spec(op, .Gmail, "atax_gmail_messages_list", .Read, "atax:read", .NotRequired, false, "gmail_unified_alias")) }
+    if op == "gmail_message_get" { return .Some(make_spec(op, .Gmail, "atax_gmail_message_get", .Read, "atax:read", .NotRequired, false, "gmail_unified_alias")) }
+    if op == "gmail_thread_get" { return .Some(make_spec(op, .Gmail, "atax_gmail_thread_get", .Read, "atax:read", .NotRequired, false, "gmail_unified_alias")) }
+    if op == "gmail_drafts_list" { return .Some(make_spec(op, .Gmail, "atax_gmail_drafts_list", .Read, "atax:read", .NotRequired, false, "gmail_unified_alias")) }
+    if op == "gmail_draft_create" { return .Some(make_spec(op, .Gmail, "atax_gmail_draft_create", .Write, "atax:write", .NotRequired, true, "gmail_unified_alias")) }
+    if op == "gmail_message_send" { return .Some(make_spec(op, .Gmail, "atax_gmail_message_send", .ExternalSend, "atax:write", .AlwaysRequired, true, "gmail_unified_alias")) }
+    if op == "gmail_message_modify" { return .Some(make_spec(op, .Gmail, "atax_gmail_message_modify", .Write, "atax:write", .NotRequired, true, "gmail_unified_alias")) }
+    if op == "gmail_message_delete" { return .Some(make_spec(op, .Gmail, "atax_gmail_message_delete", .Destructive, "atax:write", .ConditionalPermanentDelete, true, "gmail_unified_alias")) }
+    .None
+}
+
+priv fn get_remote_operation_spec(op: str) -> Option<AgoraOperationSpec> {
+    if op == "remote_messages_list" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_messages_list", .Read, "atax:read", .NotRequired, false, "remote_channel")) }
+    if op == "remote_message_send" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_message_send", .ExternalSend, "atax:write", .AlwaysRequired, true, "remote_channel")) }
+    if op == "remote_chat_groups_list" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_chat_groups_list", .Read, "atax:read", .NotRequired, false, "remote_workspace")) }
+    if op == "remote_chat_group_create" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_chat_group_create", .Write, "atax:write", .NotRequired, true, "remote_workspace")) }
+    if op == "remote_chat_group_update" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_chat_group_update", .Write, "atax:write", .NotRequired, true, "remote_channel")) }
+    if op == "remote_chat_group_delete" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_chat_group_delete", .Destructive, "atax:write", .AlwaysRequired, true, "remote_channel")) }
+    if op == "remote_chat_mentions_list" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_chat_mentions_list", .Read, "atax:read", .NotRequired, false, "remote_workspace")) }
+    if op == "remote_message_poll_vote" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_message_poll_vote", .Write, "atax:write", .NotRequired, true, "remote_channel")) }
+    if op == "remote_message_questionnaire_submit" { return .Some(make_spec(op, .AtaxRemote, "atax_compute_remote_message_questionnaire_submit", .Write, "atax:write", .NotRequired, true, "remote_channel")) }
+    .None
+}
+
+priv fn make_spec(
+    op: str,
+    channel: AgoraChannel,
+    tool: str,
+    side_effect: AgoraSideEffectClass,
+    scope: str,
+    confirmation: ConfirmationPolicy,
+    supports_idempotency: bool,
+    routing: str,
+) -> AgoraOperationSpec {
+    let kloks_svc = match channel { .Gmail => "kloks.mail.v1", .AtaxRemote => "agora.v1" }
+    AgoraOperationSpec {
+        operation: op.clone()
+        channel: channel
+        kloks_service_id: kloks_svc
+        underlying_tool: tool.clone()
+        side_effect: side_effect
+        required_scope: scope.clone()
+        confirmation: confirmation
+        supports_idempotency: supports_idempotency
+        account_routing: routing.clone()
+    }
+}
