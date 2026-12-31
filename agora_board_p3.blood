@@ -1,0 +1,154 @@
+namespace kloks_blood.agora_board
+
+// Agora Collaborative Board Engine (Part 3):
+// Document and element constructors (shapes, stickies, text, frames, browsers, strokes).
+
+@derive(Show, std.Json)
+pub struct BoardOp {
+    pub action: BoardOpAction
+    pub target_id: Option<str>
+    pub element: Option<BoardElement>
+    pub from_id: Option<str>
+    pub to_id: Option<str>
+    pub label: Option<str>
+    pub group_member_ids: Vec<str>
+}
+
+pub fn create_blank_board_document(
+    board_id: str,
+    conversation_id: str,
+    plan_id: str,
+    name: str,
+    now_ms: u64,
+) -> BoardDocument {
+    BoardDocument {
+        board_id: board_id.clone()
+        conversation_id: conversation_id.clone()
+        plan_id: plan_id.clone()
+        name: if name.trim().len() > 0u64 { name.trim().clone() } else { "Main Board" }
+        description: ""
+        elements: Vec.new()
+        viewport: BoardViewport { x: 0.0, y: 0.0, zoom: 1.0 }
+        grid_visible: true
+        snap_to_grid: false
+        revision: 1u64
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+}
+
+pub fn make_element_base(
+    id: str,
+    kind: BoardElementKind,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    z_index: u64,
+    now_ms: u64,
+) -> BoardElement {
+    BoardElement {
+        id: id.clone()
+        kind: kind
+        shape: .None
+        text: ""
+        title: ""
+        url: ""
+        session_id: .None
+        minimized: false
+        color_tone: ""
+        x: x, y: y, width: width, height: height
+        x1: x, y1: y, x2: x + width, y2: y + height
+        rotation: 0.0
+        z_index: z_index
+        locked: false
+        routing: .Curved
+        start_head: .None
+        end_head: .Arrow
+        start_binding: .None
+        end_binding: .None
+        points: Vec.new()
+        highlighter: false
+        group_id: .None
+        child_ids: Vec.new()
+        style: default_board_style()
+        metadata_json: "{}"
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+}
+
+pub fn create_shape_element(
+    id: str,
+    shape: BoardShapeKind,
+    x: f64,
+    y: f64,
+    text: str,
+    z_index: u64,
+    now_ms: u64,
+) -> BoardElement {
+    let el = make_element_base(id, .Shape, x, y, 168.0, 84.0, z_index, now_ms)
+    el.shape = .Some(shape)
+    el.text = text.clone()
+    el
+}
+
+pub fn create_sticky_element(
+    id: str,
+    x: f64,
+    y: f64,
+    text: str,
+    color_tone: str,
+    z_index: u64,
+    now_ms: u64,
+) -> BoardElement {
+    let el = make_element_base(id, .Sticky, x, y, 210.0, 148.0, z_index, now_ms)
+    el.text = text.clone()
+    el.color_tone = color_tone.clone()
+    el
+}
+
+pub fn create_text_element(
+    id: str,
+    x: f64,
+    y: f64,
+    text: str,
+    z_index: u64,
+    now_ms: u64,
+) -> BoardElement {
+    let el = make_element_base(id, .Text, x, y, 180.0, 40.0, z_index, now_ms)
+    el.text = text.clone()
+    el
+}
+
+pub fn create_browser_element(
+    id: str,
+    x: f64,
+    y: f64,
+    url: str,
+    title: str,
+    z_index: u64,
+    now_ms: u64,
+) -> BoardElement {
+    let el = make_element_base(id, .Browser, x, y, 560.0, 420.0, z_index, now_ms)
+    el.url = url.clone()
+    el.title = title.clone()
+    el
+}
+
+pub fn create_stroke_element(
+    id: str,
+    points: Vec<BoardPoint>,
+    highlighter: bool,
+    z_index: u64,
+    now_ms: u64,
+) -> BoardElement {
+    let x = if points.len() > 0u64 { points[0].x } else { 0.0 }
+    let y = if points.len() > 0u64 { points[0].y } else { 0.0 }
+    let el = make_element_base(id, .Stroke, x, y, 16.0, 16.0, z_index, now_ms)
+    let pts: Vec<BoardPoint> = Vec.new()
+    for i in 0..points.len() { pts.push(points[i]) }
+    el.points = move pts
+    el.highlighter = highlighter
+    el
+}
