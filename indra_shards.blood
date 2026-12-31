@@ -9,5 +9,5 @@ pub fn model_shard_ref(
         "indra",
         model.candidate_key(),
         .Model,
-    )
+    )?
 }
