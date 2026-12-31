@@ -1,0 +1,167 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Service (Part 5): Synchronization & Conflict Resolution Engine.
+
+priv fn find_remote_entry(
+    entries: Vec<kloks_blood.gaia_contract.GaiaFileEntry>,
+    path: str,
+) -> Option<kloks_blood.gaia_contract.GaiaFileEntry> {
+    for e in entries {
+        if !e.is_directory && e.path == path { return .Some(e) }
+    }
+    .None
+}
+
+priv fn find_local_file(
+    files: Vec<kloks_blood.gaia_store.GaiaWorkingFile>,
+    path: str,
+) -> Option<kloks_blood.gaia_store.GaiaWorkingFile> {
+    for f in files {
+        if f.path == path { return .Some(kloks_blood.gaia_store.clone_working_file(f)) }
+    }
+    .None
+}
+
+priv fn should_upload_on_conflict(
+    strategy: kloks_blood.gaia_contract.GaiaConflictStrategy,
+    local_ms: u64,
+    remote_ms: u64,
+) -> Option<bool> {
+    match strategy {
+        .PrimaryWins => .Some(true)
+        .BackupWins => .Some(false)
+        .NewestWins => .Some(local_ms >= remote_ms)
+        .FailOnConflict => .None
+    }
+}
+
+priv fn sync_upload_local_file<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    lf: kloks_blood.gaia_store.GaiaWorkingFile,
+    is_conflict: bool,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+    let res = write_to_authoritative_backend(
+        mut service, ws, lf.path.clone(),
+        kloks_blood.gaia_store.clone_bytes(lf.content),
+        kloks_blood.gaia_store.clone_opt_str(lf.content_type), now_ms,
+    )
+    match res {
+        .Ok(_) => {
+            service.working_area.mark_file_clean(ws.workspace_id, lf.path)
+            kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+                path: lf.path.clone(), action: if is_conflict { .ConflictResolved } else { .Uploaded },
+                size_bytes: lf.content.len(), error: .None
+            }
+        }
+        .Err(err) => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+            path: lf.path.clone(), action: .Failed, size_bytes: 0u64, error: .Some(err.message)
+        }
+    }
+}
+
+priv fn sync_download_remote_file<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    re: kloks_blood.gaia_contract.GaiaFileEntry,
+    is_conflict: bool,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+    match read_from_authoritative_backend(service, ws, re.path.clone(), now_ms) {
+        .Ok(bytes) => {
+            let sz = bytes.len()
+            let _ = service.working_area.write_file(
+                ws.workspace_id, re.path.clone(), move bytes,
+                kloks_blood.gaia_store.clone_opt_str(re.content_type), re.updated_ms ?? now_ms, false,
+            )
+            kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+                path: re.path.clone(), action: if is_conflict { .ConflictResolved } else { .Downloaded },
+                size_bytes: sz, error: .None
+            }
+        }
+        .Err(err) => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+            path: re.path.clone(), action: .Failed, size_bytes: 0u64, error: .Some(err.message)
+        }
+    }
+}
+
+pub fn GaiaService.sync_detailed<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    strategy: kloks_blood.gaia_contract.GaiaConflictStrategy,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaSyncReport fails { GaiaServiceError } {
+    let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
+    let remote_entries = list_from_authoritative_backend(service, ws, "", now_ms)?
+    let local_files = service.working_area.list_all_files(workspace_id)
+    let outcomes: Vec<kloks_blood.gaia_contract.GaiaSyncFileOutcome> = Vec.new()
+    let uploaded = 0u64
+    let downloaded = 0u64
+    let conflicts = 0u64
+    let failed = 0u64
+    for lf in local_files {
+        let outcome = match find_remote_entry(remote_entries, lf.path) {
+            .None => sync_upload_local_file(mut service, ws, lf, false, now_ms)
+            .Some(re) => {
+                let same_cs = match re.checksum { .Some(rcs) => rcs == lf.checksum, .None => false }
+                if same_cs {
+                    service.working_area.mark_file_clean(workspace_id, lf.path)
+                    kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+                        path: lf.path.clone(), action: .UpToDate, size_bytes: lf.content.len(), error: .None
+                    }
+                } else {
+                    conflicts += 1u64
+                    match should_upload_on_conflict(strategy, lf.updated_ms, re.updated_ms ?? 0u64) {
+                        .Some(true) => sync_upload_local_file(mut service, ws, lf, true, now_ms)
+                        .Some(false) => sync_download_remote_file(mut service, ws, re, true, now_ms)
+                        .None => kloks_blood.gaia_contract.GaiaSyncFileOutcome {
+                            path: lf.path.clone(), action: .Failed, size_bytes: 0u64, error: .Some("Sync conflict detected")
+                        }
+                    }
+                }
+            }
+        }
+        if outcome.action == .Uploaded || outcome.action == .ConflictResolved { uploaded += 1u64 }
+        if outcome.action == .Downloaded { downloaded += 1u64 }
+        if outcome.action == .Failed { failed += 1u64 }
+        outcomes.push(move outcome)
+    }
+    for re in remote_entries {
+        if !re.is_directory && find_local_file(local_files, re.path) is .None {
+            let dl = sync_download_remote_file(mut service, ws, re, false, now_ms)
+            if dl.action == .Downloaded { downloaded += 1u64 }
+            if dl.action == .Failed { failed += 1u64 }
+            outcomes.push(move dl)
+        }
+    }
+    if ws.storage.mode == .HydraManaged {
+        let ctx = build_storage_context(ws, now_ms)
+        let fid = ws.storage.hydra_folder_id ?? ""
+        match service.hydra_port.sync(ctx, fid) {
+            .Ok(hres) => { if !hres.success { failed += 1u64 } }
+            .Err(_) => { failed += 1u64 }
+        }
+    }
+    let ok = failed == 0u64
+    kloks_blood.gaia_contract.GaiaSyncReport {
+        summary: kloks_blood.gaia_contract.GaiaSyncResult {
+            workspace_id: workspace_id.clone(), storage_mode: ws.storage.mode,
+            files_considered: outcomes.len(), files_transferred: uploaded + downloaded,
+            conflicts: conflicts, completed_ms: now_ms, success: ok
+        }
+        uploaded_count: uploaded, downloaded_count: downloaded, deleted_count: 0u64,
+        failed_count: failed, outcomes: move outcomes,
+        error: if ok { .None } else { .Some("One or more synchronization operations failed") }
+    }
+}
