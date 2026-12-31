@@ -1,0 +1,184 @@
+namespace kloks_blood.agora_workflow
+
+// Agora Techne Workflow Integration (Part 3):
+// Techne WorkflowNodeExecutor implementation with confirmation enforcement,
+// idempotency replay cache, secret redaction, output bounding, and audit trail.
+
+@derive(Show, std.Json)
+pub struct IdempotencyCacheEntry {
+    pub cache_key: str
+    pub output_value: str
+}
+
+pub struct AgoraTechneAdapter<B: AgoraOperationBackend> {
+    pub backend: B
+    pub idempotency_cache: Vec<IdempotencyCacheEntry>
+    pub audit_log: Vec<AgoraWorkflowAuditEvent>
+    pub mention_policy: kloks_blood.agora_mentions.MentionPolicy
+}
+
+pub fn AgoraTechneAdapter.new<B: AgoraOperationBackend>(
+    move backend: B,
+    move mention_policy: kloks_blood.agora_mentions.MentionPolicy,
+) -> AgoraTechneAdapter<B> {
+    AgoraTechneAdapter {
+        backend: move backend
+        idempotency_cache: Vec.new()
+        audit_log: Vec.new()
+        mention_policy: move mention_policy
+    }
+}
+
+priv fn lookup_idempotency_cache(entries: Vec<IdempotencyCacheEntry>, key: str) -> Option<str> {
+    for i in 0..entries.len() {
+        if entries[i].cache_key == key {
+            return .Some(entries[i].output_value.clone())
+        }
+    }
+    .None
+}
+
+priv fn check_confirmation_gate(
+    spec: AgoraOperationSpec,
+    ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    if is_confirmation_required(spec, ctx.inputs) && !ctx.confirmed {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .ConfirmationRequired,
+            "Agora operation '${spec.operation}' requires explicit confirmation",
+            false,
+        )
+    }
+    if spec.confirmation == .ConditionalPermanentDelete && is_confirmation_required(spec, ctx.inputs) {
+        let perm_ok = match find_kv(ctx.inputs, "confirm_permanent_delete") {
+            .Some(v) => v.trim().lower() == "true"
+            .None => false
+        }
+        if !perm_ok {
+            fail kloks_blood.techne_contract.TechneError.new(
+                .ConfirmationRequired,
+                "Permanent Gmail deletion requires confirm_permanent_delete=true",
+                false,
+            )
+        }
+    }
+    ()
+}
+
+priv fn check_remote_mentions(
+    spec: AgoraOperationSpec,
+    ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    policy: kloks_blood.agora_mentions.MentionPolicy,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    if spec.operation != "remote_message_send" { return () }
+    let body = match find_kv(ctx.inputs, "body") {
+        .Some(b) => b
+        .None => match find_kv(ctx.inputs, "text") { .Some(t) => t, .None => "" }
+    }
+    if !body.contains("@") { return () }
+    let mentions = try {
+        kloks_blood.agora_mentions.parse_resource_mentions(body)?
+    } catch {
+        kloks_blood.agora_contract.AgoraError { message, .. } => {
+            fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, message, false)
+        }
+    }
+    try {
+        let _eval = kloks_blood.agora_mentions.evaluate_mention_authorization(mentions, ctx.owner_id, ctx.run_id, policy, ctx.now_ms)?
+        ()
+    } catch {
+        kloks_blood.agora_contract.AgoraError { message, .. } => {
+            fail kloks_blood.techne_contract.TechneError.new(.Unauthorized, message, false)
+        }
+    }
+}
+
+priv fn make_audit_event(
+    ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    spec: AgoraOperationSpec,
+    needs_conf: bool,
+    idem_key: Option<str>,
+    replayed: bool,
+    outcome: str,
+) -> AgoraWorkflowAuditEvent {
+    let copied_idem: Option<str> = match idem_key { .Some(k) => .Some(k.clone()), .None => .None }
+    AgoraWorkflowAuditEvent {
+        run_id: ctx.run_id.clone()
+        workflow_id: ctx.workflow_id.clone()
+        node_id: ctx.node.node_id.clone()
+        owner_id: ctx.owner_id.clone()
+        operation: spec.operation.clone()
+        channel: spec.channel
+        underlying_tool: spec.underlying_tool.clone()
+        confirmation_required: needs_conf
+        confirmation_satisfied: needs_conf
+        idempotency_key: copied_idem
+        idempotent_replay: replayed
+        outcome: outcome.clone()
+        error_code: .None
+        timestamp_ms: ctx.now_ms
+    }
+}
+
+impl<B: AgoraOperationBackend> kloks_blood.techne_adapter_registry.WorkflowNodeExecutor for AgoraTechneAdapter<B> {
+    fn execute_node(
+        mut exec: Self,
+        ctx: kloks_blood.techne_adapter_registry.AdapterExecutionContext,
+    ) -> kloks_blood.techne_adapter_registry.AdapterExecutionOutput fails { kloks_blood.techne_contract.TechneError } {
+        if ctx.owner_id.trim().len() == 0u64 {
+            fail kloks_blood.techne_contract.TechneError.new(.Unauthorized, "authenticated owner_id is required", false)
+        }
+        let spec = match get_agora_operation_spec(ctx.node.operation) {
+            .Some(s) => s
+            .None => fail kloks_blood.techne_contract.TechneError.new(.UnsupportedOperation, "unsupported Agora operation '${ctx.node.operation}'", false)
+        }
+        validate_workflow_inputs(spec, ctx.inputs)?
+        check_remote_mentions(spec, ctx, exec.mention_policy)?
+        let needs_conf = is_confirmation_required(spec, ctx.inputs)
+        check_confirmation_gate(spec, ctx)?
+        let idem_key = find_kv(ctx.inputs, "idempotency_key")
+        let cache_key = match idem_key {
+            .Some(k) => if spec.supports_idempotency { "${ctx.owner_id}:${spec.operation}:${k}" } else { "" }
+            .None => ""
+        }
+        if cache_key.len() > 0u64 {
+            match lookup_idempotency_cache(exec.idempotency_cache, cache_key) {
+                .Some(cached_val) => {
+                    exec.audit_log.push(make_audit_event(ctx, spec, needs_conf, idem_key, true, "replayed"))
+                    return build_output(cached_val, "replayed", true)
+                }
+                .None => {}
+            }
+        }
+        let raw_out = try {
+            exec.backend.invoke_operation(spec, ctx.owner_id.clone(), ctx.credential_ref, ctx.inputs)?
+        } catch {
+            kloks_blood.agora_contract.AgoraError { message, retryable, .. } => {
+                fail kloks_blood.techne_contract.TechneError.new(.ExecutionFailed, message, retryable)
+            }
+        }
+        let redacted = kloks_blood.agora_contract.contains_embedded_secret(raw_out)
+        let bounded = kloks_blood.agora_contract.redact_secrets_and_bound(raw_out, AGORA_WORKFLOW_MAX_OUTPUT_CHARS)
+        if cache_key.len() > 0u64 {
+            exec.idempotency_cache.push(IdempotencyCacheEntry { cache_key: cache_key, output_value: bounded.clone() })
+        }
+        exec.audit_log.push(make_audit_event(ctx, spec, needs_conf, idem_key, false, "completed"))
+        build_output(bounded, "completed", redacted)
+    }
+}
+
+priv fn build_output(
+    value: str,
+    status: str,
+    redacted: bool,
+) -> kloks_blood.techne_adapter_registry.AdapterExecutionOutput {
+    let entries: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    entries.push(kloks_blood.techne_contract.KeyValueEntry { key: "result", value: value.clone() })
+    kloks_blood.techne_adapter_registry.AdapterExecutionOutput {
+        status: status.clone()
+        outputs: move entries
+        artifact_refs: Vec.new()
+        summary: value.clone()
+        redacted: redacted
+    }
+}
