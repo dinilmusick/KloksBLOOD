@@ -1,0 +1,145 @@
+namespace kloks_blood.agora_workflow
+
+// Agora Techne Workflow Integration (Part 2):
+// Validation, side-effect confirmation policy, secret hygiene, and delegation port.
+
+pub trait AgoraOperationBackend {
+    fn invoke_operation(
+        mut backend: Self,
+        spec: AgoraOperationSpec,
+        owner_id: str,
+        credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>,
+        inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    ) -> str fails { kloks_blood.agora_contract.AgoraError }
+}
+
+pub fn find_kv(entries: Vec<kloks_blood.techne_contract.KeyValueEntry>, key: str) -> Option<str> {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].value.clone())
+        }
+    }
+    .None
+}
+
+pub fn is_confirmation_required(
+    spec: AgoraOperationSpec,
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> bool {
+    match spec.confirmation {
+        .NotRequired => false
+        .AlwaysRequired => true
+        .ConditionalPermanentDelete => {
+            match find_kv(inputs, "action") {
+                .Some(act) => act.trim().lower() == "delete"
+                .None => false
+            }
+        }
+    }
+}
+
+pub fn validate_workflow_inputs(
+    spec: AgoraOperationSpec,
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    for i in 0..inputs.len() {
+        let k = inputs[i].key.lower()
+        let v = inputs[i].value
+        if k.contains("token") || k.contains("secret") || k.contains("password") || k.contains("api_key") || k.contains("credential") {
+            fail kloks_blood.techne_contract.TechneError.new(
+                .SecretViolation,
+                "Agora workflow node cannot embed raw credential key '${inputs[i].key}'; use Pandora/Vault account alias",
+                false,
+            )
+        }
+        if kloks_blood.agora_contract.contains_embedded_secret(v) {
+            fail kloks_blood.techne_contract.TechneError.new(
+                .SecretViolation,
+                "Agora workflow node contains raw secret material in '${inputs[i].key}'",
+                false,
+            )
+        }
+    }
+    match find_kv(inputs, "idempotency_key") {
+        .Some(key) => {
+            let clean = key.trim()
+            if clean.len() < 4u64 || clean.len() > kloks_blood.agora_contract.AGORA_MAX_IDEMPOTENCY_KEY_CHARS {
+                fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "invalid idempotency_key length", false)
+            }
+        }
+        .None => {}
+    }
+    validate_operation_required_fields(spec, inputs)?
+}
+
+priv fn validate_operation_required_fields(
+    spec: AgoraOperationSpec,
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    if spec.operation == "gmail_message_get" || spec.operation == "gmail_message_modify" || spec.operation == "gmail_message_delete" {
+        require_non_empty_kv(inputs, "message_id", spec.operation)?
+    }
+    if spec.operation == "gmail_thread_get" {
+        require_non_empty_kv(inputs, "thread_id", spec.operation)?
+    }
+    if spec.operation == "gmail_draft_create" {
+        require_non_empty_kv(inputs, "to", spec.operation)?
+        require_non_empty_kv(inputs, "subject", spec.operation)?
+    }
+    if spec.operation == "remote_chat_group_create" {
+        require_non_empty_kv(inputs, "name", spec.operation)?
+    }
+    if spec.operation == "remote_message_poll_vote" {
+        require_non_empty_kv(inputs, "messageId", spec.operation)?
+        require_non_empty_kv(inputs, "pollId", spec.operation)?
+        require_non_empty_kv(inputs, "optionId", spec.operation)?
+    }
+    if spec.operation == "remote_message_questionnaire_submit" {
+        require_non_empty_kv(inputs, "messageId", spec.operation)?
+        require_non_empty_kv(inputs, "questionnaireId", spec.operation)?
+    }
+    ()
+}
+
+priv fn require_non_empty_kv(
+    inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    key: str,
+    op: str,
+) -> () fails { kloks_blood.techne_contract.TechneError } {
+    match find_kv(inputs, key) {
+        .Some(v) => {
+            if v.trim().len() == 0u64 {
+                fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "operation '${op}' requires non-empty '${key}'", false)
+            }
+            ()
+        }
+        .None => fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "operation '${op}' requires '${key}'", false)
+    }
+}
+
+pub fn build_agora_adapter_descriptor() -> kloks_blood.techne_adapter_registry.WorkflowNodeAdapterDescriptor {
+    let kinds: Vec<str> = Vec.new()
+    kinds.push(AGORA_WORKFLOW_NODE_KIND.clone())
+    let emits: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    emits.push(.CapabilityOutput)
+    emits.push(.Object)
+    emits.push(.String)
+    let accepts: Vec<kloks_blood.techne_contract.PortValueType> = Vec.new()
+    accepts.push(.CapabilityOutput)
+    accepts.push(.HydraAsset)
+    accepts.push(.FurnaceOutput)
+    accepts.push(.String)
+    accepts.push(.Object)
+    accepts.push(.Any)
+    kloks_blood.techne_adapter_registry.WorkflowNodeAdapterDescriptor {
+        contract_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        adapter_id: AGORA_WORKFLOW_ADAPTER_ID
+        category: .Agora
+        node_kinds: move kinds
+        operations: list_agora_operation_names()
+        emits: move emits
+        accepts: move accepts
+        supports_cancellation: true
+        requires_confirmation: true
+    }
+}
