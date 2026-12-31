@@ -1,0 +1,189 @@
+namespace kloks_blood.poseidon_client_server_tests
+pub struct MockPoseidonHttp {
+    pub health_status: u64
+    pub infer_status: u64
+    pub infer_body: str
+    pub fail_timeout: bool
+    pub health_calls: u64
+    pub infer_calls: u64
+}
+impl kloks_blood.provider_http.HttpTransport for MockPoseidonHttp {
+    fn send(
+        mut transport: Self,
+        req: kloks_blood.provider_http.HttpRequest,
+    ) -> kloks_blood.provider_http.HttpResponse fails { kloks_blood.provider_http.TransportError } {
+        if transport.fail_timeout { fail .Timeout }
+        if req.method == .Get {
+            transport.health_calls += 1u64
+            return kloks_blood.provider_http.HttpResponse {
+                status_code: transport.health_status, headers: Vec.new(), body: "ok", latency_ms: 4u64,
+            }
+        }
+        transport.infer_calls += 1u64
+        kloks_blood.provider_http.HttpResponse {
+            status_code: transport.infer_status, headers: Vec.new(), body: transport.infer_body.clone(), latency_ms: 25u64,
+        }
+    }
+}
+pub struct DummyResolver {}
+impl kloks_blood.provider_contract.PandoraCredentialResolver for DummyResolver {
+    fn resolve_grant(
+        resolver: Self,
+        cred_ref: kloks_blood.provider_contract.PandoraCredentialRef,
+        now_ms: u64,
+    ) -> kloks_blood.provider_contract.PandoraCredentialGrant fails { kloks_blood.provider_contract.ProviderError } {
+        let _ = resolver
+        let _ = now_ms
+        fail kloks_blood.provider_contract.ProviderError.new(
+            .AuthInvalid, cred_ref.provider_id, "No cloud grant",
+        )
+    }
+    fn list_account_aliases(resolver: Self, provider_id: str) -> Vec<str> {
+        let _ = resolver
+        let _ = provider_id
+        Vec.new()
+    }
+}
+priv fn make_model(model_id: str, tps: f64) -> kloks_blood.poseidon_contract.LocalModelRecord {
+    kloks_blood.poseidon_contract.LocalModelRecord {
+        model_id: model_id.clone()
+        display_name: model_id.clone()
+        model_family: "llama3"
+        runtime: .Vllm
+        state: .Available
+        ram_required_mb: 4096u64
+        vram_required_mb: 4096u64
+        capabilities: kloks_blood.poseidon_contract.PoseidonModelCapabilities {
+            supports_chat: true, supports_completion: true, supports_embeddings: false,
+            supports_streaming: true, supports_tool_calling: true, supports_structured_output: true,
+            supports_vision: false, supports_audio: false, supports_reasoning: true,
+            max_context_tokens: 32768u64, max_output_tokens: 4096u64,
+        }
+        storage: kloks_blood.poseidon_contract.PoseidonStorageRef {
+            local_cache_path: "/models/${model_id}", hydra_artifact_uri: .None,
+            checksum_sha256: .Some("sha256-ok"), artifact_size_mb: 4000u64, quantization: "Q4_K_M",
+        }
+        avg_tokens_per_sec: tps
+        loaded_at_ms: .None
+    }
+}
+priv fn make_instance(id: str, url: str) -> kloks_blood.poseidon_service.PoseidonInstance fails { kloks_blood.poseidon_contract.PoseidonError } {
+    let hw = kloks_blood.poseidon_contract.HardwareProfile {
+        host_os: "linux", cpu_arch: "x86_64", accelerator: .CudaGpu,
+        cpu_cores: 16u64, total_ram_mb: 65536u64, total_vram_mb: 24576u64, disk_free_mb: 500000u64,
+    }
+    let inst = kloks_blood.poseidon_service.PoseidonInstance.new(
+        id, "Node ${id}", url, "lab-gpu", .Vllm, hw, 8u64,
+        kloks_blood.poseidon_contract.PoseidonAuthPolicy.local_open(),
+    )?
+    inst.register_model(make_model("llama-8b", 120.0f64))?
+    inst.register_model(make_model("qwen-14b", 95.0f64))?
+    inst.load_model("llama-8b", 1000u64)?
+    inst.load_model("qwen-14b", 1000u64)?
+    inst
+}
+priv fn make_indra_req(tok: Option<str>) -> kloks_blood.indra_contract.IndraInferenceRequest {
+    kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: "req-pos-1"
+        operation_class: .Generation
+        profile: .Balanced
+        prompt: "Return JSON summary"
+        system_prompt: .None
+        requirement: kloks_blood.indra_contract.IntelligenceRequirement.general_default()
+        preferred_provider_id: .None
+        allow_cloud: false
+        allow_local: true
+        allow_fallback: false
+        stream: false
+        max_tokens: 256u64
+        account_alias: .None
+        caller_id: "techne"
+        poseidon_auth_token: tok.clone()
+        now_ms: 2000u64
+    }
+}
+test "poseidon_cs: single PoseidonServer hosts multiple canonical model shards" {
+    let inst = make_instance("pos-a", "https://pos-a.internal")?
+    let srv = kloks_blood.poseidon_client_server.PoseidonServer.new(inst)
+    let refs = srv.model_shard_refs()
+    assert refs.len() == 2u64
+    assert refs[0].shard_id == "poseidon:pos-a:llama-8b"
+    assert refs[1].shard_id == "poseidon:pos-a:qwen-14b"
+    assert srv.health() == .Healthy
+}
+test "poseidon_cs: remote HTTP discovery, structured inference, auth failure, unavailable & timeout" {
+    let inst_a = make_instance("pos-a", "https://pos-a.internal")?
+    let inst_b = make_instance("pos-b", "https://pos-b.internal")?
+    let eps: Vec<kloks_blood.poseidon_client_server.PoseidonRemoteEndpoint> = Vec.new()
+    eps.push(kloks_blood.poseidon_client_server.PoseidonRemoteEndpoint {
+        instance_id: "pos-a", endpoint_url: "https://pos-a.internal",
+        snapshot: inst_a.export_provider_snapshot(), timeout_ms: 5000u64,
+    })
+    eps.push(kloks_blood.poseidon_client_server.PoseidonRemoteEndpoint {
+        instance_id: "pos-b", endpoint_url: "https://pos-b.internal",
+        snapshot: inst_b.export_provider_snapshot(), timeout_ms: 5000u64,
+    })
+    // 1. Healthy remote inference + structured JSON validation
+    let http_ok = MockPoseidonHttp {
+        health_status: 200u64, infer_status: 200u64, infer_body: "{\"answer\":\"ok\"}",
+        fail_timeout: false, health_calls: 0u64, infer_calls: 0u64,
+    }
+    let tr_ok = kloks_blood.poseidon_client_server.RemoteHttpPoseidonTransport.new(move http_ok, move eps.clone())
+    let pclient = kloks_blood.poseidon_client_server.PoseidonClient.new(move tr_ok)
+    let indra = kloks_blood.indra_service.IndraService.new(.HighestScore)
+    let req_fields: Vec<kloks_blood.indra_contract.StructuredOutputFieldSpec> = Vec.new()
+    req_fields.push(kloks_blood.indra_contract.StructuredOutputFieldSpec {
+        name: "answer", field_type: .String, required: true, description: "Answer text",
+    })
+    let schema = kloks_blood.indra_contract.StructuredOutputSchema {
+        schema_name: "summary", fields: move req_fields, raw_json_schema: .None, strict: false,
+    }
+    let opts = kloks_blood.indra_contract.IndraStructuredInferenceOptions {
+        structured_output_schema: .Some(move schema), timeout_ms: .None, cancelled: false,
+    }
+    let dummy_http = MockPoseidonHttp {
+        health_status: 200u64, infer_status: 200u64, infer_body: "{}", fail_timeout: false, health_calls: 0u64, infer_calls: 0u64,
+    }
+    let out = indra.infer_with_poseidon_client(mut pclient, mut dummy_http, DummyResolver {}, make_indra_req(.Some("tok")), opts)?
+    assert out.structured_output is .Some(_)
+    assert out.response.output_text == "{\"answer\":\"ok\"}"
+    // 2. Unavailable remote endpoint marked Offline (no misleading availability score)
+    let http_503 = MockPoseidonHttp {
+        health_status: 503u64, infer_status: 503u64, infer_body: "down", fail_timeout: false, health_calls: 0u64, infer_calls: 0u64,
+    }
+    let tr_503 = kloks_blood.poseidon_client_server.RemoteHttpPoseidonTransport.new(move http_503, move eps.clone())
+    let pclient_503 = kloks_blood.poseidon_client_server.PoseidonClient.new(move tr_503)
+    let snaps_down = pclient_503.discover_snapshots()?
+    assert snaps_down[0].instance.health == .Offline
+    // 3. Auth failure (401) produces actionable InvalidCredentials error
+    let http_401 = MockPoseidonHttp {
+        health_status: 200u64, infer_status: 401u64, infer_body: "bad-token", fail_timeout: false, health_calls: 0u64, infer_calls: 0u64,
+    }
+    let tr_401 = kloks_blood.poseidon_client_server.RemoteHttpPoseidonTransport.new(move http_401, move eps.clone())
+    let pclient_401 = kloks_blood.poseidon_client_server.PoseidonClient.new(move tr_401)
+    let plain_opts = kloks_blood.indra_contract.IndraStructuredInferenceOptions { structured_output_schema: .None, timeout_ms: .None, cancelled: false }
+    let err_401 = try {
+        let _ = indra.infer_with_poseidon_client(mut pclient_401, mut dummy_http, DummyResolver {}, make_indra_req(.Some("bad-token")), plain_opts)?
+        false
+    } catch {
+        kloks_blood.indra_contract.IndraError { code, .. } => code == .InvalidCredentials
+    }
+    assert err_401
+    // 4. Timeout produces actionable ProviderOutage
+    let http_to = MockPoseidonHttp {
+        health_status: 200u64, infer_status: 200u64, infer_body: "", fail_timeout: true, health_calls: 0u64, infer_calls: 0u64,
+    }
+    let tr_to = kloks_blood.poseidon_client_server.RemoteHttpPoseidonTransport.new(move http_to, move eps)
+    let pclient_to = kloks_blood.poseidon_client_server.PoseidonClient.new(move tr_to)
+    let err_to = try {
+        let _ = pclient_to.infer(kloks_blood.poseidon_contract.PoseidonInferenceRequest {
+            request_id: "r-to", instance_id: "pos-a", model_id: "llama-8b", prompt: "hi",
+            system_prompt: .None, max_tokens: 16u64, temperature: 0.1f64, stream: false,
+            require_tool_calling: false, require_structured_output: false, auth_token: .None, caller_id: "techne",
+        })?
+        false
+    } catch {
+        kloks_blood.poseidon_contract.PoseidonError { code, .. } => code == .InstanceUnavailable
+    }
+    assert err_to
+}
