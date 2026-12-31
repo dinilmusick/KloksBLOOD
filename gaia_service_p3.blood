@@ -8,13 +8,15 @@ pub fn resolve_backend_path(
     rel_path: str,
     allow_empty: bool,
 ) -> str fails { GaiaServiceError } {
-    let norm = match kloks_blood.gaia_contract.normalize_gaia_path(rel_path, allow_empty) {
-        .Ok(p) => p
-        .Err(c) => fail GaiaServiceError.from_code(c, "Unsafe or invalid path '${rel_path}'")
+    let norm = try {
+        kloks_blood.gaia_contract.normalize_gaia_path(rel_path, allow_empty)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Unsafe or invalid path '${rel_path}'")
     }
-    match kloks_blood.gaia_contract.join_gaia_path(ws.root_path, norm) {
-        .Ok(full) => full
-        .Err(c) => fail GaiaServiceError.from_code(c, "Failed to join workspace root and path")
+    try {
+        kloks_blood.gaia_contract.join_gaia_path(ws.root_path, norm)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Failed to join workspace root and path")
     }
 }
 
@@ -29,9 +31,10 @@ pub fn GaiaService.stat_file<
     now_ms: u64,
 ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
     let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
-    let norm = match kloks_blood.gaia_contract.normalize_gaia_path(path, false) {
-        .Ok(p) => p
-        .Err(c) => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
+    let norm = try {
+        kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
+    } catch {
+        c => fail GaiaServiceError.from_code(c, "Invalid path '${path}'")
     }
     if service.working_area.read_file(workspace_id, norm) is .Some(wf) {
         return kloks_blood.gaia_contract.GaiaFileEntry {
@@ -65,7 +68,7 @@ pub fn GaiaService.write_text_file<
     let raw = std.bytes.of_str(text)
     let bytes: Vec<u8> = Vec.new()
     for i in 0..raw.len() { bytes.push(raw[i]) }
-    service.write_file(owner_id, workspace_id, path, move bytes, .Some("text/plain; charset=utf-8"), now_ms)?
+    service.write_file(owner_id, workspace_id, path, bytes, .Some("text/plain; charset=utf-8"), now_ms)?
 }
 
 pub fn GaiaService.read_text_file<
@@ -79,9 +82,10 @@ pub fn GaiaService.read_text_file<
     now_ms: u64,
 ) -> str fails { GaiaServiceError } {
     let bytes = service.read_file(owner_id, workspace_id, path, now_ms)?
-    match std.bytes.to_str(bytes.view_of()) {
-        .Some(s) => s
-        .None => fail GaiaServiceError.new(.InvalidInput, "File '${path}' contains non-UTF-8 binary data", false)
+    try {
+        std.bytes.to_str(bytes.view_of())?
+    } catch {
+        _ => fail GaiaServiceError.new(.InvalidInput, "File '${path}' contains non-UTF-8 binary data", false)
     }
 }
 
@@ -110,17 +114,13 @@ pub fn write_to_authoritative_backend<
     match ws.storage.mode {
         .DirectProvider => {
             let res_ref = ws.storage.resource_ref ?? ""
-            match service.direct_port.write(ctx, res_ref, full, content, content_type) {
-                .Ok(e) => e
-                .Err(c) => fail GaiaServiceError.from_code(c, "Direct provider write failed for '${norm_rel}'")
-            }
+            try { service.direct_port.write(ctx, res_ref, full, content, content_type)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider write failed for '${norm_rel}'") }
         }
         .HydraManaged => {
             let fid = ws.storage.hydra_folder_id ?? ""
-            match service.hydra_port.write(ctx, fid, full, content, content_type) {
-                .Ok(e) => e
-                .Err(c) => fail GaiaServiceError.from_code(c, "Hydra write failed for '${norm_rel}'")
-            }
+            try { service.hydra_port.write(ctx, fid, full, content, content_type)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra write failed for '${norm_rel}'") }
         }
     }
 }
@@ -139,17 +139,13 @@ pub fn read_from_authoritative_backend<
     match ws.storage.mode {
         .DirectProvider => {
             let res_ref = ws.storage.resource_ref ?? ""
-            match service.direct_port.read(ctx, res_ref, full) {
-                .Ok(b) => b
-                .Err(c) => fail GaiaServiceError.from_code(c, "Direct provider read failed for '${norm_rel}'")
-            }
+            try { service.direct_port.read(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider read failed for '${norm_rel}'") }
         }
         .HydraManaged => {
             let fid = ws.storage.hydra_folder_id ?? ""
-            match service.hydra_port.read(ctx, fid, full) {
-                .Ok(b) => b
-                .Err(c) => fail GaiaServiceError.from_code(c, "Hydra read failed for '${norm_rel}'")
-            }
+            try { service.hydra_port.read(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra read failed for '${norm_rel}'") }
         }
     }
 }
@@ -168,17 +164,13 @@ pub fn list_from_authoritative_backend<
     let raw = match ws.storage.mode {
         .DirectProvider => {
             let res_ref = ws.storage.resource_ref ?? ""
-            match service.direct_port.list(ctx, res_ref, full) {
-                .Ok(v) => v
-                .Err(c) => fail GaiaServiceError.from_code(c, "Direct provider list failed")
-            }
+            try { service.direct_port.list(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider list failed") }
         }
         .HydraManaged => {
             let fid = ws.storage.hydra_folder_id ?? ""
-            match service.hydra_port.list(ctx, fid, full) {
-                .Ok(v) => v
-                .Err(c) => fail GaiaServiceError.from_code(c, "Hydra list failed")
-            }
+            try { service.hydra_port.list(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra list failed") }
         }
     }
     let out: Vec<kloks_blood.gaia_contract.GaiaFileEntry> = Vec.new()
