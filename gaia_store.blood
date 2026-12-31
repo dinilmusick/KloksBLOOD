@@ -106,9 +106,10 @@ pub fn DurableGaiaWorkspaceStore.export_snapshot_json(
 pub fn DurableGaiaWorkspaceStore.from_snapshot_json(
     raw: str,
 ) -> DurableGaiaWorkspaceStore fails { kloks_blood.gaia_contract.GaiaErrorCode } {
-    let parsed = match std.json.decode<GaiaDurableSnapshot>(raw) {
-        .Ok(snap) => snap
-        .Err(_) => fail .InvalidInput
+    let parsed = try {
+        std.json.decode<GaiaDurableSnapshot>(raw)?
+    } catch {
+        _ => fail .InvalidInput
     }
     DurableGaiaWorkspaceStore {
         workspaces: move parsed.workspaces
