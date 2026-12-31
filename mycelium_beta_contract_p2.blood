@@ -1,0 +1,127 @@
+namespace kloks_blood.mycelium_beta_contract
+
+// Extended Mycelium Beta contracts: auth grants, worker coordination,
+// endpoint scope classification, audit trail, reconciliation, and redaction.
+
+pub const BETA_DEFAULT_LEASE_TTL_MS: u64 = 90000u64
+
+pub const BETA_MAX_LEASE_TTL_MS: u64 = 900000u64
+
+pub const BETA_MAX_OUTBOX_ATTEMPTS: u64 = 5u64
+
+pub const BETA_DEFAULT_HEARTBEAT_STALE_MS: u64 = 120000u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BetaEndpointScope {
+    Localhost
+    Lan
+    Wan
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BetaWorkerAvailability {
+    Available
+    Busy
+    Draining
+    Suspended
+    Offline
+    Revoked
+}
+
+@derive(Show, std.Json)
+pub struct BetaAuthGrant {
+    pub grant_id: str
+    pub token_fingerprint: str
+    pub application_id: str
+    pub service_id: str
+    pub owner_id: str
+    pub tenant_id: str
+    pub allowed_scopes: Vec<str>
+    pub revoked: bool
+    pub expires_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaWorkerRegistration {
+    pub worker_id: str
+    pub application_id: str
+    pub owner_id: str
+    pub session_id: str
+    pub hostname: str
+    pub platform: str
+    pub capabilities: Vec<str>
+    pub max_concurrency: u64
+    pub active_jobs: u64
+    pub availability: BetaWorkerAvailability
+    pub heartbeat_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaReconciliationReport {
+    pub expired_jobs_requeued: u64
+    pub expired_jobs_dead_lettered: u64
+    pub expired_events_requeued: u64
+    pub expired_events_dead_lettered: u64
+    pub stale_workers_offlined: u64
+    pub reconciled_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaCoordAuditLog {
+    pub seq: u64
+    pub actor_application_id: str
+    pub owner_id: str
+    pub operation: str
+    pub resource_id: str
+    pub outcome: str
+    pub safe_detail: str
+    pub recorded_at_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct BetaOmegaPeerDiscovery {
+    pub target_application_id: str
+    pub target_service_id: str
+    pub peer_id: str
+    pub selected_endpoint: str
+    pub endpoint_scope: BetaEndpointScope
+    pub supported_transports: Vec<str>
+    pub trust_verified_externally: bool
+}
+
+pub fn make_beta_error(kind: BetaErrorKind, code: str, message: str, retryable: bool) -> BetaError {
+    BetaError {
+        kind
+        code: code.clone()
+        message: redact_beta_secret_text(message)
+        retryable
+    }
+}
+
+pub fn classify_endpoint_scope(endpoint: str) -> BetaEndpointScope {
+    let lower = endpoint.trim().lower()
+    if lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("[::1]") || lower.starts_with("ipc://") || lower.starts_with("unix://") || lower.starts_with("mem://") {
+        return .Localhost
+    }
+    if lower.contains("://10.") || lower.contains("://192.168.") || lower.contains("://172.16.") || lower.contains(".local") || lower.contains(".internal") {
+        return .Lan
+    }
+    .Wan
+}
+
+pub fn redact_beta_secret_text(raw: str) -> str {
+    let lower = raw.lower()
+    if lower.contains("bearer ") || lower.contains("sk_") || lower.contains("ghp_") || lower.contains("eyj") || lower.contains("password=") || lower.contains("secret=") || lower.contains("apikey=") {
+        return "[REDACTED_SENSITIVE_DETAIL]"
+    }
+    raw.clone()
+}
+
+pub fn has_scope(scopes: Vec<str>, required: str) -> bool {
+    for i in 0..scopes.len() {
+        if scopes[i] == required || scopes[i] == "*" || scopes[i] == "beta:*" {
+            return true
+        }
+    }
+    false
+}
