@@ -1,0 +1,142 @@
+namespace kloks_blood.mycelium_beta_hub
+
+// Centralized Mycelium Beta Hub:
+// Authenticates clients via BetaAuthGrant, enforces owner/tenant/application isolation,
+// enforces explicit service exposure & authorization, and records safe audit logs.
+
+pub struct BetaHub<S> {
+    pub store: S
+    pub grants: Vec<kloks_blood.mycelium_beta_contract.BetaAuthGrant>
+    pub audit_logs: Vec<kloks_blood.mycelium_beta_contract.BetaCoordAuditLog>
+    pub next_audit_seq: u64
+    pub now_ms: u64
+}
+
+pub fn BetaHub.new<S>(move store: S, now_ms: u64) -> BetaHub<S> {
+    BetaHub { store: move store, grants: Vec.new(), audit_logs: Vec.new(), next_audit_seq: 1u64, now_ms }
+}
+
+pub fn BetaHub.issue_grant<S>(mut hub: BetaHub<S>, grant: kloks_blood.mycelium_beta_contract.BetaAuthGrant) -> () {
+    hub.grants.push(grant.clone())
+}
+
+pub fn BetaHub.revoke_grant<S>(mut hub: BetaHub<S>, grant_id: str) -> bool {
+    for i in 0..hub.grants.len() {
+        if hub.grants[i].grant_id == grant_id {
+            hub.grants[i].revoked = true
+            return true
+        }
+    }
+    false
+}
+
+pub fn authorize_caller<S>(
+    hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    required_scope: str,
+    now_ms: u64,
+) -> kloks_blood.mycelium_beta_contract.BetaAuthGrant fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    if caller.application_id.trim().len() == 0u64 || caller.owner_id.trim().len() == 0u64 {
+        fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .Unauthorized, "BETA_CALLER_UNIDENTIFIED", "authenticated application_id and owner_id required", false,
+        )
+    }
+    for i in 0..hub.grants.len() {
+        let g = hub.grants[i]
+        if g.application_id == caller.application_id && g.owner_id == caller.owner_id {
+            if g.revoked {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(.Unauthorized, "BETA_GRANT_REVOKED", "application auth grant is revoked", false)
+            }
+            if g.expires_at_ms <= now_ms {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(.Unauthorized, "BETA_GRANT_EXPIRED", "application auth grant has expired", false)
+            }
+            if !kloks_blood.mycelium_beta_contract.has_scope(g.allowed_scopes, required_scope) {
+                fail kloks_blood.mycelium_beta_contract.make_beta_error(.Forbidden, "BETA_INSUFFICIENT_SCOPE", "caller lacks required coordination scope", false)
+            }
+            return g.clone()
+        }
+    }
+    fail kloks_blood.mycelium_beta_contract.make_beta_error(.Unauthorized, "BETA_GRANT_NOT_FOUND", "no valid auth grant for caller", false)
+}
+
+fn record_hub_audit<S>(
+    mut hub: BetaHub<S>,
+    caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    operation: str,
+    resource_id: str,
+    outcome: str,
+    detail: str,
+    now_ms: u64,
+) -> () {
+    let seq = hub.next_audit_seq
+    hub.next_audit_seq = hub.next_audit_seq + 1u64
+    hub.audit_logs.push(kloks_blood.mycelium_beta_contract.BetaCoordAuditLog {
+        seq, actor_application_id: caller.application_id.clone(), owner_id: caller.owner_id.clone(),
+        operation: operation.clone(), resource_id: resource_id.clone(), outcome: outcome.clone(),
+        safe_detail: kloks_blood.mycelium_beta_contract.redact_beta_secret_text(detail), recorded_at_ms: now_ms,
+    })
+}
+
+impl<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore> kloks_blood.mycelium_beta_service.MyceliumBetaClient for BetaHub<S> {
+    fn register_application(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, record: kloks_blood.mycelium_beta_contract.BetaApplicationRegistration) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:apps:write", client.now_ms)?
+        if record.application_id != caller.application_id {
+            fail kloks_blood.mycelium_beta_contract.make_beta_error(.Forbidden, "BETA_CROSS_APP_DENIED", "caller cannot register a different application_id", false)
+        }
+        let app_id = record.application_id.clone()
+        client.store.register_application(record)?
+        record_hub_audit(mut client, caller, "register_application", app_id, "ok", "registered", client.now_ms)
+        ()
+    }
+    fn publish_service(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, publication: kloks_blood.mycelium_beta_contract.BetaServicePublication) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:services:write", client.now_ms)?
+        if publication.application_id != caller.application_id {
+            fail kloks_blood.mycelium_beta_contract.make_beta_error(.Forbidden, "BETA_CROSS_APP_SERVICE_DENIED", "caller cannot publish service for another application", false)
+        }
+        let svc_id = publication.service_id.clone()
+        client.store.publish_service(publication)?
+        record_hub_audit(mut client, caller, "publish_service", svc_id, "ok", "published", client.now_ms)
+        ()
+    }
+    fn discover_application(client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, application_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaApplicationRegistration> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:apps:read", client.now_ms)?
+        client.store.get_application(application_id)?
+    }
+    fn discover_service(client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, application_id: str, service_id: str) -> Option<kloks_blood.mycelium_beta_contract.BetaServicePublication> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:services:read", client.now_ms)?
+        match client.store.resolve_service(application_id, service_id)? {
+            .Some(pub_rec) => {
+                if !pub_rec.explicitly_exposed && pub_rec.application_id != caller.application_id {
+                    fail kloks_blood.mycelium_beta_contract.make_beta_error(.Forbidden, "BETA_SERVICE_NOT_EXPOSED", "service is not explicitly exposed to peer applications", false)
+                }
+                .Some(pub_rec)
+            }
+            .None => .None
+        }
+    }
+    fn enqueue(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, job: kloks_blood.mycelium_beta_contract.BetaJobSubmission) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:jobs:write", client.now_ms)?
+        if job.owner_id != caller.owner_id || job.caller_application_id != caller.application_id {
+            fail kloks_blood.mycelium_beta_contract.make_beta_error(.Forbidden, "BETA_OWNER_ISOLATION_DENIED", "job owner_id and caller_application_id must match caller", false)
+        }
+        let jid = job.job_id.clone()
+        client.store.enqueue_job(job)?
+        record_hub_audit(mut client, caller, "enqueue_job", jid, "ok", "enqueued", client.now_ms)
+        ()
+    }
+    fn claim(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, queue_name: str, consumer_id: str, now_ms: u64, lease_ttl_ms: u64) -> Option<kloks_blood.mycelium_beta_contract.BetaJobLease> fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:jobs:claim", now_ms)?
+        client.store.claim_next_job(queue_name, consumer_id, now_ms, lease_ttl_ms)?
+    }
+    fn renew(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, lease: kloks_blood.mycelium_beta_contract.BetaJobLease, now_ms: u64, lease_ttl_ms: u64) -> kloks_blood.mycelium_beta_contract.BetaJobLease fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:jobs:claim", now_ms)?
+        client.store.renew_job_lease(lease, now_ms, lease_ttl_ms)?
+    }
+    fn submit_receipt(mut client: Self, caller: kloks_blood.mycelium_beta_contract.BetaCaller, receipt: kloks_blood.mycelium_beta_contract.BetaJobReceipt) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+        let _ = authorize_caller(client, caller, "beta:jobs:claim", receipt.completed_at_ms)?
+        let jid = receipt.job_id.clone()
+        client.store.record_job_receipt(receipt)?
+        record_hub_audit(mut client, caller, "submit_receipt", jid, "ok", "receipt_recorded", client.now_ms)
+        ()
+    }
+}
