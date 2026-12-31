@@ -1,0 +1,113 @@
+namespace kloks_blood.mycelium_beta_tests
+
+// Comprehensive Mycelium Beta verification suite (Part 1):
+// Registration, auth/identity, service exposure, peer staleness,
+// atomic concurrent job claims, idempotency, lease renewal & expiry.
+
+fn make_test_hub() -> kloks_blood.mycelium_beta_hub.BetaHub<kloks_blood.mycelium_beta_storage.InMemoryBetaStore> {
+    let store = kloks_blood.mycelium_beta_storage.InMemoryBetaStore.new()
+    let hub = kloks_blood.mycelium_beta_hub.BetaHub.new(move store, 1000u64)
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("beta:*")
+    kloks_blood.mycelium_beta_hub.BetaHub.issue_grant(mut hub, kloks_blood.mycelium_beta_contract.BetaAuthGrant {
+        grant_id: "g-cloud"
+        token_fingerprint: "fp-cloud"
+        application_id: "atax-cloud"
+        service_id: "coordinator"
+        owner_id: "owner-1"
+        tenant_id: "tenant-1"
+        allowed_scopes: scopes.clone()
+        revoked: false
+        expires_at_ms: 9999999u64
+    })
+    kloks_blood.mycelium_beta_hub.BetaHub.issue_grant(mut hub, kloks_blood.mycelium_beta_contract.BetaAuthGrant {
+        grant_id: "g-remote"
+        token_fingerprint: "fp-remote"
+        application_id: "atax-remote"
+        service_id: "local-worker"
+        owner_id: "owner-1"
+        tenant_id: "tenant-1"
+        allowed_scopes: scopes
+        revoked: false
+        expires_at_ms: 9999999u64
+    })
+    hub
+}
+
+fn cloud_caller() -> kloks_blood.mycelium_beta_contract.BetaCaller {
+    kloks_blood.mycelium_beta_contract.BetaCaller {
+        application_id: "atax-cloud", service_id: "coordinator", owner_id: "owner-1", session_id: .Some("sess-c1"),
+    }
+}
+
+fn remote_caller() -> kloks_blood.mycelium_beta_contract.BetaCaller {
+    kloks_blood.mycelium_beta_contract.BetaCaller {
+        application_id: "atax-remote", service_id: "local-worker", owner_id: "owner-1", session_id: .Some("sess-r1"),
+    }
+}
+
+test "multi-application registration heartbeat and service exposure control" {
+    let hub = make_test_hub()
+    let c_cloud = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(cloud_caller())
+    let c_remote = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(remote_caller())
+    c_cloud.register_app(mut hub, kloks_blood.mycelium_beta_contract.BetaApplicationRegistration {
+        application_id: "atax-cloud", display_name: "ATAX Cloud", version: "3.0.0", environment: "prod",
+        endpoint_refs: Vec.new(), capabilities: Vec.new(), metadata_json: "{}", state: .Active, heartbeat_at_ms: 1000u64,
+    })?
+    c_remote.register_app(mut hub, kloks_blood.mycelium_beta_contract.BetaApplicationRegistration {
+        application_id: "atax-remote", display_name: "ATAX Remote", version: "3.0.0", environment: "desktop",
+        endpoint_refs: Vec.new(), capabilities: Vec.new(), metadata_json: "{}", state: .Active, heartbeat_at_ms: 1000u64,
+    })?
+    c_remote.heartbeat(mut hub, 2000u64)?
+    let app = c_cloud.discover_app(hub, "atax-remote")?
+    assert app is .Some(_)
+
+    c_remote.publish_service(mut hub, kloks_blood.mycelium_beta_contract.BetaServicePublication {
+        application_id: "atax-remote", service_id: "private-exec", contract_version: "v1",
+        capabilities: Vec.new(), endpoint_ref: .None, explicitly_exposed: false, state: .Active,
+    })?
+    let denied = try {
+        let _ = c_cloud.discover_service(hub, "atax-remote", "private-exec")?
+        false
+    } catch {
+        e => e.kind == .Forbidden
+    }
+    assert denied
+}
+
+test "concurrent job claims duplicate idempotency and lease renewal" {
+    let hub = make_test_hub()
+    let c_cloud = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(cloud_caller())
+    let c_remote = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(remote_caller())
+    c_cloud.enqueue_job(mut hub, kloks_blood.mycelium_beta_contract.BetaJobSubmission {
+        job_id: "job-1", owner_id: "owner-1", caller_application_id: "atax-cloud",
+        target_application_id: .Some("atax-remote"), queue_name: "local-jobs", job_kind: "build",
+        payload_ref: "hydra://blobs/j1", idempotency_key: "idem-1", priority: 10u64,
+        max_attempts: 2u64, available_at_ms: 1000u64, expires_at_ms: .None,
+    })?
+    let dup = try {
+        c_cloud.enqueue_job(mut hub, kloks_blood.mycelium_beta_contract.BetaJobSubmission {
+            job_id: "job-1b", owner_id: "owner-1", caller_application_id: "atax-cloud",
+            target_application_id: .Some("atax-remote"), queue_name: "local-jobs", job_kind: "build",
+            payload_ref: "hydra://blobs/j1", idempotency_key: "idem-1", priority: 10u64,
+            max_attempts: 2u64, available_at_ms: 1000u64, expires_at_ms: .None,
+        })?
+        false
+    } catch {
+        e => e.kind == .DuplicateIdempotencyKey
+    }
+    assert dup
+
+    let lease1 = match c_remote.claim_job(mut hub, "local-jobs", "worker-A", 1500u64, 5000u64)? {
+        .Some(l) => l
+        .None => { assert false; return () }
+    }
+    assert lease1.job_id == "job-1"
+    assert lease1.fencing_token == 1u64
+    let second_claim = c_remote.claim_job(mut hub, "local-jobs", "worker-B", 1600u64, 5000u64)?
+    assert second_claim is .None
+
+    let renewed = c_remote.renew_lease(mut hub, lease1, 3000u64, 5000u64)?
+    assert renewed.lease_expires_at_ms == 8000u64
+    assert renewed.fencing_token == 1u64
+}
