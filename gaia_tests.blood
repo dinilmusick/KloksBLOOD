@@ -1,0 +1,195 @@
+namespace kloks_blood.gaia_tests
+
+// Gaia Test Suite (Part 1): Shared Fixtures and Tests 1-6
+// (Persistent lifecycle, Temporary lifecycle & expiry, Owner isolation,
+// File & directory CRUD, Binary & text handling, Path traversal rejection).
+
+pub fn make_test_pandora() -> kloks_blood.provider_contract.MockPandoraResolver {
+    let resolver = kloks_blood.provider_contract.MockPandoraResolver.new()
+    let gd_scopes: Vec<str> = Vec.new()
+    gd_scopes.push("drive.file")
+    resolver.register_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "grant-gd-1"
+        provider_id: "google_drive"
+        account_alias: "owner-gd"
+        account_id: "acc-gd-1"
+        scheme: .BearerToken
+        header_name: "Authorization"
+        secret_value: "ya29.secret_gdrive_token_999"
+        secondary_secret: .None
+        granted_scopes: move gd_scopes
+        issued_at_ms: 1000u64
+        expires_at_ms: .Some(100000u64)
+        revoked: false
+    })
+    let b2_scopes: Vec<str> = Vec.new()
+    b2_scopes.push("readFiles")
+    b2_scopes.push("writeFiles")
+    resolver.register_grant(kloks_blood.provider_contract.PandoraCredentialGrant {
+        grant_id: "grant-b2-1"
+        provider_id: "backblaze"
+        account_alias: "owner-b2"
+        account_id: "acc-b2-1"
+        scheme: .BasicKeyPair
+        header_name: "Authorization"
+        secret_value: "K00secret_b2_app_key_777"
+        secondary_secret: .Some("003keyid")
+        granted_scopes: move b2_scopes
+        issued_at_ms: 1000u64
+        expires_at_ms: .Some(100000u64)
+        revoked: false
+    })
+    move resolver
+}
+
+pub fn make_direct_service(
+    family: kloks_blood.gaia_contract.GaiaProviderFamily,
+) -> kloks_blood.gaia_service.GaiaService<
+    kloks_blood.gaia_backends.GaiaDirectProviderPort<kloks_blood.provider_contract.MockPandoraResolver>,
+    kloks_blood.gaia_backends.GaiaHydraAdapter,
+> {
+    let pandora = make_test_pandora()
+    let direct = kloks_blood.gaia_backends.GaiaDirectProviderPort.new(family, move pandora)
+    let hydra = kloks_blood.gaia_backends.GaiaHydraAdapter.new()
+    kloks_blood.gaia_service.GaiaService.new(
+        kloks_blood.gaia_store.DurableGaiaWorkspaceStore.new(),
+        move direct,
+        move hydra,
+    )
+}
+
+pub fn make_direct_selection(
+    family: kloks_blood.gaia_contract.GaiaProviderFamily,
+    account_ref: str,
+    resource_ref: str,
+) -> kloks_blood.gaia_contract.GaiaStorageSelection {
+    kloks_blood.gaia_contract.GaiaStorageSelection {
+        mode: .DirectProvider
+        provider_family: .Some(family)
+        account_ref: .Some(account_ref.clone())
+        resource_ref: .Some(resource_ref.clone())
+        hydra_folder_id: .None
+    }
+}
+
+pub fn make_hydra_selection() -> kloks_blood.gaia_contract.GaiaStorageSelection {
+    kloks_blood.gaia_contract.GaiaStorageSelection {
+        mode: .HydraManaged
+        provider_family: .None
+        account_ref: .None
+        resource_ref: .None
+        hydra_folder_id: .None
+    }
+}
+
+test "gaia 1: persistent workspace creation, retrieval, listing, update, and safe delete" {
+    let svc = make_direct_service(.BackblazeB2)
+    let ws = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-persist-1"
+        owner_id: "alice"
+        name: "Studio Project"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-studio")
+        root_path: "projects/studio"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    assert ws.workspace_id == "ws-persist-1"
+    assert ws.state == .Ready
+    let fetched = svc.get_workspace("alice", "ws-persist-1")?
+    assert fetched.name == "Studio Project"
+    assert svc.list_workspaces("alice").len() == 1u64
+    let updated = svc.update_workspace(kloks_blood.gaia_contract.GaiaWorkspaceUpdateInput {
+        owner_id: "alice"
+        workspace_id: "ws-persist-1"
+        name: .Some("Studio Project v2")
+        sync_policy: .Some(.Manual)
+        expires_at_ms: .None
+        now_ms: 3000u64
+    })?
+    assert updated.name == "Studio Project v2"
+    assert updated.sync_policy == .Manual
+    assert svc.delete_workspace("alice", "ws-persist-1", 4000u64)?
+    assert svc.list_workspaces("alice").len() == 0u64
+}
+
+test "gaia 2: temporary workspace lifecycle, expiration cleanup, and write rejection" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-temp-1"
+        owner_id: "alice"
+        name: "Scratch"
+        kind: .Temporary
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-scratch")
+        root_path: "tmp/scratch"
+        expires_at_ms: .Some(5000u64)
+        sync_policy: .Manual
+        now_ms: 2000u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-temp-1", "notes.txt", "ephemeral", 2500u64)?
+    assert svc.read_text_file("alice", "ws-temp-1", "notes.txt", 3000u64)? == "ephemeral"
+    let swept = svc.expire_temporary_workspaces(5000u64)
+    assert swept == 1u64
+    assert !svc.working_area.is_initialized("ws-temp-1")
+    let write_after = svc.write_text_file("alice", "ws-temp-1", "late.txt", "blocked", 5500u64)
+    assert write_after is .Err(err) && err.code == .TemporaryWorkspaceExpired
+}
+
+test "gaia 3: strict owner isolation across workspace and file operations" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-owned"
+        owner_id: "alice"
+        name: "Private"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-priv")
+        root_path: "priv"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    let _ = svc.write_text_file("alice", "ws-owned", "secret.txt", "top-secret", 2100u64)?
+    assert svc.list_workspaces("bob").len() == 0u64
+    let get_bob = svc.get_workspace("bob", "ws-owned")
+    assert get_bob is .Err(e1) && e1.code == .OwnerAccessDenied
+    let read_bob = svc.read_text_file("bob", "ws-owned", "secret.txt", 2200u64)
+    assert read_bob is .Err(e2) && e2.code == .OwnerAccessDenied
+    let del_bob = svc.delete_workspace("bob", "ws-owned", 2300u64)
+    assert del_bob is .Err(e3) && e3.code == .OwnerAccessDenied
+}
+
+test "gaia 4 & 5 & 6: file/dir CRUD, binary & text files, and path traversal rejection" {
+    let svc = make_direct_service(.BackblazeB2)
+    let _ = svc.create_workspace(kloks_blood.gaia_contract.GaiaWorkspaceCreateInput {
+        workspace_id: "ws-fs"
+        owner_id: "alice"
+        name: "FS"
+        kind: .Persistent
+        storage: make_direct_selection(.BackblazeB2, "owner-b2", "bucket-fs")
+        root_path: "root"
+        expires_at_ms: .None
+        sync_policy: .OnWrite
+        now_ms: 2000u64
+    })?
+    assert svc.mkdir("alice", "ws-fs", "assets/audio", 2100u64)?
+    let _ = svc.write_text_file("alice", "ws-fs", "docs/readme.txt", "hello gaia", 2200u64)?
+    assert svc.read_text_file("alice", "ws-fs", "docs/readme.txt", 2250u64)? == "hello gaia"
+    let bin: Vec<u8> = Vec.new()
+    bin.push(0u8)
+    bin.push(255u8)
+    bin.push(137u8)
+    bin.push(80u8)
+    let bin_entry = svc.write_file("alice", "ws-fs", "assets/audio/raw.bin", move bin, .Some("application/octet-stream"), 2300u64)?
+    assert bin_entry.size_bytes == 4u64
+    let read_bin = svc.read_file("alice", "ws-fs", "assets/audio/raw.bin", 2350u64)?
+    assert read_bin.len() == 4u64 && read_bin[0] == 0u8 && read_bin[1] == 255u8
+    let meta = svc.stat_file("alice", "ws-fs", "assets/audio/raw.bin", 2360u64)?
+    assert meta.size_bytes == 4u64
+    assert svc.list_files("alice", "ws-fs", "", 2370u64)?.len() >= 2u64
+    assert svc.delete_file("alice", "ws-fs", "docs/readme.txt", 2400u64)?
+    assert svc.write_text_file("alice", "ws-fs", "../escape.txt", "x", 2500u64) is .Err(t1) && t1.code == .PathTraversal
+    assert svc.read_file("alice", "ws-fs", "a/../../b", 2500u64) is .Err(t2) && t2.code == .PathTraversal
+    assert svc.read_file("alice", "ws-fs", "/etc/passwd", 2500u64) is .Err(t3) && t3.code == .PathTraversal
+    assert svc.read_file("alice", "ws-fs", "C:\\Windows\\win.ini", 2500u64) is .Err(t4) && t4.code == .PathTraversal
+}
