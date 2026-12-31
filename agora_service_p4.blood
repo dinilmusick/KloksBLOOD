@@ -1,0 +1,186 @@
+namespace kloks_blood.agora_service
+
+// Agora Canonical Service Facade (Part 4):
+// Plan mode (Conversation -> Plan -> Board) with durable storage, optimistic
+// concurrency revision checks, and strict non-orphan invariants.
+
+pub fn AgoraService.create_plan<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    title: str,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.AgoraPlan fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id.clone(), "agora:write")?
+    let existing = svc.store.list_plans(caller.owner_id.clone(), conversation_id.clone())?
+    let resolved_title = if title.trim().len() > 0u64 {
+        title.trim()
+    } else {
+        "Plan ${existing.len() + 1u64}"
+    }
+    if resolved_title.len() > kloks_blood.agora_contract.AGORA_MAX_TITLE_CHARS {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "plan title exceeds max length", false)
+    }
+    let is_first = existing.len() == 0u64
+    let plan = kloks_blood.agora_contract.AgoraPlan {
+        id: "pending"
+        conversation_id: conversation_id.clone()
+        owner_id: caller.owner_id.clone()
+        title: resolved_title
+        is_primary: is_first
+        primary_board_id: .None
+        created_by: caller.actor_id.clone()
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        archived: false
+        revision: 1u64
+    }
+    let created = svc.store.create_plan(plan)?
+    if is_first {
+        let exp_rev = conv.revision
+        conv.primary_plan_id = .Some(created.id.clone())
+        conv.updated_at_ms = now_ms
+        conv.revision += 1u64
+        svc.store.update_conversation(conv, exp_rev)?
+    }
+    svc.events.publish_conversation_event(caller.owner_id, conversation_id, "plan.created", caller.actor_id, created.id.clone(), "{}", now_ms)?
+    created
+}
+
+pub fn AgoraService.open_primary_plan<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+) -> Option<kloks_blood.agora_contract.AgoraPlan> fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    match conv.primary_plan_id {
+        .Some(pid) => svc.store.get_plan(caller.owner_id, pid)?
+        .None => {
+            let plans = svc.store.list_plans(caller.owner_id, conversation_id)?
+            if plans.len() > 0u64 { svc.store.get_plan(caller.owner_id, plans[0].id.clone())? } else { .None }
+        }
+    }
+}
+
+pub fn AgoraService.list_plans<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+) -> Vec<kloks_blood.agora_contract.AgoraPlan> fails { kloks_blood.agora_contract.AgoraError } {
+    require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    svc.store.list_plans(caller.owner_id, conversation_id)?
+}
+
+pub fn AgoraService.rename_plan<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    plan_id: str,
+    new_title: str,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.AgoraPlan fails { kloks_blood.agora_contract.AgoraError } {
+    kloks_blood.agora_contract.validate_caller(caller, "agora:write")?
+    let clean = new_title.trim()
+    if clean.len() == 0u64 || clean.len() > kloks_blood.agora_contract.AGORA_MAX_TITLE_CHARS {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "plan title must be 1..200 chars", false)
+    }
+    let plan = match svc.store.get_plan(caller.owner_id.clone(), plan_id)? {
+        .Some(p) => p
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "plan not found", false)
+    }
+    require_participant(svc, caller, plan.conversation_id.clone(), "agora:write")?
+    plan.title = clean
+    plan.updated_at_ms = now_ms
+    plan.revision += 1u64
+    let saved = svc.store.update_plan(plan, expected_revision)?
+    svc.events.publish_conversation_event(caller.owner_id, saved.conversation_id.clone(), "plan.renamed", caller.actor_id, saved.id.clone(), "{}", now_ms)?
+    saved
+}
+
+pub fn AgoraService.create_plan_board<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    plan_id: str,
+    title: str,
+    document_json: str,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } {
+    if !kloks_blood.agora_contract.validate_plan_board_input(conversation_id, title, document_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid plan board input", false)
+    }
+    if kloks_blood.agora_contract.contains_embedded_secret(document_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "board document must not embed credentials or secrets", false)
+    }
+    require_participant(svc, caller, conversation_id.clone(), "agora:write")?
+    let plan = match svc.store.get_plan(caller.owner_id.clone(), plan_id.clone())? {
+        .Some(p) => p
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "parent plan not found", false)
+    }
+    if plan.conversation_id != conversation_id {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "plan does not belong to conversation", false)
+    }
+    let board = kloks_blood.agora_contract.PlanBoard {
+        id: "pending"
+        conversation_id: conversation_id.clone()
+        plan_id: plan_id.clone()
+        owner_id: caller.owner_id.clone()
+        title: title.trim()
+        document_json: document_json.clone()
+        revision: 1u64
+        created_by: caller.actor_id.clone()
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        archived: false
+    }
+    let created = svc.store.create_plan_board(board)?
+    match plan.primary_board_id {
+        .None => {
+            let exp_rev = plan.revision
+            plan.primary_board_id = .Some(created.id.clone())
+            plan.updated_at_ms = now_ms
+            plan.revision += 1u64
+            svc.store.update_plan(plan, exp_rev)?
+        }
+        .Some(_) => {}
+    }
+    svc.events.publish_conversation_event(caller.owner_id, conversation_id, "plan_board.created", caller.actor_id, created.id.clone(), "{}", now_ms)?
+    created
+}
+
+pub fn AgoraService.save_plan_board<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    board_id: str,
+    document_json: str,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError } {
+    kloks_blood.agora_contract.validate_caller(caller, "agora:write")?
+    let current = match svc.store.get_plan_board(caller.owner_id.clone(), board_id)? {
+        .Some(row) => row
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "plan board not found", false)
+    }
+    require_participant(svc, caller, current.conversation_id.clone(), "agora:write")?
+    if !kloks_blood.agora_contract.validate_plan_board_input(current.conversation_id, current.title, document_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid board document", false)
+    }
+    if kloks_blood.agora_contract.contains_embedded_secret(document_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "board document must not embed credentials or secrets", false)
+    }
+    current.document_json = document_json.clone()
+    current.revision += 1u64
+    current.updated_at_ms = now_ms
+    let saved = svc.store.save_plan_board(current, expected_revision)?
+    svc.events.publish_conversation_event(caller.owner_id, saved.conversation_id.clone(), "plan_board.updated", caller.actor_id, saved.id.clone(), "{}", now_ms)?
+    saved
+}
+
+pub fn AgoraService.list_plan_boards<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+) -> Vec<kloks_blood.agora_contract.PlanBoard> fails { kloks_blood.agora_contract.AgoraError } {
+    require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    svc.store.list_plan_boards(caller.owner_id, conversation_id)?
+}

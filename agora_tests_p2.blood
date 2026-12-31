@@ -1,0 +1,148 @@
+namespace kloks_blood.agora_tests
+
+// Agora Native Blood Test Suite (Part 2):
+// Plan mode (Conversation -> Plan -> Board), collaborative board engine ops,
+// concurrent board revision conflict handling, participant isolation, and unauthorized access.
+
+priv fn make_op(action: kloks_blood.agora_board.BoardOpAction) -> kloks_blood.agora_board.BoardOp {
+    kloks_blood.agora_board.BoardOp {
+        action: action
+        target_id: .None
+        element: .None
+        from_id: .None
+        to_id: .None
+        label: .None
+        group_member_ids: Vec.new()
+    }
+}
+
+test "agora 6: plan creation, conversation association, multiple named plans, and non-orphan rule" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = make_caller("owner-1", "bob", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let p1 = svc.create_plan(alice, conv.id.clone(), "Launch Plan", 1100u64)?
+    assert p1.conversation_id == conv.id
+    let p2 = svc.create_plan(bob, conv.id.clone(), "Contingency Plan", 1200u64)?
+    assert p2.conversation_id == conv.id
+    let primary = svc.open_primary_plan(bob, conv.id.clone())?
+    match primary {
+        .Some(p) => assert p.id == p1.id
+        .None => assert false
+    }
+    let renamed = svc.rename_plan(alice, p1.id.clone(), "Launch Plan Q1", 1u64, 1300u64)?
+    assert renamed.title == "Launch Plan Q1"
+    assert renamed.revision == 2u64
+    let all_plans = svc.list_plans(bob, conv.id.clone())?
+    assert all_plans.len() == 2u64
+    let orphan_rejected = try {
+        let _bad = svc.create_plan(alice, "non-existent-conv", "Orphan", 1400u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .NotFound
+    }
+    assert orphan_rejected
+}
+
+test "agora 7: board creation, collaborative board operations, cascade delete, and undo/redo" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let plan = svc.create_plan(alice, conv.id.clone(), "Architecture", 1100u64)?
+    let doc = kloks_blood.agora_board.create_blank_board_document("board-1", conv.id, plan.id, "System Map", 1100u64)
+    let hist = kloks_blood.agora_board.create_board_history(doc.elements)
+    let n1 = kloks_blood.agora_board.create_sticky_element("el-1", 10.0, 20.0, "Idea", "amber", 1u64, 1110u64)
+    let n2 = kloks_blood.agora_board.create_shape_element("el-2", .Diamond, 200.0, 20.0, "Decision", 2u64, 1120u64)
+    let browser = kloks_blood.agora_board.create_browser_element("el-4", 10.0, 220.0, "https://example.com", "Docs", 3u64, 1130u64)
+    let pts: Vec<kloks_blood.agora_board.BoardPoint> = Vec.new()
+    pts.push(kloks_blood.agora_board.BoardPoint { x: 0.0, y: 0.0 })
+    pts.push(kloks_blood.agora_board.BoardPoint { x: 20.0, y: 15.0 })
+    let stroke = kloks_blood.agora_board.create_stroke_element("el-5", pts, false, 4u64, 1140u64)
+    let c1 = make_op(.Create); c1.element = .Some(n1)
+    let els = kloks_blood.agora_board.apply_board_op(doc.elements, c1, 1110u64)
+    let c2 = make_op(.Create); c2.element = .Some(n2)
+    els = kloks_blood.agora_board.apply_board_op(els, c2, 1120u64)
+    let c3 = make_op(.Create); c3.element = .Some(browser)
+    els = kloks_blood.agora_board.apply_board_op(els, c3, 1130u64)
+    let c4 = make_op(.Create); c4.element = .Some(stroke)
+    els = kloks_blood.agora_board.apply_board_op(els, c4, 1140u64)
+    let conn = make_op(.Connect); conn.from_id = .Some("el-1"); conn.to_id = .Some("el-2"); conn.label = .Some("flows")
+    els = kloks_blood.agora_board.apply_board_op(els, conn, 1150u64)
+    assert els.len() == 5u64
+    kloks_blood.agora_board.commit_board_history(mut hist, els)
+    let zoomed = kloks_blood.agora_board.zoom_board_at_point(doc.viewport, 9.9, 100.0, 100.0)
+    assert zoomed.zoom == kloks_blood.agora_board.BOARD_MAX_ZOOM
+    let del = make_op(.Delete); del.target_id = .Some("el-1")
+    let after_del = kloks_blood.agora_board.apply_board_op(els, del, 1170u64)
+    assert after_del.len() == 3u64
+    kloks_blood.agora_board.commit_board_history(mut hist, after_del)
+    assert kloks_blood.agora_board.undo_board_history(mut hist)
+    assert hist.present.len() == 5u64
+    assert kloks_blood.agora_board.redo_board_history(mut hist)
+    assert hist.present.len() == 3u64
+    let board = svc.create_plan_board(alice, conv.id.clone(), plan.id.clone(), "System Map", "{\"elements\":3}", 1200u64)?
+    assert board.revision == 1u64
+    let saved = svc.save_plan_board(alice, board.id.clone(), "{\"elements\":4}", 1u64, 1300u64)?
+    assert saved.revision == 2u64
+}
+
+test "agora 8: concurrent board update conflict handling via optimistic revision check" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = make_caller("owner-1", "bob", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let plan = svc.create_plan(alice, conv.id.clone(), "Shared Plan", 1100u64)?
+    let board = svc.create_plan_board(alice, conv.id.clone(), plan.id.clone(), "Board A", "{\"v\":1}", 1200u64)?
+    let _alice_save = svc.save_plan_board(alice, board.id.clone(), "{\"v\":2}", 1u64, 1300u64)?
+    let bob_conflict = try {
+        let _stale = svc.save_plan_board(bob, board.id.clone(), "{\"v\":2,\"by\":\"bob\"}", 1u64, 1310u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Conflict
+    }
+    assert bob_conflict
+}
+
+test "agora 9: owner isolation and participant isolation" {
+    let svc = new_test_service()
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let eve_same_owner = make_caller("owner-1", "eve", "agora:read,agora:write")
+    let other_owner = make_caller("owner-2", "alice", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let _msg = svc.send_message(alice, conv.id.clone(), "Private note", .PlainText, .None, .None, "{}", 1010u64)?
+    let non_participant_denied = try {
+        let _p = svc.list_messages(eve_same_owner, conv.id.clone(), .None, 10u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Unauthorized
+    }
+    assert non_participant_denied
+    let cross_owner_hidden = try {
+        let _c = svc.get_conversation(other_owner, conv.id.clone())?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .NotFound
+    }
+    assert cross_owner_hidden
+}
+
+test "agora 10: unauthorized scope rejection and embedded secret rejection" {
+    let svc = new_test_service()
+    let readonly = make_caller("owner-1", "alice", "agora:read")
+    let alice = make_caller("owner-1", "alice", "agora:read,agora:write")
+    let write_denied = try {
+        let _c = svc.create_direct_conversation(readonly, "bob", "{}", 1000u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .Forbidden
+    }
+    assert write_denied
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let secret_denied = try {
+        let _m = svc.send_message(alice, conv.id.clone(), "token is ghp_supersecret12345", .PlainText, .None, .None, "{}", 1010u64)?
+        false
+    } catch {
+        kloks_blood.agora_contract.AgoraError { code, .. } => code == .InvalidInput
+    }
+    assert secret_denied
+}
