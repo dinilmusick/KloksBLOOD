@@ -27,6 +27,40 @@ pub fn KarmaSiteRegistry.list_ready_shards(
     move out
 }
 
+pub fn KarmaSiteRegistry.list_shards_for_language(
+    reg: KarmaSiteRegistry,
+    runtime: str,
+) -> Vec<kloks_blood.karma_contract.KarmaComputeShard> {
+    let out: Vec<kloks_blood.karma_contract.KarmaComputeShard> = Vec.new()
+    for i in 0..reg.shards.len() {
+        if reg.shards[i].server.status.accepts_workload()
+            && reg.shards[i].server.supports_language(runtime) {
+            out.push(reg.shards[i].clone())
+        }
+    }
+    move out
+}
+
+pub fn KarmaSiteRegistry.filter_candidates_for_language(
+    reg: KarmaSiteRegistry,
+    candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+    runtime: str,
+) -> Vec<kloks_blood.karma_contract.KarmaResourceCandidate> {
+    let out: Vec<kloks_blood.karma_contract.KarmaResourceCandidate> = Vec.new()
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        match reg.find_shard_for_candidate(c.candidate_id) {
+            .Some(shard) => {
+                if shard.server.status.accepts_workload() && shard.server.supports_language(runtime) {
+                    out.push(c.clone())
+                }
+            }
+            .None => ()
+        }
+    }
+    move out
+}
+
 pub fn select_candidate_with_gravity(
     mut gravity: kloks_blood.gravity.GravityEngine,
     candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
