@@ -1,0 +1,170 @@
+namespace kloks_blood.karma_client_server_tests
+
+priv fn make_candidate(id: str, rel: f64, cost: f64, lat: f64) -> kloks_blood.karma_contract.KarmaResourceCandidate {
+    kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: id.clone()
+        provider: "atax-remote"
+        account_alias: "acct-1"
+        profile_id: "prof-1"
+        adapter_id: "adapt-1"
+        adapter_family: .AtaxRemoteNative
+        supported_kinds: Vec.new()
+        healthy: true
+        available_quota: 10u64
+        max_cpu_millicores: 4000u64
+        max_memory_mb: 8192u64
+        supports_gpu: false
+        repo_scoped_only: false
+        lightweight_edge_only: false
+        reliability_score: rel
+        cost_score: cost
+        latency_score: lat
+    }
+}
+
+test "karma_cs: local client to local server with multi-candidate Gravity placement" {
+    let cands_ids: Vec<str> = Vec.new()
+    cands_ids.push("cand-slow")
+    cands_ids.push("cand-fast")
+    let shard = make_test_shard("site-local", "local-01", "local://karma", "in_process", "local", move cands_ids, 2u64)
+    let server = kloks_blood.karma_client_server.KarmaServer.new(shard, move make_fixture_handler(false))?
+    let transport = kloks_blood.karma_transports.InProcessKarmaTransport.new(move server)
+    let caller = kloks_blood.karma_contract.KarmaCallerAuth { service_id: "ferna", owner_id: "owner-1", auth_token: "valid-tok" }
+    let client = kloks_blood.karma_client.KarmaClient.new(caller, move transport)
+
+    let reg = kloks_blood.karma_site_registry.KarmaSiteRegistry.new()
+    reg.register_shard(shard)?
+    let gravity = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    let cands: Vec<kloks_blood.karma_contract.KarmaResourceCandidate> = Vec.new()
+    cands.push(make_candidate("cand-slow", 0.3f64, 0.3f64, 0.2f64))
+    cands.push(make_candidate("cand-fast", 0.99f64, 0.95f64, 0.98f64))
+
+    let sub = make_test_submission("ferna", "owner-1", "valid-tok")
+    let res = client.submit_placed(reg, mut gravity, cands, sub)?
+    assert res.status == .Succeeded
+    assert res.routing.candidate_id == "cand-fast"
+    assert client.transport.server.shard.server.active_jobs == 0u64
+}
+
+test "karma_cs: Remote A client to Remote B server via Mycelium Omega" {
+    let cands_ids: Vec<str> = Vec.new()
+    cands_ids.push("cand-remote-b")
+    let shard_b = make_test_shard("site-remote-b", "remote-b", "remote-b/karma", "mycelium_omega", "atax_remote", move cands_ids, 2u64)
+    let server_b = kloks_blood.karma_client_server.KarmaServer.new(shard_b, move make_fixture_handler(false))?
+    let omega = kloks_blood.mycelium_omega.MyceliumOmega.new("remote-a")
+    omega.connect_application("remote-b", "https://remote-b.internal")?
+    let peer = kloks_blood.karma_transports.PeerKarmaTransport.new(move omega, "remote-b", "karma", move server_b)
+    let caller = kloks_blood.karma_contract.KarmaCallerAuth { service_id: "techne", owner_id: "owner-1", auth_token: "valid-tok" }
+    let client = kloks_blood.karma_client.KarmaClient.new(caller, move peer)
+
+    let sub = make_test_submission("techne", "owner-1", "valid-tok")
+    let res = client.submit(shard_b, "cand-remote-b", sub)?
+    assert res.status == .Succeeded
+    assert res.routing.candidate_id == "cand-remote-b"
+    assert client.transport.call_count == 1u64
+}
+
+test "karma_cs: client to Cloudflare Karma Server fixture success, auth failure, and timeout" {
+    let cands_ids: Vec<str> = Vec.new()
+    cands_ids.push("cand-cf-worker")
+    let shard_cf = make_test_shard("site-cf", "cf-edge", "https://karma.cf.example", "https", "cloudflare", move cands_ids, 4u64)
+    let caller = kloks_blood.karma_contract.KarmaCallerAuth { service_id: "ferna", owner_id: "owner-1", auth_token: "valid-tok" }
+    let sub = make_test_submission("ferna", "owner-1", "valid-tok")
+
+    let http_ok = FixtureHttpTransport { status_code: 200u64, body: "cf-ok", fail_timeout: false, calls: 0u64 }
+    let cf_ok = kloks_blood.karma_transports.CloudflareKarmaTransport.new(move http_ok, .Some("cf-tok"), 5000u64, 2000u64)
+    let client_ok = kloks_blood.karma_client.KarmaClient.new(caller, move cf_ok)
+    let res = client_ok.submit(shard_cf, "cand-cf-worker", sub)?
+    assert res.status == .Succeeded
+    assert res.routing.candidate_id == "cand-cf-worker"
+
+    let http_401 = FixtureHttpTransport { status_code: 401u64, body: "denied", fail_timeout: false, calls: 0u64 }
+    let cf_401 = kloks_blood.karma_transports.CloudflareKarmaTransport.new(move http_401, .None, 5000u64, 2000u64)
+    let client_401 = kloks_blood.karma_client.KarmaClient.new(caller, move cf_401)
+    let r401 = try client_401.submit(shard_cf, "cand-cf-worker", sub)
+    assert r401 is .Err(_)
+
+    let http_to = FixtureHttpTransport { status_code: 200u64, body: "", fail_timeout: true, calls: 0u64 }
+    let cf_to = kloks_blood.karma_transports.CloudflareKarmaTransport.new(move http_to, .None, 5000u64, 2000u64)
+    let client_to = kloks_blood.karma_client.KarmaClient.new(caller, move cf_to)
+    let rto = try client_to.submit(shard_cf, "cand-cf-worker", sub)
+    assert rto is .Err(_)
+}
+
+test "karma_cs: co-located ATAX Remote routes to local, Remote B, and Cloudflare" {
+    let c_loc: Vec<str> = Vec.new()
+    c_loc.push("cand-local")
+    let s_loc = make_test_shard("site-loc", "remote-a", "local://a", "in_process", "local", move c_loc, 2u64)
+    let srv_loc = kloks_blood.karma_client_server.KarmaServer.new(s_loc, move make_fixture_handler(false))?
+
+    let c_rem: Vec<str> = Vec.new()
+    c_rem.push("cand-rem")
+    let s_rem = make_test_shard("site-rem", "remote-b", "remote-b/karma", "mycelium_omega", "atax_remote", move c_rem, 2u64)
+    let srv_rem = kloks_blood.karma_client_server.KarmaServer.new(s_rem, move make_fixture_handler(false))?
+    let omega = kloks_blood.mycelium_omega.MyceliumOmega.new("remote-a")
+    omega.connect_application("remote-b", "https://remote-b.internal")?
+
+    let c_cf: Vec<str> = Vec.new()
+    c_cf.push("cand-cf")
+    let s_cf = make_test_shard("site-cf", "cf-1", "https://cf.example", "https", "cloudflare", move c_cf, 2u64)
+    let http = FixtureHttpTransport { status_code: 200u64, body: "ok", fail_timeout: false, calls: 0u64 }
+
+    let coloc = kloks_blood.karma_transports.CoLocatedKarmaTransport.new(
+        move kloks_blood.karma_transports.InProcessKarmaTransport.new(move srv_loc),
+        move kloks_blood.karma_transports.PeerKarmaTransport.new(move omega, "remote-b", "karma", move srv_rem),
+        move kloks_blood.karma_transports.CloudflareKarmaTransport.new(move http, .Some("tok"), 5000u64, 1000u64),
+    )
+    let caller = kloks_blood.karma_contract.KarmaCallerAuth { service_id: "remote-a", owner_id: "owner-1", auth_token: "valid-tok" }
+    let client = kloks_blood.karma_client.KarmaClient.new(caller, move coloc)
+    let sub = make_test_submission("remote-a", "owner-1", "valid-tok")
+
+    assert (client.submit(s_loc, "cand-local", sub)?).routing.candidate_id == "cand-local"
+    assert (client.submit(s_rem, "cand-rem", sub)?).routing.candidate_id == "cand-rem"
+    assert (client.submit(s_cf, "cand-cf", sub)?).routing.candidate_id == "cand-cf"
+}
+
+test "karma_cs: atomic server capacity admission, cancel release, and stale heartbeat cleanup" {
+    let cands_ids: Vec<str> = Vec.new()
+    cands_ids.push("cand-cap")
+    let shard = make_test_shard("site-cap", "cap-1", "local://cap", "in_process", "local", move cands_ids, 1u64)
+    let server = kloks_blood.karma_client_server.KarmaServer.new(shard, move make_fixture_handler(true))?
+    let sub = make_test_submission("ferna", "owner-1", "valid-tok")
+    let req = kloks_blood.karma_contract.KarmaServerRequest {
+        request_id: "r1", target_shard_id: "site-cap", target_candidate_id: "cand-cap", submission: sub,
+    }
+    let r1 = server.submit(req)?
+    assert r1.status == .Running
+    assert server.health_report().active_jobs == 1u64
+    assert server.health_report().available_slots == 0u64
+    let r2 = try server.submit(req)
+    assert r2 is .Err(_)
+    let rc = server.cancel(r1.execution_id, "owner-1", "done")?
+    assert rc.status == .Cancelled
+    assert server.health_report().available_slots == 1u64
+
+    let reg = kloks_blood.karma_site_registry.KarmaSiteRegistry.new()
+    reg.register_shard(shard)?
+    let cleaned = reg.cleanup_stale_shards(100000u64, 5000u64)
+    assert cleaned == 1u64
+    assert reg.list_ready_shards().len() == 0u64
+}
+
+test "property: karma_cs registry stale cleanup preserves fresh shards" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let ttl = 1000u64 + random.pick(5000u64)
+    let now = ttl + 2000u64
+    let c1: Vec<str> = Vec.new()
+    c1.push("c-fresh")
+    let s1 = make_test_shard("site-fresh", "f1", "local://f1", "in_process", "local", move c1, 2u64)
+    let c2: Vec<str> = Vec.new()
+    c2.push("c-stale")
+    let s2 = make_test_shard("site-stale", "s1", "local://s1", "in_process", "local", move c2, 2u64)
+    let reg = kloks_blood.karma_site_registry.KarmaSiteRegistry.new()
+    reg.register_shard(s1)?
+    reg.register_shard(s2)?
+    reg.record_heartbeat("site-fresh", .Ready, 0u64, now - 10u64)?
+    reg.record_heartbeat("site-stale", .Ready, 0u64, 100u64)?
+    let cleaned = reg.cleanup_stale_shards(now, ttl)
+    assert cleaned == 1u64
+    assert reg.list_ready_shards().len() == 1u64
+}
