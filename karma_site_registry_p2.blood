@@ -1,0 +1,71 @@
+namespace kloks_blood.karma_site_registry
+
+pub fn KarmaSiteRegistry.find_shard_for_candidate(
+    reg: KarmaSiteRegistry,
+    candidate_id: str,
+) -> Option<kloks_blood.karma_contract.KarmaComputeShard> {
+    for i in 0..reg.shards.len() {
+        let cands = reg.shards[i].resource_candidate_ids
+        for j in 0..cands.len() {
+            if cands[j] == candidate_id {
+                return .Some(reg.shards[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn KarmaSiteRegistry.list_ready_shards(
+    reg: KarmaSiteRegistry,
+) -> Vec<kloks_blood.karma_contract.KarmaComputeShard> {
+    let out: Vec<kloks_blood.karma_contract.KarmaComputeShard> = Vec.new()
+    for i in 0..reg.shards.len() {
+        if reg.shards[i].server.status.accepts_workload() {
+            out.push(reg.shards[i].clone())
+        }
+    }
+    move out
+}
+
+pub fn select_candidate_with_gravity(
+    mut gravity: kloks_blood.gravity.GravityEngine,
+    candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+) -> GravityPlacementDecision fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let magni_candidates: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "reliability", value: .NumberVal(c.reliability_score) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "cost", value: .NumberVal(c.cost_score) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(c.latency_score) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(c.healthy) })
+        magni_candidates.push(kloks_blood.gravity.MagniCandidate {
+            id: c.candidate_id.clone()
+            attrs: move attrs
+        })
+    }
+    if magni_candidates.len() == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource, "No candidate resources supplied for Gravity placement", false,
+        )
+    }
+    let grav_res = try {
+        gravity.route(magni_candidates, 0.5f64)?
+    } catch {
+        err => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource, "Gravity placement failed: ${err}", false,
+        )
+    }
+    let picked = match grav_res.routing.selected {
+        .Some(item) => item
+        .None => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .NoCompatibleResource, "Gravity filtered out all candidate resources", false,
+        )
+    }
+    GravityPlacementDecision {
+        candidate_id: picked.id
+        gravity_score: picked.score
+        admitted_candidates: grav_res.scoring.admitted.len()
+        filtered_candidates: grav_res.scoring.filtered_out.len()
+    }
+}
