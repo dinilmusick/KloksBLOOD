@@ -9,5 +9,5 @@ pub fn HydraShard.service_shard_ref(
         "hydra",
         shard.shard_id,
         .Storage,
-    )
+    )?
 }
