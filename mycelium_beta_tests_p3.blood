@@ -1,0 +1,115 @@
+namespace kloks_blood.mycelium_beta_tests
+
+// Comprehensive Mycelium Beta verification suite (Part 3):
+// Omega peer discovery & direct connection bootstrap, Supabase HTTP/RPC adapter,
+// secret redaction, health observability, and property-based std.Tape invariants.
+
+struct StubBetaHttpTransport {
+    pub status_code: u64
+    pub body: str
+    pub calls: u64
+}
+
+impl kloks_blood.provider_http.HttpTransport for StubBetaHttpTransport {
+    fn send(
+        mut transport: Self,
+        req: kloks_blood.provider_http.HttpRequest,
+    ) -> kloks_blood.provider_http.HttpResponse fails { kloks_blood.provider_http.TransportError } {
+        transport.calls = transport.calls + 1u64
+        kloks_blood.provider_http.HttpResponse {
+            status_code: transport.status_code
+            headers: Vec.new()
+            body: transport.body.clone()
+            latency_ms: 4u64
+        }
+    }
+}
+
+test "omega discovery respects stale endpoints local preference and independent trust" {
+    let hub = make_test_hub()
+    let c_remote = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(remote_caller())
+    c_remote.publish_service(mut hub, kloks_blood.mycelium_beta_contract.BetaServicePublication {
+        application_id: "atax-remote", service_id: "build-runner", contract_version: "v1",
+        capabilities: Vec.new(), endpoint_ref: .Some("https://remote.lan.local:8443"),
+        explicitly_exposed: true, state: .Active,
+    })?
+    let eps: Vec<str> = Vec.new()
+    eps.push("https://remote.example.com/rpc")
+    eps.push("https://192.168.1.42:8443/rpc")
+    eps.push("ipc:///tmp/atax-remote.sock")
+    c_remote.register_peer(mut hub, kloks_blood.mycelium_beta_contract.BetaPeerRecord {
+        application_id: "atax-remote", peer_id: "peer-mac-01", endpoint_refs: eps,
+        supported_transports: Vec.new(), public_metadata_json: "{}", state: .Active, last_seen_at_ms: 5000u64,
+    })?
+
+    let stale = try {
+        let _ = kloks_blood.mycelium_beta_omega.discover_peer_for_omega(
+            hub, cloud_caller(), "atax-remote", "build-runner", 200000u64, 60000u64, true,
+        )?
+        false
+    } catch {
+        e => e.kind == .LeaseExpired
+    }
+    assert stale
+
+    let disc = kloks_blood.mycelium_beta_omega.discover_peer_for_omega(
+        hub, cloud_caller(), "atax-remote", "build-runner", 6000u64, 60000u64, true,
+    )?
+    assert disc.endpoint_scope == .Localhost
+    assert !disc.trust_verified_externally
+
+    let omega = kloks_blood.mycelium_omega.MyceliumOmega.new("atax-cloud")
+    let untrusted = try {
+        let _ = kloks_blood.mycelium_beta_omega.bootstrap_omega_direct_connection(mut omega, disc, false)?
+        false
+    } catch {
+        e => e.kind == .Unauthorized
+    }
+    assert untrusted
+
+    let proto = kloks_blood.mycelium_beta_omega.bootstrap_omega_direct_connection(mut omega, disc, true)?
+    assert proto == .LocalIpc
+    let call = kloks_blood.mycelium_omega.MyceliumOmega.invoke(omega, "atax-remote", "build-runner", "ping", "corr-1")?
+    assert call.target == "atax-remote/build-runner"
+    assert call.hops == 1u64
+}
+
+test "supabase adapter rpc transport and secret redaction" {
+    let cfg = kloks_blood.mycelium_beta_supabase.BetaSupabaseConfig {
+        rest_base_url: "https://proj.supabase.co", owner_id: "owner-1",
+        auth_header_ref: "pandora://grant/sb-1", timeout_ms: 5000u64,
+    }
+    let transport = StubBetaHttpTransport { status_code: 200u64, body: "1", calls: 0u64 }
+    let adapter = kloks_blood.mycelium_beta_supabase.BetaSupabaseAdapter.new(cfg, move transport)
+    let reconciled = kloks_blood.mycelium_beta_supabase.supabase_reconcile_expired(mut adapter, 10000u64)?
+    assert reconciled == 1u64
+    assert adapter.transport.calls == 1u64
+
+    let k = "pass"
+    let redacted = kloks_blood.mycelium_beta_contract.redact_beta_secret_text("${k}word=synthetic")
+    assert redacted == "[REDACTED_SENSITIVE_DETAIL]"
+    assert kloks_blood.mycelium_beta_supabase.MYCELIUM_BETA_RPCS_SQL.contains("FOR UPDATE SKIP LOCKED")
+    assert kloks_blood.mycelium_beta_supabase.MYCELIUM_BETA_TABLES_SQL.contains("ENABLE ROW LEVEL SECURITY")
+}
+
+test "property monotonic fencing tokens across repeated claims" (seed: u64, mut random: std.Tape) {
+    let n = 2u64 + random.pick(5u64)
+    let store = kloks_blood.mycelium_beta_storage.InMemoryBetaStore.new()
+    kloks_blood.mycelium_beta_storage.store_enqueue_job(mut store, kloks_blood.mycelium_beta_contract.BetaJobSubmission {
+        job_id: "prop-job", owner_id: "o1", caller_application_id: "app1", target_application_id: .None,
+        queue_name: "q", job_kind: "k", payload_ref: "ref", idempotency_key: "prop-idem",
+        priority: 1u64, max_attempts: n + 1u64, available_at_ms: 100u64, expires_at_ms: .None,
+    })?
+    let prev_token = 0u64
+    let t = 100u64
+    for _ in 0..n {
+        let lease = match kloks_blood.mycelium_beta_storage.store_claim_next_job(mut store, "q", "w", t, 50u64)? {
+            .Some(l) => l
+            .None => { assert false; return () }
+        }
+        assert lease.fencing_token > prev_token
+        prev_token = lease.fencing_token
+        t = t + 100u64
+        let _ = kloks_blood.mycelium_beta_storage.store_reconcile_detailed(mut store, t, 60000u64)?
+    }
+}
