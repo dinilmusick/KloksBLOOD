@@ -12,8 +12,13 @@ test "property: gaia path traversal segments are always rejected" (seed: u64, mu
         3u64 => "a//b"
         _ => "C:\\drive\\file.txt"
     }
-    let res = kloks_blood.gaia_contract.normalize_gaia_path(bad_path, false)
-    assert res is .Err(code) && code == .PathTraversal
+    let rejected = try {
+        let _ = kloks_blood.gaia_contract.normalize_gaia_path(bad_path, false)?
+        false
+    } catch {
+        code => code == .PathTraversal
+    }
+    assert rejected
 }
 
 test "property: gaia safe relative paths normalize deterministically and idempotently" (seed: u64, mut random: std.Tape) {
