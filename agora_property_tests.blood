@@ -1,0 +1,61 @@
+namespace kloks_blood.agora_property_tests
+
+// Property-based tests (std.Tape) for Agora core invariants.
+
+test "property: agora page limit always clamped to 1..=200" (seed: u64, mut random: std.Tape) {
+    let raw = random.pick(10000)
+    let clamped = kloks_blood.agora_contract.clamp_page_limit(raw)
+    assert clamped >= 1u64
+    assert clamped <= kloks_blood.agora_contract.AGORA_MAX_PAGE_LIMIT
+}
+
+test "property: agora board viewport zoom always clamped to 0.2..=3.0" (seed: u64, mut random: std.Tape) {
+    let raw_int = random.pick(1000)
+    let zoom = raw_int.to_f64() / 100.0
+    let clamped = kloks_blood.agora_board.clamp_board_zoom(zoom)
+    assert clamped >= kloks_blood.agora_board.BOARD_MIN_ZOOM
+    assert clamped <= kloks_blood.agora_board.BOARD_MAX_ZOOM
+}
+
+test "property: agora delivery state ordering is monotonic" (seed: u64, mut random: std.Tape) {
+    let a = random.pick(5)
+    let b = random.pick(5)
+    let s1 = idx_to_state(a)
+    let s2 = idx_to_state(b)
+    let allowed = kloks_blood.agora_contract.can_transition_delivery_state(s1, s2)
+    if b >= a {
+        assert allowed
+    } else {
+        assert !allowed
+    }
+}
+
+priv fn idx_to_state(idx: u64) -> kloks_blood.agora_contract.MessageDeliveryState {
+    if idx == 0u64 { return .Accepted }
+    if idx == 1u64 { return .Queued }
+    if idx == 2u64 { return .Dispatched }
+    if idx == 3u64 { return .Delivered }
+    if idx == 4u64 { return .Displayed }
+    .Read
+}
+
+test "property: agora idempotent message submission never duplicates" (seed: u64, mut random: std.Tape) {
+    let repeats = random.pick(4) + 1u64
+    let svc = kloks_blood.agora_tests.new_test_service()
+    let alice = kloks_blood.agora_tests.make_caller("owner-p", "alice", "agora:read,agora:write")
+    let conv = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let first_id = ""
+    let conv_id = conv.id.clone()
+    for i in 0..repeats {
+        let r = svc.send_message(alice, conv_id, "Hello", .PlainText, .None, .Some("idem-prop-key"), "{}", 1010u64 + i)?
+        if i == 0u64 {
+            first_id = r.entity_id
+            assert !r.replayed
+        } else {
+            assert r.replayed
+            assert r.entity_id == first_id
+        }
+    }
+    let page = svc.list_messages(alice, conv.id.clone(), .None, 10u64)?
+    assert page.items.len() == 1u64
+}

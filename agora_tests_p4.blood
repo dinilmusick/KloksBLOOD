@@ -1,0 +1,150 @@
+namespace kloks_blood.agora_tests
+
+// Agora Native Blood Test Suite (Part 4):
+// Techne adapter contract compatibility (all 19 ops, confirmation gating,
+// idempotency replay, mention authorization, secret redaction, audit log)
+// and integration with existing KloksBLOOD Mycelium Alpha/Omega & Gravity services.
+
+struct MockAgoraBackend {
+    pub calls: u64
+    pub next_payload: str
+}
+
+impl kloks_blood.agora_workflow.AgoraOperationBackend for MockAgoraBackend {
+    fn invoke_operation(
+        mut backend: Self,
+        spec: kloks_blood.agora_workflow.AgoraOperationSpec,
+        _owner_id: str,
+        _credential_ref: Option<kloks_blood.techne_contract.CredentialGrantRef>,
+        _inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+    ) -> str fails { kloks_blood.agora_contract.AgoraError } {
+        backend.calls += 1u64
+        if backend.next_payload.len() > 0u64 {
+            return backend.next_payload.clone()
+        }
+        "{\"ok\":true,\"op\":\"${spec.operation}\"}"
+    }
+}
+
+priv fn make_exec_ctx(
+    op: str,
+    owner_id: str,
+    confirmed: bool,
+    move inputs: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+    let node = kloks_blood.techne_contract.WorkflowNode {
+        node_id: "node-1"
+        category: .Agora
+        kind: kloks_blood.agora_workflow.AGORA_WORKFLOW_NODE_KIND
+        operation: op.clone()
+        config: Vec.new()
+        input_ports: Vec.new()
+        output_ports: Vec.new()
+        target_workflow_id: .None
+        pinned_revision: .None
+        input_mappings: Vec.new()
+        output_mappings: Vec.new()
+        timeout_ms: 5000u64
+        retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default()
+        requires_confirmation: false
+        placement_mode: .LocalOnly
+    }
+    kloks_blood.techne_adapter_registry.AdapterExecutionContext {
+        run_id: "run-1"
+        workflow_id: "wf-1"
+        owner_id: owner_id.clone()
+        node: node
+        inputs: move inputs
+        confirmed: confirmed
+        cancelled: false
+        now_ms: 5000u64
+        credential_ref: .None
+        artifact_refs: Vec.new()
+    }
+}
+
+test "agora 15a: Techne adapter descriptor exposes all 19 Agora operations" {
+    let desc = kloks_blood.agora_workflow.build_agora_adapter_descriptor()
+    assert desc.category == .Agora
+    assert desc.operations.len() == 19u64
+    for i in 0..desc.operations.len() {
+        let op = desc.operations[i]
+        match kloks_blood.agora_workflow.get_agora_operation_spec(op) {
+            .Some(spec) => assert spec.kloks_service_id == "kloks.mail.v1" || spec.kloks_service_id == "agora.v1"
+            .None => assert false
+        }
+    }
+}
+
+test "agora 15b: Techne adapter confirmation gates, idempotency replay, redaction, and audit log" {
+    let backend = MockAgoraBackend { calls: 0u64, next_payload: "ok Bearer secret_token_xyz" }
+    let policy = kloks_blood.agora_mentions.MentionPolicy { rules: Vec.new(), allow_atax_operations: Vec.new() }
+    let adapter = kloks_blood.agora_workflow.AgoraTechneAdapter.new(move backend, move policy)
+    let send_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    send_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "body", value: "Hello" })
+    send_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "idempotency_key", value: "wf-idem-001" })
+    let blocked_unconfirmed = try {
+        let _r = kloks_blood.techne_adapter_registry.WorkflowNodeExecutor.execute_node(
+            mut adapter,
+            make_exec_ctx("remote_message_send", "owner-1", false, move send_inputs),
+        )?
+        false
+    } catch {
+        kloks_blood.techne_contract.TechneError { code, .. } => code == .ConfirmationRequired
+    }
+    assert blocked_unconfirmed
+    let confirmed_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    confirmed_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "body", value: "Hello" })
+    confirmed_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "idempotency_key", value: "wf-idem-001" })
+    let out1 = kloks_blood.techne_adapter_registry.WorkflowNodeExecutor.execute_node(
+        mut adapter,
+        make_exec_ctx("remote_message_send", "owner-1", true, move confirmed_inputs),
+    )?
+    assert out1.redacted
+    assert !out1.summary.contains("secret_token_xyz")
+    assert adapter.backend.calls == 1u64
+    let replay_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    replay_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "body", value: "Hello" })
+    replay_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "idempotency_key", value: "wf-idem-001" })
+    let out2 = kloks_blood.techne_adapter_registry.WorkflowNodeExecutor.execute_node(
+        mut adapter,
+        make_exec_ctx("remote_message_send", "owner-1", true, move replay_inputs),
+    )?
+    assert out2.status == "replayed"
+    assert adapter.backend.calls == 1u64
+    assert adapter.audit_log.len() == 2u64
+}
+
+test "agora 15c: Gmail conditional permanent delete, Mycelium Alpha/Omega, and Gravity routing" {
+    let backend = MockAgoraBackend { calls: 0u64, next_payload: "" }
+    let policy = kloks_blood.agora_mentions.MentionPolicy { rules: Vec.new(), allow_atax_operations: Vec.new() }
+    let adapter = kloks_blood.agora_workflow.AgoraTechneAdapter.new(move backend, move policy)
+    let del_inputs: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    del_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "message_id", value: "m-1" })
+    del_inputs.push(kloks_blood.techne_contract.KeyValueEntry { key: "action", value: "delete" })
+    let perm_blocked = try {
+        let _r = kloks_blood.techne_adapter_registry.WorkflowNodeExecutor.execute_node(
+            mut adapter,
+            make_exec_ctx("gmail_message_delete", "owner-1", true, move del_inputs),
+        )?
+        false
+    } catch {
+        kloks_blood.techne_contract.TechneError { code, .. } => code == .ConfirmationRequired
+    }
+    assert perm_blocked
+    let alpha = kloks_blood.mycelium.MyceliumAlpha.new()
+    kloks_blood.agora_service.register_agora_in_mycelium(mut alpha, "pod-agora", "agora-inst-1", 16u64)?
+    let route = kloks_blood.agora_service.route_agora_via_mycelium(mut alpha)?
+    assert route.instance_id == "agora-inst-1"
+    kloks_blood.agora_service.release_agora_via_mycelium(mut alpha, route.instance_id)?
+    let omega = kloks_blood.mycelium_omega.MyceliumOmega.new("atax-app")
+    kloks_blood.mycelium_omega.MyceliumOmega.connect_application(mut omega, "peer-app", "wss://peer.local/agora")?
+    let call_res = kloks_blood.agora_service.invoke_peer_agora_via_omega(omega, "peer-app", "{\"msg\":\"hi\"}", "corr-1")?
+    assert call_res.target == "peer-app/agora.v1"
+    assert call_res.protocol == .WebSocket
+    let cands: Vec<kloks_blood.agora_service.AgoraRouteCandidate> = Vec.new()
+    cands.push(kloks_blood.agora_service.AgoraRouteCandidate { target_id: "node-slow", reliability: 0.4f64, latency: 0.2f64, load_score: 0.3f64, healthy: true })
+    cands.push(kloks_blood.agora_service.AgoraRouteCandidate { target_id: "node-fast", reliability: 0.95f64, latency: 0.9f64, load_score: 0.85f64, healthy: true })
+    let picked = kloks_blood.agora_service.route_agora_candidate_via_gravity(cands, .HighestScore, 0.5f64)?
+    assert picked == .Some("node-fast")
+}
