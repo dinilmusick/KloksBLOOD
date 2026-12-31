@@ -17,17 +17,13 @@ pub fn delete_from_authoritative_backend<
     match ws.storage.mode {
         .DirectProvider => {
             let res_ref = ws.storage.resource_ref ?? ""
-            match service.direct_port.delete(ctx, res_ref, full) {
-                .Ok(b) => b
-                .Err(c) => fail GaiaServiceError.from_code(c, "Direct provider delete failed")
-            }
+            try { service.direct_port.delete(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider delete failed") }
         }
         .HydraManaged => {
             let fid = ws.storage.hydra_folder_id ?? ""
-            match service.hydra_port.delete(ctx, fid, full) {
-                .Ok(b) => b
-                .Err(c) => fail GaiaServiceError.from_code(c, "Hydra delete failed")
-            }
+            try { service.hydra_port.delete(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra delete failed") }
         }
     }
 }
@@ -46,17 +42,13 @@ pub fn mkdir_on_authoritative_backend<
     match ws.storage.mode {
         .DirectProvider => {
             let res_ref = ws.storage.resource_ref ?? ""
-            match service.direct_port.mkdir(ctx, res_ref, full) {
-                .Ok(b) => b
-                .Err(c) => fail GaiaServiceError.from_code(c, "Direct provider mkdir failed")
-            }
+            try { service.direct_port.mkdir(ctx, res_ref, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Direct provider mkdir failed") }
         }
         .HydraManaged => {
             let fid = ws.storage.hydra_folder_id ?? ""
-            match service.hydra_port.mkdir(ctx, fid, full) {
-                .Ok(b) => b
-                .Err(c) => fail GaiaServiceError.from_code(c, "Hydra mkdir failed")
-            }
+            try { service.hydra_port.mkdir(ctx, fid, full)? }
+            catch { c => fail GaiaServiceError.from_code(c, "Hydra mkdir failed") }
         }
     }
 }
@@ -72,17 +64,14 @@ pub fn GaiaService.migrate_storage_backend<
     now_ms: u64,
 ) -> kloks_blood.gaia_contract.GaiaStorageMigrationResult fails { GaiaServiceError } {
     let ws = ensure_writable_workspace(mut service, owner_id, workspace_id, now_ms)?
-    if kloks_blood.gaia_contract.validate_storage_selection(target_storage) is .Err(c) {
-        fail GaiaServiceError.from_code(c, "Invalid target storage backend selection")
-    }
+    try { kloks_blood.gaia_contract.validate_storage_selection(target_storage)? }
+    catch { c => fail GaiaServiceError.from_code(c, "Invalid target storage backend selection") }
     let from_mode = ws.storage.mode
     let next_storage = kloks_blood.gaia_store.clone_storage_selection(target_storage)
     if next_storage.mode == .HydraManaged && next_storage.hydra_folder_id is .None {
         let ctx = build_storage_context(ws, now_ms)
-        let fid = match service.hydra_port.create_workspace_folder(ctx, ws.name.clone(), .None) {
-            .Ok(id) => id
-            .Err(c) => fail GaiaServiceError.from_code(c, "Failed to allocate Hydra folder for migration")
-        }
+        let fid = try { service.hydra_port.create_workspace_folder(ctx, ws.name.clone(), .None)? }
+        catch { c => fail GaiaServiceError.from_code(c, "Failed to allocate Hydra folder for migration") }
         next_storage.hydra_folder_id = .Some(fid)
     }
     let files = service.working_area.list_all_files(workspace_id)
