@@ -1,0 +1,93 @@
+namespace kloks_blood.cross_service_client_tests
+
+priv fn make_cand(id: str, score: f64) -> kloks_blood.karma_contract.KarmaResourceCandidate {
+    kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: id.clone(), provider: "atax-remote", account_alias: "acct-1",
+        profile_id: "prof-1", adapter_id: "adapt-1", adapter_family: .AtaxRemoteNative,
+        supported_kinds: Vec.new(), healthy: true, available_quota: 10u64,
+        max_cpu_millicores: 4000u64, max_memory_mb: 8192u64, supports_gpu: false,
+        repo_scoped_only: false, lightweight_edge_only: false,
+        reliability_score: score, cost_score: score, latency_score: score,
+    }
+}
+
+test "cross_service: Ferna executes and cancels workloads via KarmaClientGateway" {
+    let cids: Vec<str> = Vec.new()
+    cids.push("cand-ferna-site")
+    let shard = kloks_blood.karma_client_server_tests.make_test_shard(
+        "site-ferna", "ferna-site", "local://ferna", "in_process", "local", move cids, 4u64,
+    )
+    let server = kloks_blood.karma_client_server.KarmaServer.new(
+        shard, move kloks_blood.karma_client_server_tests.make_fixture_handler(false),
+    )?
+    let transport = kloks_blood.karma_transports.InProcessKarmaTransport.new(move server)
+    let caller = kloks_blood.karma_contract.KarmaCallerAuth {
+        service_id: "ferna.v1", owner_id: "owner-1", auth_token: "valid-tok",
+    }
+    let client = kloks_blood.karma_client.KarmaClient.new(caller, move transport)
+    let reg = kloks_blood.karma_site_registry.KarmaSiteRegistry.new()
+    reg.register_shard(shard)?
+    let gravity = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    let cands: Vec<kloks_blood.karma_contract.KarmaResourceCandidate> = Vec.new()
+    cands.push(make_cand("cand-ferna-site", 0.95f64))
+
+    let gw = kloks_blood.ferna_backends.KarmaClientGateway.new(
+        move client, move reg, move gravity, move cands, "ferna.v1", "valid-tok",
+    )
+    assert gw.is_healthy()
+    let sub = kloks_blood.ferna_backends.FernaComputeSubmission {
+        owner_id: "owner-1", operation: .Test, runtime: "blood",
+        entrypoint: "blood test", script_content: .Some("blood test"),
+        repo_scoped: false, repo_owner: .None, repo_name: .None, git_ref: .None,
+        env_vars: Vec.new(), secret_refs: Vec.new(), expected_artifact_name: .None,
+        idempotency_key: .Some("ferna-idem-1"), timeout_ms: 30000u64, max_retries: 1u64, now_ms: 1000u64,
+    }
+    let res = gw.execute_workload(sub)?
+    assert res.succeeded
+    assert gw.delegated_count() == 1u64
+    let cancelled = gw.cancel_workload(res.karma_execution_id, "owner-1", 1100u64)?
+    assert cancelled
+}
+
+test "cross_service: Techne dispatches and cancels workflow chunks via KarmaClient" {
+    let cids: Vec<str> = Vec.new()
+    cids.push("cand-techne-site")
+    let shard = kloks_blood.karma_client_server_tests.make_test_shard(
+        "site-techne", "techne-site", "local://techne", "in_process", "local", move cids, 4u64,
+    )
+    let server = kloks_blood.karma_client_server.KarmaServer.new(
+        shard, move kloks_blood.karma_client_server_tests.make_fixture_handler(false),
+    )?
+    let transport = kloks_blood.karma_transports.InProcessKarmaTransport.new(move server)
+    let caller = kloks_blood.karma_contract.KarmaCallerAuth {
+        service_id: "techne.v1", owner_id: "owner-1", auth_token: "valid-tok",
+    }
+    let client = kloks_blood.karma_client.KarmaClient.new(caller, move transport)
+    let reg = kloks_blood.karma_site_registry.KarmaSiteRegistry.new()
+    reg.register_shard(shard)?
+    let gravity = kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?
+    let cands: Vec<kloks_blood.karma_contract.KarmaResourceCandidate> = Vec.new()
+    cands.push(make_cand("cand-techne-site", 0.92f64))
+
+    let disp = kloks_blood.techne_dispatch.TechneKarmaClientDispatcher.new(
+        move client, move reg, move gravity, move cands,
+    )
+    let chunk = kloks_blood.techne_dispatch.WorkflowChunk {
+        chunk_id: "chk-1", run_id: "run-1", workflow_id: "wf-1", workflow_revision: 1u64, owner_id: "owner-1",
+        node_ids: Vec.new(), placement_mode: .RemotePreferred, required_scopes: Vec.new(),
+        idempotent_safe: true, max_attempts: 2u64, timeout_ms: 30000u64, input_bytes: 128u64,
+    }
+    let rec = kloks_blood.techne_dispatch.WorkflowDispatchRecord {
+        dispatch_id: "disp-1", run_id: "run-1", chunk_id: "chk-1", owner_id: "owner-1",
+        logical_idempotency_key: "run-1:chk-1", attempt_idempotency_key: "run-1:chk-1:1",
+        attempt: 1u64, max_attempts: 2u64, fencing_token: 1u64, status: .Pending,
+        assigned_worker_id: .None, lease_expires_at_ms: .None, karma_submission_id: .None,
+        gravity_target_id: .Some("cand-techne-site"), last_error: .None, created_at_ms: 1000u64, updated_at_ms: 1000u64,
+    }
+    let receipt = disp.dispatch_chunk(chunk, rec, .None)?
+    assert receipt.status == .Succeeded
+    assert receipt.selected_candidate_id == "cand-techne-site"
+    assert disp.dispatched_count == 1u64
+    let cancel_res = disp.cancel_chunk("cand-techne-site", receipt.karma_execution_id, "wf-cancel")?
+    assert cancel_res.status == .Cancelled
+}
