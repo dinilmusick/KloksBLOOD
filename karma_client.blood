@@ -73,6 +73,13 @@ priv fn validate_client_target(
             false,
         )
     }
+    if !shard.server.supports_language(submission.runtime) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Selected Karma Server does not support runtime '${submission.runtime}'",
+            false,
+        )
+    }
     ()
 }
 
