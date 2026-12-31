@@ -34,7 +34,7 @@ pub fn KarmaClient.new<T: KarmaClientTransport>(
     caller: kloks_blood.karma_contract.KarmaCallerAuth,
     transport: T,
 ) -> KarmaClient<T> {
-    KarmaClient { caller: caller, transport: transport }
+    KarmaClient { caller: caller.clone(), transport: transport }
 }
 
 priv fn contains_candidate(candidates: Vec<str>, target: str) -> bool {
@@ -85,7 +85,7 @@ pub fn KarmaClient.submit<T: KarmaClientTransport>(
         target_candidate_id: target_candidate_id.clone()
         submission: submission.clone()
     }
-    client.transport.submit(shard, move request)
+    client.transport.submit(shard, request)
 }
 
 pub fn KarmaClient.get<T: KarmaClientTransport>(
@@ -93,7 +93,7 @@ pub fn KarmaClient.get<T: KarmaClientTransport>(
     shard: kloks_blood.karma_contract.KarmaComputeShard,
     execution_id: str,
 ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
-    client.transport.get(shard, execution_id, client.caller.owner_id)
+    client.transport.get(shard, execution_id, client.caller.owner_id)?
 }
 
 pub fn KarmaClient.cancel<T: KarmaClientTransport>(
@@ -102,5 +102,5 @@ pub fn KarmaClient.cancel<T: KarmaClientTransport>(
     execution_id: str,
     reason: str,
 ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
-    client.transport.cancel(shard, execution_id, client.caller.owner_id, reason)
+    client.transport.cancel(shard, execution_id, client.caller.owner_id, reason)?
 }
