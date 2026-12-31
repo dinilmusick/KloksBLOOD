@@ -1,0 +1,130 @@
+namespace kloks_blood.karma_client_server
+
+// The handler is implemented by a site-local executor. It must execute the
+// exact candidate selected by Gravity and must not perform a second global
+// placement decision.
+pub trait KarmaServerHandler {
+    fn submit(
+        mut handler: Self,
+        submission: kloks_blood.karma_contract.WorkloadSubmission,
+        target_candidate_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn get(
+        handler: Self,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn cancel(
+        mut handler: Self,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+}
+
+pub struct KarmaServer<H: KarmaServerHandler> {
+    pub shard: kloks_blood.karma_contract.KarmaComputeShard
+    pub handler: H
+}
+
+priv fn contains_candidate(candidates: Vec<str>, target: str) -> bool {
+    for i in 0..candidates.len() {
+        if candidates[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn contains_kind(
+    kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>,
+    target: kloks_blood.karma.KarmaWorkloadKind,
+) -> bool {
+    for i in 0..kinds.len() {
+        if kinds[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+pub fn KarmaServer.new<H: KarmaServerHandler>(
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    handler: H,
+) -> KarmaServer<H> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if shard.owner_id.trim().is_empty()
+        || shard.site_id.trim().is_empty()
+        || shard.server.server_id.trim().is_empty()
+        || shard.server.service_address.trim().is_empty()
+        || shard.shard_ref.service_id != "karma"
+        || shard.shard_ref.kind != .ComputeSite
+        || shard.server.max_concurrency == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Karma Server requires a valid compute-site shard and server descriptor",
+            false,
+        )
+    }
+    KarmaServer { shard: shard, handler: handler }
+}
+
+pub fn KarmaServer.submit<H: KarmaServerHandler>(
+    mut server: KarmaServer<H>,
+    request: kloks_blood.karma_contract.KarmaServerRequest,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if request.target_shard_id != server.shard.shard_ref.shard_id {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable,
+            "Request targets a different Karma compute shard",
+            false,
+        )
+    }
+    if !contains_candidate(server.shard.resource_candidate_ids, request.target_candidate_id) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Selected compute candidate is not hosted by this Karma shard",
+            false,
+        )
+    }
+    if !server.shard.server.status.accepts_workload()
+        || server.shard.server.active_jobs >= server.shard.server.max_concurrency {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable,
+            "Karma Server is not ready or has no available capacity",
+            true,
+        )
+    }
+    if !contains_kind(server.shard.server.supported_kinds, request.submission.workload_kind) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Karma Server does not support the requested workload kind",
+            false,
+        )
+    }
+    server.handler.submit(request.submission, request.target_candidate_id)
+}
+
+pub fn KarmaServer.get<H: KarmaServerHandler>(
+    server: KarmaServer<H>,
+    execution_id: str,
+    owner_id: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    server.handler.get(execution_id, owner_id)
+}
+
+pub fn KarmaServer.cancel<H: KarmaServerHandler>(
+    mut server: KarmaServer<H>,
+    execution_id: str,
+    owner_id: str,
+    reason: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    server.handler.cancel(execution_id, owner_id, reason)
+}
+
+// One installed Karma service may expose its own site and consume other sites.
+pub struct KarmaServiceRuntime<T: kloks_blood.karma_client.KarmaClientTransport, H: KarmaServerHandler> {
+    pub client: kloks_blood.karma_client.KarmaClient<T>
+    pub server: KarmaServer<H>
+}
