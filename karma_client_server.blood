@@ -52,7 +52,7 @@ priv fn contains_kind(
 
 pub fn KarmaServer.new<H: KarmaServerHandler>(
     shard: kloks_blood.karma_contract.KarmaComputeShard,
-    handler: H,
+    move handler: H,
 ) -> KarmaServer<H> fails { kloks_blood.karma_contract.KarmaEngineError } {
     if shard.owner_id.trim().is_empty()
         || shard.site_id.trim().is_empty()
