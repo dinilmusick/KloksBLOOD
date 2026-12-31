@@ -1,0 +1,182 @@
+namespace kloks_blood.agora_mentions
+
+// Scoped Resource Mention & Authorization Grant Contract (Part 1):
+// Types, resource kinds, and allowed operations table.
+
+pub const DEFAULT_MENTION_GRANT_TTL_MS: u64 = 3600000u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MentionResourceKind {
+    Agent
+    Atax
+    Brain
+    Vision
+    Goal
+    StorageVolume
+    CapabilityWorkflow
+    Model
+}
+
+@derive(Show, std.Json)
+pub struct ParsedMention {
+    pub kind: MentionResourceKind
+    pub resource_id: str
+    pub label: str
+    pub requested_operations: Vec<str>
+    pub raw_token: str
+}
+
+@derive(Show, std.Json)
+pub struct MentionPolicyRule {
+    pub kind: MentionResourceKind
+    pub resource_id: str
+    pub allowed_operations: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct MentionPolicy {
+    pub rules: Vec<MentionPolicyRule>
+    pub allow_atax_operations: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct ScopedMentionGrant {
+    pub grant_id: str
+    pub run_id: str
+    pub actor_id: str
+    pub resource_kind: MentionResourceKind
+    pub resource_id: str
+    pub operations: Vec<str>
+    pub issued_at_ms: u64
+    pub expires_at_ms: u64
+    pub revoked_at_ms: Option<u64>
+    pub revoked_by: Option<str>
+    pub reason: str
+    pub exposes_credentials: bool
+}
+
+@derive(Show, std.Json)
+pub struct DeniedMention {
+    pub resource_kind: MentionResourceKind
+    pub resource_id: str
+    pub requested_operations: Vec<str>
+    pub reason: str
+}
+
+@derive(Show, std.Json)
+pub struct MentionAuditEvent {
+    pub event_type: str
+    pub grant_id: Option<str>
+    pub run_id: str
+    pub actor_id: str
+    pub resource_kind: MentionResourceKind
+    pub resource_id: str
+    pub operations: Vec<str>
+    pub timestamp_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct MentionEvaluationResult {
+    pub run_id: str
+    pub actor_id: str
+    pub grants: Vec<ScopedMentionGrant>
+    pub denied: Vec<DeniedMention>
+    pub audit_events: Vec<MentionAuditEvent>
+    pub grants_full_tool_surface: bool
+}
+
+pub fn allowed_operations_for_kind(kind: MentionResourceKind) -> Vec<str> {
+    let ops: Vec<str> = Vec.new()
+    match kind {
+        .Agent => { ops.push("notify"); ops.push("delegate") }
+        .Atax => {
+            ops.push("discover_capabilities")
+            ops.push("compose_workflow")
+            ops.push("validate_workflow")
+            ops.push("inspect_workflow")
+            ops.push("execute_workflow")
+        }
+        .Brain => { ops.push("read_viewport"); ops.push("query_context"); ops.push("store_memory") }
+        .Vision => { ops.push("read"); ops.push("plan") }
+        .Goal => { ops.push("read"); ops.push("compose_workflow") }
+        .StorageVolume => { ops.push("read"); ops.push("write"); ops.push("list"); ops.push("delete") }
+        .CapabilityWorkflow => { ops.push("inspect"); ops.push("validate"); ops.push("execute"); ops.push("edit") }
+        .Model => { ops.push("invoke"); ops.push("notify") }
+    }
+    move ops
+}
+
+pub fn parse_mention_kind(raw: str) -> Option<MentionResourceKind> fails { kloks_blood.agora_contract.AgoraError } {
+    let clean = raw.trim().lower()
+    if clean == "task" {
+        fail kloks_blood.agora_contract.AgoraError.new(
+            .InvalidInput,
+            "legacy 'task' mentions are removed; reference 'capability_workflow' instead",
+            false,
+        )
+    }
+    if clean == "agent" { return .Some(.Agent) }
+    if clean == "atax" { return .Some(.Atax) }
+    if clean == "brain" { return .Some(.Brain) }
+    if clean == "vision" { return .Some(.Vision) }
+    if clean == "goal" { return .Some(.Goal) }
+    if clean == "volume" || clean == "storage_volume" { return .Some(.StorageVolume) }
+    if clean == "workflow" || clean == "capability_workflow" { return .Some(.CapabilityWorkflow) }
+    if clean == "model" { return .Some(.Model) }
+    .None
+}
+
+pub fn parse_resource_mentions(text: str) -> Vec<ParsedMention> fails { kloks_blood.agora_contract.AgoraError } {
+    let out: Vec<ParsedMention> = Vec.new()
+    let tokens = text.split(" ")
+    for i in 0..tokens.len() {
+        let tok = tokens[i].trim()
+        if !tok.starts_with("@") || tok.len() <= 1u64 { continue }
+        let body = tok[1u64..tok.len()].clone()
+        if body.lower() == "atax" {
+            out.push(ParsedMention {
+                kind: .Atax
+                resource_id: "atax"
+                label: "@Atax"
+                requested_operations: Vec.new()
+                raw_token: tok.clone()
+            })
+            continue
+        }
+        let parts = body.split(":")
+        if parts.len() >= 2u64 {
+            match parse_mention_kind(parts[0])? {
+                .Some(kind) => {
+                    let rest = parts[1].trim()
+                    if rest.len() > 0u64 { out.push(parse_typed_target(kind, rest, tok)) }
+                }
+                .None => {}
+            }
+        }
+    }
+    move out
+}
+
+priv fn parse_typed_target(kind: MentionResourceKind, rest: str, raw_token: str) -> ParsedMention {
+    let req_ops: Vec<str> = Vec.new()
+    let res_id = rest.clone()
+    if rest.contains("[") && rest.ends_with("]") {
+        let split_bracket = rest.split("[")
+        if split_bracket.len() >= 2u64 {
+            res_id = split_bracket[0].trim().clone()
+            let ops_part = split_bracket[1].replace("]", "")
+            let op_items = ops_part.split(",")
+            for j in 0..op_items.len() {
+                let op = op_items[j].trim().lower()
+                if op.len() > 0u64 { req_ops.push(op) }
+            }
+        }
+    }
+    ParsedMention {
+        kind: kind
+        resource_id: res_id.clone()
+        label: res_id
+        requested_operations: move req_ops
+        raw_token: raw_token.clone()
+    }
+}
