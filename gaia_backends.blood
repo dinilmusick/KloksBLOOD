@@ -1,0 +1,155 @@
+namespace kloks_blood.gaia_backends
+
+// Gaia Backends (Part 1): Pandora Scoped Grant Verification & Direct Provider
+// Storage Port (Google Drive and Backblaze B2) — genuinely independent of Hydra.
+
+@derive(Show)
+pub struct GaiaStoredObject {
+    pub resource_ref: str
+    pub path: str
+    pub content: Vec<u8>
+    pub content_type: Option<str>
+    pub updated_ms: u64
+    pub checksum: str
+}
+
+@derive(Show)
+pub struct GaiaStoredDir {
+    pub resource_ref: str
+    pub path: str
+}
+
+pub fn clone_stored_object(obj: GaiaStoredObject) -> GaiaStoredObject {
+    GaiaStoredObject {
+        resource_ref: obj.resource_ref.clone()
+        path: obj.path.clone()
+        content: kloks_blood.gaia_store.clone_bytes(obj.content)
+        content_type: kloks_blood.gaia_store.clone_opt_str(obj.content_type)
+        updated_ms: obj.updated_ms
+        checksum: obj.checksum.clone()
+    }
+}
+
+pub fn required_scope_for_provider(
+    family: kloks_blood.gaia_contract.GaiaProviderFamily,
+    is_write: bool,
+) -> str {
+    match family {
+        .GoogleDrive => "drive.file"
+        .BackblazeB2 => if is_write { "writeFiles" } else { "readFiles" }
+        .Other(_) => if is_write { "write" } else { "read" }
+    }
+}
+
+pub fn verify_pandora_direct_grant<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    pandora: P,
+    family: kloks_blood.gaia_contract.GaiaProviderFamily,
+    account_ref: Option<str>,
+    is_write: bool,
+    now_ms: u64,
+) -> str fails { kloks_blood.gaia_contract.GaiaErrorCode } {
+    let alias = match account_ref {
+        .Some(a) => a.trim().clone()
+        .None => fail .OwnerAccessDenied
+    }
+    if alias.is_empty() {
+        fail .OwnerAccessDenied
+    }
+    let scopes: Vec<str> = Vec.new()
+    scopes.push(required_scope_for_provider(family, is_write))
+    let cred_ref = kloks_blood.provider_contract.PandoraCredentialRef {
+        provider_id: kloks_blood.gaia_contract.provider_family_id(family)
+        account_alias: alias
+        account_id: .None
+        requested_scopes: move scopes
+    }
+    let grant = match pandora.resolve_grant(cred_ref, now_ms) {
+        .Ok(g) => g
+        .Err(err) => {
+            if err.kind == .AuthExpired || err.kind == .CredentialRevoked || err.kind == .PermissionDenied {
+                fail .OwnerAccessDenied
+            }
+            if err.kind == .AccountNotFound {
+                fail .StorageResourceNotFound
+            }
+            fail .ProviderOperationFailed
+        }
+    }
+    grant.grant_id.clone()
+}
+
+pub struct GaiaDirectProviderPort<P: kloks_blood.provider_contract.PandoraCredentialResolver> {
+    pub family: kloks_blood.gaia_contract.GaiaProviderFamily
+    pub pandora: P
+    pub objects: Vec<GaiaStoredObject>
+    pub directories: Vec<GaiaStoredDir>
+    pub failing_paths: Vec<str>
+    pub failing_resources: Vec<str>
+    pub call_count: u64
+}
+
+pub fn GaiaDirectProviderPort.new<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    family: kloks_blood.gaia_contract.GaiaProviderFamily,
+    pandora: P,
+) -> GaiaDirectProviderPort<P> {
+    GaiaDirectProviderPort {
+        family: family
+        pandora: move pandora
+        objects: Vec.new()
+        directories: Vec.new()
+        failing_paths: Vec.new()
+        failing_resources: Vec.new()
+        call_count: 0u64
+    }
+}
+
+pub fn GaiaDirectProviderPort.google_drive<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    pandora: P,
+) -> GaiaDirectProviderPort<P> {
+    GaiaDirectProviderPort.new(.GoogleDrive, move pandora)
+}
+
+pub fn GaiaDirectProviderPort.backblaze_b2<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    pandora: P,
+) -> GaiaDirectProviderPort<P> {
+    GaiaDirectProviderPort.new(.BackblazeB2, move pandora)
+}
+
+pub fn GaiaDirectProviderPort.inject_path_failure<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut port: GaiaDirectProviderPort<P>,
+    path: str,
+) -> () {
+    port.failing_paths.push(path.clone())
+    ()
+}
+
+pub fn GaiaDirectProviderPort.inject_resource_failure<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut port: GaiaDirectProviderPort<P>,
+    resource_ref: str,
+) -> () {
+    port.failing_resources.push(resource_ref.clone())
+    ()
+}
+
+pub fn GaiaDirectProviderPort.clear_failures<P: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    mut port: GaiaDirectProviderPort<P>,
+) -> () {
+    port.failing_paths = Vec.new()
+    port.failing_resources = Vec.new()
+    ()
+}
+
+pub fn is_injected_failure(
+    failing_paths: Vec<str>,
+    failing_resources: Vec<str>,
+    resource_ref: str,
+    path: str,
+) -> bool {
+    for r in failing_resources {
+        if r == resource_ref { return true }
+    }
+    for p in failing_paths {
+        if p == path { return true }
+    }
+    false
+}
