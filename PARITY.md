@@ -17,6 +17,8 @@ Pinned TypeScript reference: `dinilmusick/Kloks` (`@ultrst-armada/kloks`) + ATAX
 | `packages/wasm-runtime` | `wasm_backend.blood` | `ilyasakin/bloodywasm` (WebAssembly 1.0 & WASI Preview 1 runtime) |
 | `packages/backend`, `packages/client`, `packages/orchestrations`, `packages/services` | `wasm_backend.blood` | `ryuzcorp/blade` (durable actor runtime), `elcoosp/clot`, `immannino/tofu`, `anomalyco/blood/pkg/grpc`, `pkg/otel` |
 
+| `packages/backend/src/workspace` + workspace storage/provider integrations | `gaia_contract.blood`, `gaia_service.blood` | Gaia workspace/filesystem service foundation; direct Google Drive/Backblaze storage or Hydra-managed storage. Full implementation and behavioral parity are follow-on work. |
+
 ## Verification
 - Toolchain: Blood `v0.0.26`
 - Commands: `python3 scripts/check_blood_architecture.py`, `blood check`, `blood lint`, `blood test --engine vm`, `blood test --engine vm -k "property:" --seeds 0:16`
