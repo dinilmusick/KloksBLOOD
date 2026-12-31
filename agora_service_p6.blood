@@ -1,0 +1,151 @@
+namespace kloks_blood.agora_service
+
+// Agora Service Integration with Existing KloksBLOOD Services (Part 6):
+// Uses KloksBLOOD's existing Mycelium Alpha (service discovery/routing),
+// Mycelium Omega (cross-application peer invocation), and Gravity (Magni + YangZ)
+// for non-deterministic/multi-candidate routing without duplicating any transport
+// or routing primitives.
+
+@derive(Show, std.Json)
+pub struct AgoraRouteCandidate {
+    pub target_id: str
+    pub reliability: f64
+    pub latency: f64
+    pub load_score: f64
+    pub healthy: bool
+}
+
+pub fn register_agora_in_mycelium(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    pod_id: str,
+    instance_id: str,
+    max_concurrency: u64,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.register_pod(
+        mut alpha,
+        move kloks_blood.mycelium_contract.PodDescriptor {
+            pod_id: pod_id.clone()
+            service_type: kloks_blood.agora_contract.AGORA_CONTRACT_VERSION
+            state: .Ready
+            min_instances: 1u64
+            max_instances: 8u64
+            desired_instances: 1u64
+        },
+    )?
+    let caps: Vec<str> = Vec.new()
+    caps.push("agora.conversations")
+    caps.push("agora.messages")
+    caps.push("agora.plans")
+    caps.push("agora.boards")
+    caps.push("agora.approvals")
+    let deps: Vec<str> = Vec.new()
+    deps.push("gravity")
+    deps.push("pandora")
+    kloks_blood.mycelium.MyceliumAlpha.register_service(
+        mut alpha,
+        move kloks_blood.mycelium_contract.ServiceManifest {
+            service_id: kloks_blood.agora_contract.AGORA_CONTRACT_VERSION
+            version: "1.0.0"
+            pod_id: pod_id.clone()
+            capabilities: caps
+            dependencies: deps
+        },
+    )?
+    kloks_blood.mycelium.MyceliumAlpha.register_instance(
+        mut alpha,
+        move kloks_blood.mycelium_contract.ServiceInstanceDescriptor {
+            instance_id: instance_id.clone()
+            pod_id: pod_id.clone()
+            service_type: kloks_blood.agora_contract.AGORA_CONTRACT_VERSION
+            state: .Ready
+            in_flight: 0u64
+            capacity: max_concurrency
+        },
+    )?
+}
+
+pub fn route_agora_via_mycelium(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+) -> kloks_blood.mycelium_contract.FiberRoute fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.route(mut alpha, kloks_blood.agora_contract.AGORA_CONTRACT_VERSION)?
+}
+
+pub fn release_agora_via_mycelium(
+    mut alpha: kloks_blood.mycelium.MyceliumAlpha,
+    instance_id: str,
+) -> () fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium.MyceliumAlpha.release(mut alpha, instance_id)?
+}
+
+pub fn invoke_peer_agora_via_omega(
+    omega: kloks_blood.mycelium_omega.MyceliumOmega,
+    remote_app: str,
+    payload: str,
+    correlation_id: str,
+) -> kloks_blood.mycelium_omega.OmegaCallResult fails { kloks_blood.mycelium_contract.MyceliumError } {
+    kloks_blood.mycelium_omega.MyceliumOmega.invoke(
+        omega,
+        remote_app,
+        kloks_blood.agora_contract.AGORA_CONTRACT_VERSION,
+        payload,
+        correlation_id,
+    )?
+}
+
+pub fn build_agora_gravity_router(
+    mode: kloks_blood.gravity.YangZRoutingMode,
+) -> kloks_blood.gravity.GravityEngine fails { kloks_blood.gravity.GravityError } {
+    let fields: Vec<kloks_blood.gravity.MagniFieldDef> = Vec.new()
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "reliability", min_val: 0.0f64, max_val: 1.0f64, weight: 0.40f64, clamp: true, default_score: .Some(0.5f64)
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "latency", min_val: 0.0f64, max_val: 1.0f64, weight: 0.25f64, clamp: true, default_score: .Some(0.5f64)
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.NumberField {
+        name: "load_score", min_val: 0.0f64, max_val: 1.0f64, weight: 0.20f64, clamp: true, default_score: .Some(0.5f64)
+    })
+    fields.push(kloks_blood.gravity.MagniFieldDef.BooleanField {
+        name: "healthy", true_score: 1.0f64, false_score: 0.0f64, weight: 0.15f64, default_score: .None
+    })
+    let scorer = kloks_blood.gravity.MagniScorer.new(move fields)?
+    let router = kloks_blood.gravity.YangZRouter.new(
+        mode,
+        kloks_blood.gravity.YangZNormConfig.default_epsilon(),
+        kloks_blood.gravity.YangZFallbackConfig.none(),
+    )?
+    let cutoff = kloks_blood.gravity.MagniCutoff.new(0.25f64, .Above, true)?
+    kloks_blood.gravity.GravityEngine.new(move scorer, move router, .Some(cutoff))
+}
+
+pub fn route_agora_candidate_via_gravity(
+    candidates: Vec<AgoraRouteCandidate>,
+    mode: kloks_blood.gravity.YangZRoutingMode,
+    sample_unit: f64,
+) -> Option<str> fails { kloks_blood.agora_contract.AgoraError } {
+    if candidates.len() == 0u64 { return .None }
+    let engine = try {
+        build_agora_gravity_router(mode)?
+    } catch {
+        err => fail kloks_blood.agora_contract.AgoraError.new(.DeliveryFailure, "Gravity router init failed: ${err}", true)
+    }
+    let magni_items: Vec<kloks_blood.gravity.MagniCandidate> = Vec.new()
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        let attrs: Vec<kloks_blood.gravity.MagniAttr> = Vec.new()
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "reliability", value: .NumberVal(c.reliability) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "latency", value: .NumberVal(c.latency) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "load_score", value: .NumberVal(c.load_score) })
+        attrs.push(kloks_blood.gravity.MagniAttr { name: "healthy", value: .BoolVal(c.healthy) })
+        magni_items.push(kloks_blood.gravity.MagniCandidate { id: c.target_id.clone(), attrs: attrs })
+    }
+    let res = try {
+        kloks_blood.gravity.GravityEngine.route(mut engine, magni_items, sample_unit)?
+    } catch {
+        err => fail kloks_blood.agora_contract.AgoraError.new(.DeliveryFailure, "Gravity routing failed: ${err}", true)
+    }
+    match res.routing.selected {
+        .Some(sel) => .Some(sel.id.clone())
+        .None => .None
+    }
+}
