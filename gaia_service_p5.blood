@@ -77,7 +77,7 @@ priv fn sync_download_remote_file<
         let bytes = read_from_authoritative_backend(service, ws, re.path.clone(), now_ms)?
         let sz = bytes.len()
         let _ = service.working_area.write_file(
-            ws.workspace_id, re.path.clone(), move bytes,
+            ws.workspace_id, re.path.clone(), bytes,
             kloks_blood.gaia_store.clone_opt_str(re.content_type), re.updated_ms ?? now_ms, false,
         )
         kloks_blood.gaia_contract.GaiaSyncFileOutcome {

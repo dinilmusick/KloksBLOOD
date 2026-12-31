@@ -38,7 +38,7 @@ test "gaia 12: manual sync reconciliation and conflict resolution strategies" {
     }
     let rbytes2: Vec<u8> = Vec.new()
     for b in std.bytes.of_str("remote-newer") { rbytes2.push(b) }
-    let _ = svc.direct_port.write(remote_ctx2, "bucket-sync", "sync/local.txt", move rbytes2, .Some("text/plain"))?
+    let _ = svc.direct_port.write(remote_ctx2, "bucket-sync", "sync/local.txt", rbytes2, .Some("text/plain"))?
     // FailOnConflict must report failure.
     let fail_rep = svc.sync_detailed("alice", "ws-sync", .FailOnConflict, 2450u64)?
     assert !fail_rep.summary.success && fail_rep.summary.conflicts == 1u64 && fail_rep.failed_count == 1u64

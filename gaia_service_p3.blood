@@ -49,7 +49,13 @@ pub fn GaiaService.stat_file<
     }
     let entries = service.list_files(owner_id, workspace_id, "", now_ms)?
     for e in entries {
-        if e.path == norm { return e }
+        if e.path == norm {
+            return kloks_blood.gaia_contract.GaiaFileEntry {
+                path: e.path.clone(), name: e.name.clone(), is_directory: e.is_directory,
+                size_bytes: e.size_bytes, content_type: kloks_blood.gaia_store.clone_opt_str(e.content_type),
+                updated_ms: e.updated_ms, checksum: kloks_blood.gaia_store.clone_opt_str(e.checksum)
+            }
+        }
     }
     fail GaiaServiceError.new(.FileNotFound, "File '${norm}' not found in workspace '${workspace_id}'", false)
 }
@@ -175,10 +181,11 @@ pub fn list_from_authoritative_backend<
     }
     let out: Vec<kloks_blood.gaia_contract.GaiaFileEntry> = Vec.new()
     for e in raw {
-        let rel = strip_root_prefix(ws.root_path, e.path)
+        let rel = strip_root_prefix(ws.root_path, e.path).clone()
+        let base = kloks_blood.gaia_contract.basename_of_path(rel).clone()
         out.push(kloks_blood.gaia_contract.GaiaFileEntry {
-            path: rel.clone()
-            name: kloks_blood.gaia_contract.basename_of_path(rel)
+            path: move rel
+            name: move base
             is_directory: e.is_directory
             size_bytes: e.size_bytes
             content_type: kloks_blood.gaia_store.clone_opt_str(e.content_type)
