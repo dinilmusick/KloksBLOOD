@@ -65,7 +65,7 @@ pub fn make_direct_selection(
 ) -> kloks_blood.gaia_contract.GaiaStorageSelection {
     kloks_blood.gaia_contract.GaiaStorageSelection {
         mode: .DirectProvider
-        provider_family: .Some(family)
+        provider_family: .Some(family.clone())
         account_ref: .Some(account_ref.clone())
         resource_ref: .Some(resource_ref.clone())
         hydra_folder_id: .None
