@@ -21,6 +21,8 @@ Native **Blood** (`.blood`) variant of the Skipo **Kloks** renderer-neutral serv
 - `kloks_blood.github`, `kloks_blood.gitlab`, `kloks_blood.backblaze`, `kloks_blood.cloudflare`, `kloks_blood.neon`, `kloks_blood.supabase` — **First Six Standardized Provider Integration Services**: independently reusable Blood services for GitHub, GitLab, Backblaze B2, Cloudflare (Workers, R2, KV, Zones/DNS), Neon (Management API vs. Direct Postgres Wire), and Supabase (Management API vs. Direct DB/Storage/Data API). See `PROVIDERS.md`.
 - `kloks_blood.pandora_contract`, `kloks_blood.pandora_storage`, `kloks_blood.pandora_service` — **Pandora (`pandora.v1`)**: Standalone Account Registry, Secure Credential Vault (AAD-bound encrypted envelopes with decoupled `KeyManagementService` and canonical Supabase RLS schema), and Account Access Broker (service authentication, least-privilege scoped grants, expiry/revocation, idempotency, secret redaction, and verification across all six provider services). Replaces legacy SRKL. See `PANDORA.md`.
 
+- `kloks_blood.gaia_contract`, `kloks_blood.gaia_service` — **Gaia Workspace Service (`gaia.v1`) foundation**: logical workspace identity/lifecycle, temporary and persistent workspaces, path/file/directory contracts, and explicit per-workspace storage choice between direct provider storage (Google Drive or Backblaze B2) and Hydra-managed storage. Direct mode uses provider services + Pandora without Hydra replication; Hydra mode delegates Folder/Head/Shard durability, replication, integrity, backup and recovery to Hydra. See `GAIA.md`. The service foundation is not yet a complete implementation.
+
 ## Verification
 
 ```sh
