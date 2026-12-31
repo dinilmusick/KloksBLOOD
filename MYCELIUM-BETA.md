@@ -2,7 +2,7 @@
 
 **Contract:** `mycelium.beta.v1`
 
-Mycelium Beta is the reusable, durable coordination plane shared by independently deployed applications (ATAX Cloud, ATAX Remote, and other independent Blood/JS/TS apps). Each participating application instantiates a Beta client (`BetaApplicationClient`) against a centralized Beta Hub (`BetaHub<S>`) backed by a durable store (`MyceliumBetaStore`). Supabase/PostgreSQL (`BetaSupabaseAdapter`) is the initial backend adapter; backend-specific SQL and PostgREST details stay strictly behind the storage port.
+Mycelium Beta is the reusable, durable coordination plane shared by independently deployed applications (ATAX Cloud, ATAX Remote, and other independent Blood/JS/TS apps). Each participating application instantiates a Beta client (`BetaApplicationClient`) against a centralized Beta Hub (`BetaHub<S>`) backed by a durable store (`MyceliumBetaStore`). External database providers (`kloks_blood.supabase.SupabaseService` and `kloks_blood.neon.NeonService`) are registered and contacted as separate external services, with all credentials and scoped grants managed exclusively by Pandora (`PandoraCredentialResolver`).
 
 ## 1. Three complementary Mycelium boundaries
 
@@ -16,7 +16,9 @@ Mycelium Beta is the reusable, durable coordination plane shared by independentl
 
 - `mycelium_beta_contract.blood` & `mycelium_beta_contract_p2.blood`: versioned `mycelium.beta.v1` contracts, auth grants (`BetaAuthGrant`), worker registrations (`BetaWorkerRegistration`), endpoint scopes (`Localhost`/`Lan`/`Wan`), reconciliation reports, safe audit logs, and secret redaction.
 - `mycelium_beta_storage.blood` & `mycelium_beta_storage_p2..p5.blood`: backend-neutral `MyceliumBetaStore` trait and reference atomic state machine (`InMemoryBetaStore`) enforcing priority+FIFO claims, monotonic fencing tokens, lease renewal/expiry, stale-receipt rejection, duplicate idempotency rejection, bounded retries, outbox dead-lettering (5 attempts), and expired-lease reconciliation.
-- `mycelium_beta_supabase.blood`, `mycelium_beta_supabase_p2.blood`, `mycelium_beta_supabase_p3.blood`: Supabase/PostgreSQL schema SQL with Row-Level Security (`ENABLE ROW LEVEL SECURITY` + `owner_id` isolation policies), atomic `FOR UPDATE SKIP LOCKED` PostgreSQL RPCs, and `BetaSupabaseAdapter<T>` over `provider_http.HttpTransport`.
+- `mycelium_beta_providers.blood`: separate external service registration & discovery for Pandora (`kloks-pandora`), Supabase (`kloks-supabase`), and Neon (`kloks-neon`), plus Pandora/provider error mapping.
+- `mycelium_beta_supabase.blood`, `mycelium_beta_supabase_p2.blood`, `mycelium_beta_supabase_p3.blood`: PostgreSQL RLS schema SQL, atomic `FOR UPDATE SKIP LOCKED` RPCs, and `BetaSupabaseServiceAdapter<T, P>` contacting `kloks_blood.supabase.SupabaseService<T, P>` with Pandora-managed credentials.
+- `mycelium_beta_neon.blood`: `BetaNeonServiceAdapter<T, P>` contacting `kloks_blood.neon.NeonService<T, P>` with Pandora-managed credentials and password-redacted connection metadata.
 - `mycelium_beta_hub.blood` & `mycelium_beta_hub_p2.blood`: centralized `BetaHub<S>` enforcing `BetaAuthGrant` authentication, revocation/expiry checks, scoped authorization, owner/application isolation, explicit service exposure checks, redacted audit logging, and `BetaCoordinationHealth`.
 - `mycelium_beta_service.blood` & `mycelium_beta_client.blood`: public `MyceliumBeta<S>` facade, `MyceliumBetaClient` trait, and reusable `BetaApplicationClient` SDK.
 - `mycelium_beta_omega.blood`: Beta-to-Omega discovery (`discover_peer_for_omega`) with Localhost/LAN/WAN endpoint preference, staleness rejection, and `bootstrap_omega_direct_connection` requiring independent peer authentication before connecting `MyceliumOmega`.
