@@ -1,0 +1,174 @@
+namespace kloks_blood.gaia_service
+
+// Gaia Service (Part 2): Workspace Lifecycle Management
+// (Create, Get, List, Update, Safe Delete, Temporary Expiry & Cleanup, Owner Isolation).
+
+pub fn resolve_owned_workspace<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError } {
+    if owner_id.trim().is_empty() || workspace_id.trim().is_empty() {
+        fail GaiaServiceError.new(.InvalidInput, "owner_id and workspace_id are required", false)
+    }
+    let found = match service.store.find_any_by_id(workspace_id) {
+        .Some(w) => w
+        .None => fail GaiaServiceError.new(.WorkspaceNotFound, "Workspace '${workspace_id}' not found", false)
+    }
+    if found.owner_id != owner_id {
+        fail GaiaServiceError.new(.OwnerAccessDenied, "Owner '${owner_id}' cannot access workspace '${workspace_id}'", false)
+    }
+    if found.state == .Deleted {
+        fail GaiaServiceError.new(.WorkspaceNotFound, "Workspace '${workspace_id}' has been deleted", false)
+    }
+    found
+}
+
+pub fn ensure_writable_workspace<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    owner_id: str,
+    workspace_id: str,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError } {
+    let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
+    if ws.state == .Expired {
+        fail GaiaServiceError.new(.TemporaryWorkspaceExpired, "Temporary workspace '${workspace_id}' has expired", false)
+    }
+    if ws.kind == .Temporary {
+        if ws.expires_at_ms is .Some(exp) {
+            if now_ms >= exp {
+                let expired_ws = kloks_blood.gaia_store.clone_workspace(ws)
+                expired_ws.state = .Expired
+                expired_ws.updated_ms = now_ms
+                let _ = service.store.replace(expired_ws)
+                service.working_area.purge_workspace(workspace_id)
+                fail GaiaServiceError.new(.TemporaryWorkspaceExpired, "Temporary workspace '${workspace_id}' expired at ${exp}", false)
+            }
+        }
+    }
+    if ws.state == .Deleting || ws.state == .Deleted || ws.state == .Failed {
+        fail GaiaServiceError.new(.InvalidLifecycleTransition, "Workspace '${workspace_id}' is not writable in current state", false)
+    }
+    ws
+}
+
+pub fn build_storage_context(
+    ws: kloks_blood.gaia_contract.GaiaWorkspace,
+    now_ms: u64,
+) -> kloks_blood.gaia_contract.GaiaStorageOperationContext {
+    kloks_blood.gaia_contract.GaiaStorageOperationContext {
+        owner_id: ws.owner_id.clone()
+        workspace_id: ws.workspace_id.clone()
+        account_ref: kloks_blood.gaia_store.clone_opt_str(ws.storage.account_ref)
+        now_ms: now_ms
+    }
+}
+
+pub fn validate_create_input(
+    input: kloks_blood.gaia_contract.GaiaWorkspaceCreateInput,
+) -> str fails { GaiaServiceError } {
+    if input.workspace_id.trim().is_empty()
+        || input.owner_id.trim().is_empty()
+        || input.name.trim().is_empty()
+    {
+        fail GaiaServiceError.new(.InvalidInput, "workspace_id, owner_id, and name are required", false)
+    }
+    if input.kind == .Temporary {
+        match input.expires_at_ms {
+            .Some(exp) => {
+                if exp <= input.now_ms {
+                    fail GaiaServiceError.new(.InvalidInput, "Temporary workspace expiry must be in the future", false)
+                }
+            }
+            .None => fail GaiaServiceError.new(.InvalidInput, "Temporary workspace requires explicit expires_at_ms", false)
+        }
+    }
+    let val_res = kloks_blood.gaia_contract.validate_storage_selection(input.storage)
+    if val_res is .Err(code) {
+        fail GaiaServiceError.from_code(code, "Invalid storage backend selection")
+    }
+    match kloks_blood.gaia_contract.normalize_gaia_path(input.root_path, true) {
+        .Ok(norm) => norm
+        .Err(code) => fail GaiaServiceError.from_code(code, "Invalid workspace root_path")
+    }
+}
+
+pub fn GaiaService.create_workspace_impl<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    input: kloks_blood.gaia_contract.GaiaWorkspaceCreateInput,
+) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError } {
+    let norm_root = validate_create_input(input)?
+    if service.store.find_any_by_id(input.workspace_id) is .Some(_) {
+        fail GaiaServiceError.new(.WorkspaceAlreadyExists, "Workspace '${input.workspace_id}' already exists", false)
+    }
+    let storage = kloks_blood.gaia_store.clone_storage_selection(input.storage)
+    if storage.mode == .HydraManaged {
+        if storage.hydra_folder_id is .None {
+            let ctx = kloks_blood.gaia_contract.GaiaStorageOperationContext {
+                owner_id: input.owner_id.clone()
+                workspace_id: input.workspace_id.clone()
+                account_ref: kloks_blood.gaia_store.clone_opt_str(storage.account_ref)
+                now_ms: input.now_ms
+            }
+            let fid = match service.hydra_port.create_workspace_folder(ctx, input.name.clone(), .None) {
+                .Ok(id) => id
+                .Err(c) => fail GaiaServiceError.from_code(c, "Hydra failed to create workspace folder")
+            }
+            storage.hydra_folder_id = .Some(fid)
+        }
+    }
+    let ws = kloks_blood.gaia_contract.GaiaWorkspace {
+        workspace_id: input.workspace_id.clone()
+        owner_id: input.owner_id.clone()
+        name: input.name.clone()
+        kind: input.kind
+        state: .Ready
+        storage: move storage
+        root_path: norm_root
+        created_ms: input.now_ms
+        updated_ms: input.now_ms
+        expires_at_ms: input.expires_at_ms
+        sync_policy: input.sync_policy
+    }
+    let _ = service.store.insert(kloks_blood.gaia_store.clone_workspace(ws))
+    service.working_area.ensure_workspace(ws.workspace_id)
+    ws
+}
+
+pub fn GaiaService.update_workspace<
+    D: kloks_blood.gaia_contract.GaiaDirectStoragePort,
+    H: kloks_blood.gaia_contract.GaiaHydraStoragePort,
+>(
+    mut service: GaiaService<D, H>,
+    input: kloks_blood.gaia_contract.GaiaWorkspaceUpdateInput,
+) -> kloks_blood.gaia_contract.GaiaWorkspace fails { GaiaServiceError } {
+    let ws = ensure_writable_workspace(mut service, input.owner_id, input.workspace_id, input.now_ms)?
+    if input.name is .Some(n) {
+        if n.trim().is_empty() {
+            fail GaiaServiceError.new(.InvalidInput, "Workspace name cannot be empty", false)
+        }
+        ws.name = n.clone()
+    }
+    if input.sync_policy is .Some(p) { ws.sync_policy = p }
+    if input.expires_at_ms is .Some(exp) {
+        if ws.kind == .Persistent {
+            fail GaiaServiceError.new(.InvalidInput, "Cannot assign temporary expiry to persistent workspace", false)
+        }
+        if exp <= input.now_ms {
+            fail GaiaServiceError.new(.InvalidInput, "Updated expiry must be in the future", false)
+        }
+        ws.expires_at_ms = .Some(exp)
+    }
+    ws.updated_ms = input.now_ms
+    let _ = service.store.replace(kloks_blood.gaia_store.clone_workspace(ws))
+    ws
+}
