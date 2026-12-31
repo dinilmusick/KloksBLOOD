@@ -1,0 +1,36 @@
+namespace kloks_blood.agora_storage
+
+// Durable persistence boundary for Agora. Implementations may use Mycelium Beta's
+// shared coordination/backend facilities, Supabase/PostgreSQL, or another adapter.
+// Agora domain data must remain portable and must not depend on a browser localStorage.
+
+pub trait AgoraStore {
+    fn create_conversation(row: kloks_blood.agora_contract.Conversation) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError }
+    fn get_conversation(owner_id: str, conversation_id: str) -> Option<kloks_blood.agora_contract.Conversation> fails { kloks_blood.agora_contract.AgoraError }
+    fn list_conversations(owner_id: str, actor_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Conversation> fails { kloks_blood.agora_contract.AgoraError }
+    fn update_conversation(row: kloks_blood.agora_contract.Conversation, expected_revision: u64) -> kloks_blood.agora_contract.Conversation fails { kloks_blood.agora_contract.AgoraError }
+    fn add_member(member: kloks_blood.agora_contract.ConversationMember) -> () fails { kloks_blood.agora_contract.AgoraError }
+    fn remove_member(owner_id: str, conversation_id: str, actor_id: str) -> () fails { kloks_blood.agora_contract.AgoraError }
+    fn list_members(owner_id: str, conversation_id: str) -> Vec<kloks_blood.agora_contract.ConversationMember> fails { kloks_blood.agora_contract.AgoraError }
+
+    fn append_message(row: kloks_blood.agora_contract.Message) -> kloks_blood.agora_contract.AgoraMutationReceipt fails { kloks_blood.agora_contract.AgoraError }
+    fn get_message(owner_id: str, message_id: str) -> Option<kloks_blood.agora_contract.Message> fails { kloks_blood.agora_contract.AgoraError }
+    fn list_messages(owner_id: str, conversation_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Message> fails { kloks_blood.agora_contract.AgoraError }
+    fn update_message_state(owner_id: str, message_id: str, state: kloks_blood.agora_contract.MessageDeliveryState) -> () fails { kloks_blood.agora_contract.AgoraError }
+
+    fn create_plan_board(row: kloks_blood.agora_contract.PlanBoard) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError }
+    fn get_plan_board(owner_id: str, board_id: str) -> Option<kloks_blood.agora_contract.PlanBoard> fails { kloks_blood.agora_contract.AgoraError }
+    fn list_plan_boards(owner_id: str, conversation_id: str) -> Vec<kloks_blood.agora_contract.PlanBoard> fails { kloks_blood.agora_contract.AgoraError }
+    fn save_plan_board(row: kloks_blood.agora_contract.PlanBoard, expected_revision: u64) -> kloks_blood.agora_contract.PlanBoard fails { kloks_blood.agora_contract.AgoraError }
+    fn delete_plan_board(owner_id: str, board_id: str, expected_revision: u64) -> () fails { kloks_blood.agora_contract.AgoraError }
+
+    fn create_artifact(row: kloks_blood.agora_contract.CollaborationArtifact) -> kloks_blood.agora_contract.CollaborationArtifact fails { kloks_blood.agora_contract.AgoraError }
+    fn list_artifacts(owner_id: str, conversation_id: str, cursor: Option<str>, limit: u64) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.CollaborationArtifact> fails { kloks_blood.agora_contract.AgoraError }
+    fn create_approval(row: kloks_blood.agora_contract.AgoraApproval) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError }
+    fn get_approval(owner_id: str, approval_id: str) -> Option<kloks_blood.agora_contract.AgoraApproval> fails { kloks_blood.agora_contract.AgoraError }
+    fn update_approval(row: kloks_blood.agora_contract.AgoraApproval, expected_revision: u64) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError }
+}
+
+pub trait AgoraEventPort {
+    fn publish_conversation_event(owner_id: str, conversation_id: str, event_type: str, payload_json: str) -> () fails { kloks_blood.agora_contract.AgoraError }
+}
