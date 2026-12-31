@@ -1,0 +1,167 @@
+namespace kloks_blood.gaia_store
+
+// Gaia Local Working-Area Store (Part 2):
+// Directory listing, deletion tracking, sync state clearing, and safe cleanup.
+
+pub fn InMemoryWorkingAreaStore.delete_file(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    path: str,
+    now_ms: u64,
+    track_delete: bool,
+) -> bool {
+    let next: Vec<GaiaWorkingFile> = Vec.new()
+    let removed = false
+    for f in area.files {
+        if f.workspace_id == workspace_id && f.path == path {
+            removed = true
+        } else {
+            next.push(clone_working_file(f))
+        }
+    }
+    area.files = move next
+    if removed && track_delete {
+        area.pending_deletes.push(GaiaPendingDelete {
+            workspace_id: workspace_id.clone()
+            path: path.clone()
+            deleted_ms: now_ms
+        })
+    }
+    removed
+}
+
+pub fn InMemoryWorkingAreaStore.clear_pending_delete(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    path: str,
+) -> () {
+    let next: Vec<GaiaPendingDelete> = Vec.new()
+    for d in area.pending_deletes {
+        if !(d.workspace_id == workspace_id && d.path == path) {
+            next.push(GaiaPendingDelete {
+                workspace_id: d.workspace_id.clone()
+                path: d.path.clone()
+                deleted_ms: d.deleted_ms
+            })
+        }
+    }
+    area.pending_deletes = move next
+    ()
+}
+
+pub fn InMemoryWorkingAreaStore.list_entries(
+    area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    dir_prefix: str,
+) -> Vec<kloks_blood.gaia_contract.GaiaFileEntry> {
+    let out: Vec<kloks_blood.gaia_contract.GaiaFileEntry> = Vec.new()
+    for d in area.directories {
+        if d.workspace_id == workspace_id {
+            let parent = kloks_blood.gaia_contract.parent_dir_of_path(d.path)
+            if parent == dir_prefix {
+                out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+                    path: d.path.clone()
+                    name: kloks_blood.gaia_contract.basename_of_path(d.path)
+                    is_directory: true
+                    size_bytes: 0u64
+                    content_type: .None
+                    updated_ms: .None
+                    checksum: .None
+                })
+            }
+        }
+    }
+    for f in area.files {
+        if f.workspace_id == workspace_id {
+            let matches = dir_prefix.is_empty()
+                || f.path == dir_prefix
+                || f.path.starts_with("${dir_prefix}/")
+            if matches {
+                out.push(kloks_blood.gaia_contract.GaiaFileEntry {
+                    path: f.path.clone()
+                    name: kloks_blood.gaia_contract.basename_of_path(f.path)
+                    is_directory: false
+                    size_bytes: f.content.len()
+                    content_type: clone_opt_str(f.content_type)
+                    updated_ms: .Some(f.updated_ms)
+                    checksum: .Some(f.checksum.clone())
+                })
+            }
+        }
+    }
+    move out
+}
+
+pub fn InMemoryWorkingAreaStore.list_all_files(
+    area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+) -> Vec<GaiaWorkingFile> {
+    let out: Vec<GaiaWorkingFile> = Vec.new()
+    for f in area.files {
+        if f.workspace_id == workspace_id {
+            out.push(clone_working_file(f))
+        }
+    }
+    move out
+}
+
+pub fn InMemoryWorkingAreaStore.list_pending_deletes(
+    area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for d in area.pending_deletes {
+        if d.workspace_id == workspace_id {
+            out.push(d.path.clone())
+        }
+    }
+    move out
+}
+
+pub fn InMemoryWorkingAreaStore.mark_file_clean(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+    path: str,
+) -> () {
+    for i in 0..area.files.len() {
+        if area.files[i].workspace_id == workspace_id && area.files[i].path == path {
+            area.files[i].dirty = false
+        }
+    }
+    ()
+}
+
+pub fn InMemoryWorkingAreaStore.purge_workspace(
+    mut area: InMemoryWorkingAreaStore,
+    workspace_id: str,
+) -> () {
+    let next_init: Vec<str> = Vec.new()
+    for id in area.initialized_workspaces {
+        if id != workspace_id { next_init.push(id.clone()) }
+    }
+    area.initialized_workspaces = move next_init
+    let next_dirs: Vec<GaiaWorkingDir> = Vec.new()
+    for d in area.directories {
+        if d.workspace_id != workspace_id {
+            next_dirs.push(GaiaWorkingDir { workspace_id: d.workspace_id.clone(), path: d.path.clone() })
+        }
+    }
+    area.directories = move next_dirs
+    let next_files: Vec<GaiaWorkingFile> = Vec.new()
+    for f in area.files {
+        if f.workspace_id != workspace_id { next_files.push(clone_working_file(f)) }
+    }
+    area.files = move next_files
+    let next_dels: Vec<GaiaPendingDelete> = Vec.new()
+    for d in area.pending_deletes {
+        if d.workspace_id != workspace_id {
+            next_dels.push(GaiaPendingDelete {
+                workspace_id: d.workspace_id.clone()
+                path: d.path.clone()
+                deleted_ms: d.deleted_ms
+            })
+        }
+    }
+    area.pending_deletes = move next_dels
+    ()
+}
