@@ -1,0 +1,154 @@
+namespace kloks_blood.acorn
+
+// Acorn — First-class JavaScript parsing and execution engine service inside KloksBLOOD.
+// Pure Blood implementation (zero host side effects) used by Karma Servers advertising
+// JavaScript runtime capability.
+
+pub const ACORN_CONTRACT_VERSION: str = "acorn.js.v1"
+pub const ACORN_LANGUAGE_ID: str = "javascript"
+pub const ACORN_DEFAULT_MAX_STEPS: u64 = 10000u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AcornErrorKind {
+    LexError
+    ParseError
+    RuntimeError
+    DivisionByZero
+    UndefinedVariable
+    ConstReassignment
+    StepLimitExceeded
+}
+
+@derive(Show, std.Json)
+pub struct AcornError {
+    pub kind: AcornErrorKind
+    pub message: str
+    pub position: u64
+}
+
+pub fn AcornError.new(kind: AcornErrorKind, message: str, position: u64) -> AcornError {
+    AcornError { kind: kind, message: message.clone(), position: position }
+}
+
+@derive(Eq, Show, std.Json)
+pub enum AcornValue {
+    NumberVal(f64)
+    StringVal(str)
+    BoolVal(bool)
+    NullVal
+    UndefinedVal
+}
+
+pub fn AcornValue.is_truthy(v: AcornValue) -> bool {
+    match v {
+        .NumberVal(n) => n != 0.0f64
+        .StringVal(s) => s.len() > 0u64
+        .BoolVal(b) => b
+        .NullVal => false
+        .UndefinedVal => false
+    }
+}
+
+pub fn AcornValue.to_display(v: AcornValue) -> str {
+    match v {
+        .NumberVal(n) => {
+            let as_i = n.to_i64()
+            if as_i.to_f64() == n { "${as_i}" } else { "${n}" }
+        }
+        .StringVal(s) => s.clone()
+        .BoolVal(b) => if b { "true" } else { "false" }
+        .NullVal => "null"
+        .UndefinedVal => "undefined"
+    }
+}
+
+pub fn AcornValue.to_number(v: AcornValue) -> f64 {
+    match v {
+        .NumberVal(n) => n
+        .BoolVal(b) => if b { 1.0f64 } else { 0.0f64 }
+        .NullVal => 0.0f64
+        _ => 0.0f64
+    }
+}
+
+@derive(Show, std.Json)
+pub struct AcornBinding {
+    pub name: str
+    pub value: AcornValue
+    pub is_const: bool
+}
+
+@derive(Show, std.Json)
+pub struct AcornExecutionRequest {
+    pub script_id: str
+    pub source: str
+    pub bindings: Vec<AcornBinding>
+    pub max_steps: u64
+}
+
+@derive(Show, std.Json)
+pub struct AcornExecutionResult {
+    pub script_id: str
+    pub value: AcornValue
+    pub output_text: str
+    pub logs: Vec<str>
+    pub steps_executed: u64
+    pub statements_parsed: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum AcornTokenKind {
+    NumberLit
+    StringLit
+    Ident
+    KwLet
+    KwConst
+    KwVar
+    KwIf
+    KwElse
+    KwWhile
+    KwReturn
+    KwTrue
+    KwFalse
+    KwNull
+    KwUndefined
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Eq
+    EqEq
+    BangEq
+    Lt
+    LtEq
+    Gt
+    GtEq
+    AndAnd
+    OrOr
+    Bang
+    LParen
+    RParen
+    LBrace
+    RBrace
+    Semicolon
+    Comma
+    Dot
+    Eof
+}
+
+@derive(Show)
+pub struct AcornToken {
+    pub kind: AcornTokenKind
+    pub text: str
+    pub position: u64
+}
+
+@derive(Copy, Show)
+pub struct AcornService {
+    pub default_max_steps: u64
+}
+
+pub fn AcornService.new() -> AcornService {
+    AcornService { default_max_steps: ACORN_DEFAULT_MAX_STEPS }
+}
