@@ -1,0 +1,95 @@
+namespace kloks_blood.mycelium_beta_supabase
+
+// PostgREST/RPC Transport Adapter implementing MyceliumBetaStore.
+// Keeps Supabase HTTP transport strictly isolated behind the storage port.
+
+pub struct BetaSupabaseAdapter<T> {
+    pub config: BetaSupabaseConfig
+    pub transport: T
+    pub trace_seq: u64
+}
+
+pub fn BetaSupabaseAdapter.new<T>(config: BetaSupabaseConfig, move transport: T) -> BetaSupabaseAdapter<T> {
+    BetaSupabaseAdapter { config: config.clone(), transport: move transport, trace_seq: 1u64 }
+}
+
+fn map_http_status_to_beta_error(status: u64, body: str) -> kloks_blood.mycelium_beta_contract.BetaError {
+    if status == 401u64 {
+        return kloks_blood.mycelium_beta_contract.make_beta_error(.Unauthorized, "BETA_PG_UNAUTHORIZED", body, false)
+    }
+    if status == 403u64 {
+        return kloks_blood.mycelium_beta_contract.make_beta_error(.Forbidden, "BETA_PG_FORBIDDEN", body, false)
+    }
+    if status == 404u64 {
+        return kloks_blood.mycelium_beta_contract.make_beta_error(.NotFound, "BETA_PG_NOT_FOUND", body, false)
+    }
+    if status == 409u64 {
+        return kloks_blood.mycelium_beta_contract.make_beta_error(.DuplicateIdempotencyKey, "BETA_PG_CONFLICT", body, false)
+    }
+    if status >= 500u64 {
+        return kloks_blood.mycelium_beta_contract.make_beta_error(.BackendUnavailable, "BETA_PG_UNAVAILABLE", body, true)
+    }
+    kloks_blood.mycelium_beta_contract.make_beta_error(.StorageFailure, "BETA_PG_ERROR", body, false)
+}
+
+pub fn build_supabase_rpc_request(
+    config: BetaSupabaseConfig,
+    rpc_name: str,
+    body_json: str,
+    trace_id: str,
+) -> kloks_blood.provider_http.HttpRequest {
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "application/json" })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "x-mycelium-owner-id", value: config.owner_id.clone() })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "x-mycelium-auth-ref", value: config.auth_header_ref.clone() })
+    kloks_blood.provider_http.HttpRequest {
+        method: .Post
+        url: "${config.rest_base_url}/rest/v1/rpc/${rpc_name}"
+        headers
+        body: .Some(body_json.clone())
+        timeout_ms: config.timeout_ms
+        trace_id: trace_id.clone()
+        idempotency_key: .None
+    }
+}
+
+pub fn invoke_supabase_rpc<T: kloks_blood.provider_http.HttpTransport>(
+    mut adapter: BetaSupabaseAdapter<T>,
+    rpc_name: str,
+    body_json: str,
+) -> str fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let seq = adapter.trace_seq
+    adapter.trace_seq = adapter.trace_seq + 1u64
+    let req = build_supabase_rpc_request(adapter.config, rpc_name, body_json, "beta-rpc-${seq}")
+    let resp = try {
+        adapter.transport.send(req)?
+    } catch {
+        _ => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+            .BackendUnavailable, "BETA_TRANSPORT_FAILURE", "supabase transport request failed", true,
+        )
+    }
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+        fail map_http_status_to_beta_error(resp.status_code, resp.body)
+    }
+    resp.body
+}
+
+pub fn supabase_enqueue_job<T: kloks_blood.provider_http.HttpTransport>(
+    mut adapter: BetaSupabaseAdapter<T>,
+    job: kloks_blood.mycelium_beta_contract.BetaJobSubmission,
+) -> () fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let payload = "{\"job_id\":\"${job.job_id}\",\"queue_name\":\"${job.queue_name}\",\"idempotency_key\":\"${job.idempotency_key}\"}"
+    let _ = invoke_supabase_rpc(mut adapter, "mycelium_beta_enqueue_job_v1", payload)?
+    ()
+}
+
+pub fn supabase_reconcile_expired<T: kloks_blood.provider_http.HttpTransport>(
+    mut adapter: BetaSupabaseAdapter<T>,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.mycelium_beta_contract.BetaError } {
+    let payload = "{\"p_now_ms\":${now_ms}}"
+    let body = invoke_supabase_rpc(mut adapter, "mycelium_beta_reconcile_expired_v1", payload)?
+    let trimmed = body.trim()
+    if trimmed == "0" || trimmed.len() == 0u64 { return 0u64 }
+    1u64
+}
