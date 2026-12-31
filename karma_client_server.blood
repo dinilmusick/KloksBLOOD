@@ -31,6 +31,7 @@ pub struct KarmaServerHealthReport {
     pub max_concurrency: u64
     pub available_slots: u64
     pub hosted_candidates: u64
+    pub supported_languages: Vec<str>
     pub last_heartbeat_ms: u64
 }
 
@@ -78,6 +79,11 @@ priv fn validate_server_request(
     if !contains_kind(shard.server.supported_kinds, request.submission.workload_kind) {
         fail kloks_blood.karma_contract.KarmaEngineError.new(
             .InvalidWorkload, "Karma Server does not support the requested workload kind", false,
+        )
+    }
+    if !shard.server.supports_language(request.submission.runtime) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload, "Karma Server does not support runtime '${request.submission.runtime}'", false,
         )
     }
     ()
@@ -169,6 +175,7 @@ pub fn KarmaServer.health_report<H: KarmaServerHandler>(
         max_concurrency: server.shard.server.max_concurrency
         available_slots: avail
         hosted_candidates: server.shard.resource_candidate_ids.len()
+        supported_languages: server.shard.server.supported_languages.clone()
         last_heartbeat_ms: server.shard.server.last_heartbeat_at_ms
     }
 }
