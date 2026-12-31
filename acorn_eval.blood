@@ -1,0 +1,160 @@
+namespace kloks_blood.acorn
+
+pub struct AcornVm {
+    pub tokens: Vec<AcornToken>
+    pub pos: u64
+    pub env: Vec<AcornBinding>
+    pub logs: Vec<str>
+    pub steps: u64
+    pub max_steps: u64
+    pub statements: u64
+    pub returned: bool
+    pub return_value: AcornValue
+}
+
+pub fn vm_peek(vm: AcornVm) -> AcornToken {
+    if vm.pos < vm.tokens.len() {
+        vm.tokens[vm.pos].clone()
+    } else {
+        AcornToken { kind: .Eof, text: "", position: 0u64 }
+    }
+}
+
+pub fn vm_advance(mut vm: AcornVm) -> AcornToken {
+    let tok = vm_peek(vm)
+    if vm.pos + 1u64 < vm.tokens.len() { vm.pos = vm.pos + 1u64 }
+    tok
+}
+
+pub fn vm_expect(mut vm: AcornVm, expected: AcornTokenKind, label: str) -> AcornToken fails { AcornError } {
+    let tok = vm_peek(vm)
+    if tok.kind != expected {
+        fail AcornError.new(.ParseError, "Expected ${label} but found '${tok.text}'", tok.position)
+    }
+    vm_advance(mut vm)
+}
+
+pub fn vm_tick(mut vm: AcornVm) -> () fails { AcornError } {
+    vm.steps = vm.steps + 1u64
+    if vm.steps > vm.max_steps {
+        fail AcornError.new(.StepLimitExceeded, "Acorn execution exceeded max_steps=${vm.max_steps}", vm_peek(vm).position)
+    }
+    ()
+}
+
+priv fn vm_get_var(vm: AcornVm, name: str, pos: u64) -> AcornValue fails { AcornError } {
+    let i = vm.env.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if vm.env[i].name == name {
+            return vm.env[i].value.clone()
+        }
+    }
+    fail AcornError.new(.UndefinedVariable, "ReferenceError: ${name} is not defined", pos)
+}
+
+pub fn vm_define_var(mut vm: AcornVm, name: str, val: AcornValue, is_const: bool) -> () {
+    for i in 0..vm.env.len() {
+        if vm.env[i].name == name {
+            vm.env[i].value = val.clone()
+            vm.env[i].is_const = is_const
+            return ()
+        }
+    }
+    vm.env.push(AcornBinding { name: name.clone(), value: val.clone(), is_const: is_const })
+    ()
+}
+
+priv fn vm_assign_var(mut vm: AcornVm, name: str, val: AcornValue, pos: u64) -> () fails { AcornError } {
+    for i in 0..vm.env.len() {
+        if vm.env[i].name == name {
+            if vm.env[i].is_const {
+                fail AcornError.new(.ConstReassignment, "TypeError: Assignment to constant variable '${name}'", pos)
+            }
+            vm.env[i].value = val.clone()
+            return ()
+        }
+    }
+    vm.env.push(AcornBinding { name: name.clone(), value: val.clone(), is_const: false })
+    ()
+}
+
+priv fn parse_number_lit(raw: str, pos: u64) -> f64 fails { AcornError } {
+    let int_part = 0.0f64
+    let frac_part = 0.0f64
+    let frac_scale = 1.0f64
+    let in_frac = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 46u8 {
+            in_frac = true
+        } else if b >= 48u8 && b <= 57u8 {
+            let d = (b - 48u8).to_f64()
+            if !in_frac {
+                int_part = int_part * 10.0f64 + d
+            } else {
+                frac_scale = frac_scale * 10.0f64
+                frac_part = frac_part + d / frac_scale
+            }
+        } else {
+            fail AcornError.new(.ParseError, "Invalid number literal '${raw}'", pos)
+        }
+    }
+    int_part + frac_part
+}
+
+priv fn eval_console_log(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let _ = vm_expect(mut vm, .Dot, "'.'")?
+    let member = vm_expect(mut vm, .Ident, "method name")?
+    if member.text != "log" {
+        fail AcornError.new(.RuntimeError, "Unsupported console method '${member.text}'", member.position)
+    }
+    let _ = vm_expect(mut vm, .LParen, "'('")?
+    let line = ""
+    let first = true
+    while vm_peek(vm).kind != .RParen && vm_peek(vm).kind != .Eof {
+        if !first {
+            let _ = vm_expect(mut vm, .Comma, "','")?
+            line.push(" ")
+        }
+        let arg = eval_expr(mut vm)?
+        line.push(arg.to_display())
+        first = false
+    }
+    let _ = vm_expect(mut vm, .RParen, "')'")?
+    vm.logs.push(line)
+    .UndefinedVal
+}
+
+priv fn eval_primary(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    vm_tick(mut vm)?
+    let tok = vm_peek(vm)
+    match tok.kind {
+        .NumberLit => { let _ = vm_advance(mut vm); .NumberVal(parse_number_lit(tok.text, tok.position)?) }
+        .StringLit => { let _ = vm_advance(mut vm); .StringVal(tok.text) }
+        .KwTrue => { let _ = vm_advance(mut vm); .BoolVal(true) }
+        .KwFalse => { let _ = vm_advance(mut vm); .BoolVal(false) }
+        .KwNull => { let _ = vm_advance(mut vm); .NullVal }
+        .KwUndefined => { let _ = vm_advance(mut vm); .UndefinedVal }
+        .LParen => {
+            let _ = vm_advance(mut vm)
+            let v = eval_expr(mut vm)?
+            let _ = vm_expect(mut vm, .RParen, "')'")?
+            v
+        }
+        .Ident => {
+            let _ = vm_advance(mut vm)
+            if tok.text == "console" && vm_peek(vm).kind == .Dot {
+                return eval_console_log(mut vm)?
+            }
+            if vm_peek(vm).kind == .Eq {
+                let _ = vm_advance(mut vm)
+                let rhs = eval_expr(mut vm)?
+                vm_assign_var(mut vm, tok.text, rhs, tok.position)?
+                return rhs
+            }
+            vm_get_var(vm, tok.text, tok.position)?
+        }
+        _ => fail AcornError.new(.ParseError, "Unexpected token '${tok.text}' in expression", tok.position)
+    }
+}
