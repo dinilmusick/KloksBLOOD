@@ -1,0 +1,118 @@
+namespace kloks_blood.mycelium_beta_tests
+
+// Comprehensive Mycelium Beta verification suite (Part 2):
+// Fencing enforcement, stale receipt rejection, expired lease recovery,
+// outbox delivery, poison-pill dead-lettering, owner/tenant & cross-app isolation.
+
+test "expired lease reconciliation monotonic fencing and stale receipt rejection" {
+    let hub = make_test_hub()
+    let c_cloud = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(cloud_caller())
+    let c_remote = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(remote_caller())
+    c_cloud.enqueue_job(mut hub, kloks_blood.mycelium_beta_contract.BetaJobSubmission {
+        job_id: "job-fence", owner_id: "owner-1", caller_application_id: "atax-cloud",
+        target_application_id: .None, queue_name: "dispatch", job_kind: "node",
+        payload_ref: "hydra://blobs/f1", idempotency_key: "idem-fence", priority: 5u64,
+        max_attempts: 3u64, available_at_ms: 1000u64, expires_at_ms: .None,
+    })?
+    let lease_old = match c_remote.claim_job(mut hub, "dispatch", "worker-1", 1000u64, 2000u64)? {
+        .Some(l) => l
+        .None => { assert false; return () }
+    }
+    let rec_count = c_cloud.reconcile(mut hub, 4000u64)?
+    assert rec_count == 1u64
+    let lease_new = match c_remote.claim_job(mut hub, "dispatch", "worker-2", 4100u64, 2000u64)? {
+        .Some(l) => l
+        .None => { assert false; return () }
+    }
+    assert lease_new.fencing_token > lease_old.fencing_token
+
+    let stale_rejected = try {
+        c_remote.submit_receipt(mut hub, kloks_blood.mycelium_beta_contract.BetaJobReceipt {
+            job_id: "job-fence", consumer_id: "worker-1", lease_id: lease_old.lease_id.clone(),
+            fencing_token: lease_old.fencing_token, terminal_state: .Succeeded,
+            result_ref: .Some("hydra://res/old"), error_code: .None, safe_error_message: .None, completed_at_ms: 4200u64,
+        })?
+        false
+    } catch {
+        e => e.kind == .FencingTokenMismatch
+    }
+    assert stale_rejected
+
+    c_remote.submit_receipt(mut hub, kloks_blood.mycelium_beta_contract.BetaJobReceipt {
+        job_id: "job-fence", consumer_id: "worker-2", lease_id: lease_new.lease_id.clone(),
+        fencing_token: lease_new.fencing_token, terminal_state: .Succeeded,
+        result_ref: .Some("hydra://res/new"), error_code: .None, safe_error_message: .None, completed_at_ms: 4300u64,
+    })?
+    assert hub.audit_logs.len() >= 2u64
+}
+
+test "outbox duplicate prevention ack and poison pill dead letter" {
+    let hub = make_test_hub()
+    let c_cloud = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(cloud_caller())
+    c_cloud.append_event(mut hub, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+        event_id: "ev-1", event_kind: "dispatch.ready", aggregate_id: "run-1",
+        target_application_id: .Some("atax-remote"), idempotency_key: "ev-idem-1",
+        payload_ref: "hydra://ev/1", created_at_ms: 1000u64,
+    })?
+    let dup_ev = try {
+        c_cloud.append_event(mut hub, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+            event_id: "ev-1b", event_kind: "dispatch.ready", aggregate_id: "run-1",
+            target_application_id: .Some("atax-remote"), idempotency_key: "ev-idem-1",
+            payload_ref: "hydra://ev/1", created_at_ms: 1000u64,
+        })?
+        false
+    } catch {
+        e => e.kind == .DuplicateIdempotencyKey
+    }
+    assert dup_ev
+
+    let ev_lease = match c_cloud.claim_event(mut hub, "consumer-1", 1100u64, 1000u64)? {
+        .Some(l) => l
+        .None => { assert false; return () }
+    }
+    c_cloud.ack_event(mut hub, ev_lease, 1200u64)?
+
+    // Poison-pill event expires 5 times and transitions to DeadLetter
+    c_cloud.append_event(mut hub, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+        event_id: "ev-poison", event_kind: "dispatch.ready", aggregate_id: "run-2",
+        target_application_id: .None, idempotency_key: "ev-idem-poison",
+        payload_ref: "hydra://ev/poison", created_at_ms: 2000u64,
+    })?
+    let t = 2100u64
+    for _ in 0..5u64 {
+        let claimed = c_cloud.claim_event(mut hub, "consumer-bad", t, 500u64)?
+        assert claimed is .Some(_)
+        t = t + 1000u64
+    }
+    let after_poison = c_cloud.claim_event(mut hub, "consumer-good", t, 500u64)?
+    assert after_poison is .None
+    assert hub.store.outbox[1u64].state == .DeadLetter
+}
+
+test "owner tenant isolation and cross application access denial" {
+    let hub = make_test_hub()
+    let c_cloud = kloks_blood.mycelium_beta_client.BetaApplicationClient.new(cloud_caller())
+    let cross_app = try {
+        c_cloud.register_app(mut hub, kloks_blood.mycelium_beta_contract.BetaApplicationRegistration {
+            application_id: "atax-remote", display_name: "Spoofed", version: "1.0", environment: "prod",
+            endpoint_refs: Vec.new(), capabilities: Vec.new(), metadata_json: "{}", state: .Active, heartbeat_at_ms: 1000u64,
+        })?
+        false
+    } catch {
+        e => e.kind == .Forbidden
+    }
+    assert cross_app
+
+    let cross_owner = try {
+        c_cloud.enqueue_job(mut hub, kloks_blood.mycelium_beta_contract.BetaJobSubmission {
+            job_id: "job-spoof", owner_id: "owner-2", caller_application_id: "atax-cloud",
+            target_application_id: .None, queue_name: "dispatch", job_kind: "node",
+            payload_ref: "hydra://x", idempotency_key: "idem-spoof", priority: 1u64,
+            max_attempts: 1u64, available_at_ms: 1000u64, expires_at_ms: .None,
+        })?
+        false
+    } catch {
+        e => e.kind == .Forbidden
+    }
+    assert cross_owner
+}
