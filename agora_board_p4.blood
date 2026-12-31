@@ -1,0 +1,135 @@
+namespace kloks_blood.agora_board
+
+// Agora Collaborative Board Engine (Part 4):
+// Editing, connecting, deleting (with cascading arrow cleanup), and grouping operations.
+
+pub fn apply_board_op(
+    elements: Vec<BoardElement>,
+    op: BoardOp,
+    now_ms: u64,
+) -> Vec<BoardElement> {
+    match op.action {
+        .Clear => Vec.new()
+        .Create => apply_create_op(elements, op.element)
+        .Delete => apply_delete_op(elements, op.target_id)
+        .Connect => apply_connect_op(elements, op.from_id, op.to_id, op.label, now_ms)
+        .Group => apply_group_op(elements, op.target_id, op.group_member_ids, now_ms)
+        .Ungroup => apply_ungroup_op(elements, op.target_id)
+        .Update => apply_update_op(elements, op.target_id, op.element)
+        .CreateFlowchart => apply_create_op(elements, op.element)
+    }
+}
+
+priv fn apply_create_op(elements: Vec<BoardElement>, el_opt: Option<BoardElement>) -> Vec<BoardElement> {
+    let out = clone_element_vec(elements)
+    match el_opt {
+        .Some(el) => out.push(clone_board_element(el))
+        .None => {}
+    }
+    move out
+}
+
+priv fn apply_update_op(
+    elements: Vec<BoardElement>,
+    target_id: Option<str>,
+    el_opt: Option<BoardElement>,
+) -> Vec<BoardElement> {
+    let out = clone_element_vec(elements)
+    match (target_id, el_opt) {
+        (.Some(tid), .Some(replacement)) => {
+            for i in 0..out.len() {
+                if out[i].id == tid {
+                    out[i] = clone_board_element(replacement)
+                    return move out
+                }
+            }
+            move out
+        }
+        _ => move out
+    }
+}
+
+priv fn apply_delete_op(elements: Vec<BoardElement>, target_id: Option<str>) -> Vec<BoardElement> {
+    let tid = match target_id {
+        .Some(id) => id.clone()
+        .None => return clone_element_vec(elements)
+    }
+    let out: Vec<BoardElement> = Vec.new()
+    for i in 0..elements.len() {
+        let el = elements[i]
+        if el.id == tid { continue }
+        let bound_to_deleted = is_bound_to(el.start_binding, tid) || is_bound_to(el.end_binding, tid)
+        if (el.kind == .Arrow || el.kind == .Line) && bound_to_deleted { continue }
+        out.push(clone_board_element(el))
+    }
+    move out
+}
+
+priv fn is_bound_to(binding: Option<BoardArrowBinding>, target_id: str) -> bool {
+    match binding {
+        .Some(b) => b.element_id == target_id
+        .None => false
+    }
+}
+
+priv fn apply_connect_op(
+    elements: Vec<BoardElement>,
+    from_id: Option<str>,
+    to_id: Option<str>,
+    label: Option<str>,
+    now_ms: u64,
+) -> Vec<BoardElement> {
+    let out = clone_element_vec(elements)
+    match (from_id, to_id) {
+        (.Some(fid), .Some(tid)) => {
+            let arrow = make_element_base("arr_${fid}_${tid}", .Arrow, 0.0, 0.0, 100.0, 20.0, out.len() + 1u64, now_ms)
+            arrow.text = match label { .Some(l) => l.clone(), .None => "" }
+            arrow.start_binding = .Some(BoardArrowBinding { element_id: fid.clone(), anchor: .Right })
+            arrow.end_binding = .Some(BoardArrowBinding { element_id: tid.clone(), anchor: .Left })
+            out.push(move arrow)
+            move out
+        }
+        _ => move out
+    }
+}
+
+priv fn apply_group_op(
+    elements: Vec<BoardElement>,
+    group_id_opt: Option<str>,
+    member_ids: Vec<str>,
+    now_ms: u64,
+) -> Vec<BoardElement> {
+    let out = clone_element_vec(elements)
+    if member_ids.len() == 0u64 { return move out }
+    let gid = match group_id_opt {
+        .Some(id) => id.clone()
+        .None => "grp_${now_ms}"
+    }
+    for i in 0..out.len() {
+        if kloks_blood.agora_contract.str_vec_contains(member_ids, out[i].id) {
+            out[i].group_id = .Some(gid.clone())
+        }
+    }
+    let group_el = make_element_base(gid, .Group, 0.0, 0.0, 100.0, 100.0, out.len() + 1u64, now_ms)
+    group_el.child_ids = kloks_blood.agora_contract.clone_str_vec(member_ids)
+    out.push(move group_el)
+    move out
+}
+
+priv fn apply_ungroup_op(elements: Vec<BoardElement>, group_id_opt: Option<str>) -> Vec<BoardElement> {
+    let gid = match group_id_opt {
+        .Some(id) => id.clone()
+        .None => return clone_element_vec(elements)
+    }
+    let out: Vec<BoardElement> = Vec.new()
+    for i in 0..elements.len() {
+        if elements[i].id == gid && elements[i].kind == .Group { continue }
+        let el = clone_board_element(elements[i])
+        match el.group_id {
+            .Some(cur) => { if cur == gid { el.group_id = .None } }
+            .None => {}
+        }
+        out.push(move el)
+    }
+    move out
+}

@@ -1,0 +1,135 @@
+namespace kloks_blood.agora_service
+
+// Agora Canonical Service Facade (Part 3):
+// Messaging submission (idempotent, HTML-sanitized, secret-checked, TTL-bounded),
+// retrieval, delivery-state transitions, and retention pruning.
+
+priv fn clone_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(v) => .Some(v.clone())
+        .None => .None
+    }
+}
+
+priv fn verify_reply_target<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    owner_id: str,
+    conversation_id: str,
+    reply_to_id: Option<str>,
+) -> () fails { kloks_blood.agora_contract.AgoraError } {
+    match reply_to_id {
+        .Some(rid) => {
+            let parent = match svc.store.get_message(owner_id, rid.clone())? {
+                .Some(m) => m
+                .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "reply target message not found", false)
+            }
+            if parent.conversation_id != conversation_id {
+                fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "reply target belongs to another conversation", false)
+            }
+        }
+        .None => {}
+    }
+    ()
+}
+
+pub fn AgoraService.send_message<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    body: str,
+    body_format: kloks_blood.agora_contract.MessageBodyFormat,
+    reply_to_id: Option<str>,
+    idempotency_key: Option<str>,
+    metadata_json: str,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.AgoraMutationReceipt fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id.clone(), "agora:write")?
+    if conv.archived {
+        fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "cannot send messages to an archived conversation", false)
+    }
+    if !kloks_blood.agora_contract.validate_message_input(conversation_id, caller.actor_id, body, idempotency_key) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid message payload", false)
+    }
+    if kloks_blood.agora_contract.contains_embedded_secret(body) || kloks_blood.agora_contract.contains_embedded_secret(metadata_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "messages must not embed credentials or secrets", false)
+    }
+    verify_reply_target(svc, caller.owner_id.clone(), conversation_id.clone(), reply_to_id)?
+    let safe_body = if body_format == .Html { kloks_blood.agora_contract.sanitize_html_body(body) } else { body.clone() }
+    let meta = if metadata_json.trim().len() > 0u64 { metadata_json.clone() } else { "{}" }
+    let message = kloks_blood.agora_contract.Message {
+        id: "pending"
+        conversation_id: conversation_id.clone()
+        owner_id: caller.owner_id.clone()
+        sender_id: caller.actor_id.clone()
+        sender_kind: "actor"
+        sender_label: caller.actor_id.clone()
+        body: safe_body
+        body_format: body_format
+        reply_to_id: clone_opt_str(reply_to_id)
+        idempotency_key: clone_opt_str(idempotency_key)
+        delivery_state: .Accepted
+        delivered_at_ms: .None
+        ack_at_ms: .None
+        delivery_attempt: 1u64
+        metadata_json: meta
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        expires_at_ms: now_ms + kloks_blood.agora_contract.AGORA_DEFAULT_RETENTION_MS
+    }
+    let receipt = svc.store.append_message(message)?
+    if !receipt.replayed {
+        svc.events.publish_conversation_event(caller.owner_id, conversation_id, "message.created", caller.actor_id, receipt.entity_id.clone(), "{}", now_ms)?
+    }
+    receipt
+}
+
+pub fn AgoraService.list_messages<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    cursor: Option<str>,
+    limit: u64,
+) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.Message> fails { kloks_blood.agora_contract.AgoraError } {
+    require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    svc.store.list_messages(
+        caller.owner_id,
+        conversation_id,
+        cursor,
+        kloks_blood.agora_contract.clamp_page_limit(limit),
+    )?
+}
+
+pub fn AgoraService.update_message_delivery_state<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    message_id: str,
+    next_state: kloks_blood.agora_contract.MessageDeliveryState,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.Message fails { kloks_blood.agora_contract.AgoraError } {
+    kloks_blood.agora_contract.validate_caller(caller, "agora:write")?
+    let existing = match svc.store.get_message(caller.owner_id.clone(), message_id.clone())? {
+        .Some(m) => m
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "message not found", false)
+    }
+    require_participant(svc, caller, existing.conversation_id.clone(), "agora:write")?
+    let updated = svc.store.update_message_state(caller.owner_id.clone(), message_id, next_state, now_ms)?
+    svc.events.publish_conversation_event(
+        caller.owner_id,
+        updated.conversation_id.clone(),
+        "message.delivery_updated",
+        caller.actor_id,
+        updated.id.clone(),
+        "{}",
+        now_ms,
+    )?
+    updated
+}
+
+pub fn AgoraService.prune_expired_messages<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    now_ms: u64,
+) -> u64 fails { kloks_blood.agora_contract.AgoraError } {
+    kloks_blood.agora_contract.validate_caller(caller, "agora:write")?
+    svc.store.prune_expired_messages(caller.owner_id, now_ms)?
+}

@@ -1,0 +1,175 @@
+namespace kloks_blood.agora_service
+
+// Agora Canonical Service Facade (Part 5):
+// Collaboration artifacts (polls/questionnaires), destructive approval lifecycle,
+// and reconnect reconciliation.
+
+pub fn AgoraService.save_collaboration_artifact<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    artifact_id: Option<str>,
+    artifact_kind: str,
+    payload_json: str,
+    expected_revision: Option<u64>,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.CollaborationArtifact fails { kloks_blood.agora_contract.AgoraError } {
+    require_participant(svc, caller, conversation_id.clone(), "agora:write")?
+    if artifact_kind.trim().len() == 0u64 || payload_json.len() > kloks_blood.agora_contract.AGORA_MAX_BOARD_DOC_CHARS {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "invalid collaboration artifact", false)
+    }
+    if kloks_blood.agora_contract.contains_embedded_secret(payload_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "artifact payload must not embed secrets", false)
+    }
+    let next_rev = match expected_revision {
+        .Some(r) => r + 1u64
+        .None => 1u64
+    }
+    let resolved_id = match artifact_id { .Some(id) => id.clone(), .None => "pending" }
+    let row = kloks_blood.agora_contract.CollaborationArtifact {
+        id: resolved_id
+        conversation_id: conversation_id.clone()
+        owner_id: caller.owner_id.clone()
+        artifact_kind: artifact_kind.trim()
+        payload_json: payload_json.clone()
+        created_by: caller.actor_id.clone()
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        revision: next_rev
+    }
+    let saved = svc.store.save_artifact(row, expected_revision)?
+    svc.events.publish_conversation_event(caller.owner_id, conversation_id, "artifact.saved", caller.actor_id, saved.id.clone(), "{}", now_ms)?
+    saved
+}
+
+pub fn AgoraService.list_collaboration_artifacts<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    cursor: Option<str>,
+    limit: u64,
+) -> kloks_blood.agora_contract.AgoraPage<kloks_blood.agora_contract.CollaborationArtifact> fails { kloks_blood.agora_contract.AgoraError } {
+    require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    svc.store.list_artifacts(caller.owner_id, conversation_id, cursor, kloks_blood.agora_contract.clamp_page_limit(limit))?
+}
+
+pub fn AgoraService.request_approval<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: Option<str>,
+    action_type: str,
+    title: str,
+    description: str,
+    target_resource: str,
+    account_alias: Option<str>,
+    payload_json: str,
+    reason: str,
+    expires_at_ms: Option<u64>,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError } {
+    kloks_blood.agora_contract.validate_caller(caller, "agora:write")?
+    if action_type.trim().len() == 0u64 || target_resource.trim().len() == 0u64 {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "action_type and target_resource are required", false)
+    }
+    if kloks_blood.agora_contract.contains_embedded_secret(payload_json) {
+        fail kloks_blood.agora_contract.AgoraError.new(.InvalidInput, "approval payload must not embed credentials", false)
+    }
+    let payload = if payload_json.trim().len() > 0u64 { payload_json.clone() } else { "{}" }
+    let row = kloks_blood.agora_contract.AgoraApproval {
+        id: "pending"
+        owner_id: caller.owner_id.clone()
+        conversation_id: clone_opt_str(conversation_id)
+        action_type: action_type.trim()
+        title: if title.trim().len() > 0u64 { title.trim() } else { "Approval for ${action_type.trim()}" }
+        description: description.trim()
+        target_resource: target_resource.trim()
+        account_alias: clone_opt_str(account_alias)
+        payload_json: payload
+        state: .Pending
+        requested_by: caller.actor_id.clone()
+        reason: reason.trim()
+        decided_by: .None
+        decided_at_ms: .None
+        decision_note: .None
+        execution_result_json: .None
+        error_message: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        expires_at_ms: expires_at_ms
+        revision: 1u64
+    }
+    svc.store.create_approval(row)?
+}
+
+pub fn AgoraService.decide_approval<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    mut svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    approval_id: str,
+    next_state: kloks_blood.agora_contract.AgoraApprovalState,
+    decision_note: Option<str>,
+    execution_result_json: Option<str>,
+    error_message: Option<str>,
+    expected_revision: u64,
+    now_ms: u64,
+) -> kloks_blood.agora_contract.AgoraApproval fails { kloks_blood.agora_contract.AgoraError } {
+    kloks_blood.agora_contract.validate_caller(caller, "agora:approve")?
+    let row = match svc.store.get_approval(caller.owner_id.clone(), approval_id)? {
+        .Some(a) => a
+        .None => fail kloks_blood.agora_contract.AgoraError.new(.NotFound, "approval request not found", false)
+    }
+    if row.state == .Pending {
+        match row.expires_at_ms {
+            .Some(exp) => {
+                if now_ms >= exp && next_state != .Expired {
+                    fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "approval request has expired", false)
+                }
+            }
+            .None => {}
+        }
+    } else if row.state == .Approved {
+        if next_state != .Executed && next_state != .Failed {
+            fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "approved request may only transition to executed or failed", false)
+        }
+    } else {
+        fail kloks_blood.agora_contract.AgoraError.new(.Conflict, "approval request is already in terminal state", false)
+    }
+    row.state = next_state
+    row.decided_by = .Some(caller.actor_id.clone())
+    row.decided_at_ms = .Some(now_ms)
+    row.decision_note = clone_opt_str(decision_note)
+    row.execution_result_json = clone_opt_str(execution_result_json)
+    row.error_message = clone_opt_str(error_message)
+    row.updated_at_ms = now_ms
+    row.revision += 1u64
+    svc.store.update_approval(row, expected_revision)?
+}
+
+pub fn AgoraService.reconcile_conversation<S: kloks_blood.agora_storage.AgoraStore, E: kloks_blood.agora_storage.AgoraEventPort>(
+    svc: AgoraService<S, E>,
+    caller: kloks_blood.agora_contract.AgoraCaller,
+    conversation_id: str,
+    last_seen_seq: u64,
+    limit: u64,
+) -> kloks_blood.agora_contract.AgoraReconcileSnapshot fails { kloks_blood.agora_contract.AgoraError } {
+    let conv = require_participant(svc, caller, conversation_id.clone(), "agora:read")?
+    let primary_plan: Option<kloks_blood.agora_contract.AgoraPlan> = match conv.primary_plan_id {
+        .Some(pid) => svc.store.get_plan(caller.owner_id.clone(), pid)?
+        .None => .None
+    }
+    let boards = svc.store.list_plan_boards(caller.owner_id.clone(), conversation_id.clone())?
+    let summaries: Vec<kloks_blood.agora_contract.PlanBoardSummary> = Vec.new()
+    for i in 0..boards.len() {
+        let b = boards[i]
+        summaries.push(kloks_blood.agora_contract.PlanBoardSummary {
+            board_id: b.id.clone(), plan_id: b.plan_id.clone(), title: b.title.clone(), revision: b.revision, updated_at_ms: b.updated_at_ms
+        })
+    }
+    let missed = svc.events.list_events_since(caller.owner_id, conversation_id, last_seen_seq, limit)?
+    let latest_seq = last_seen_seq
+    for i in 0..missed.len() {
+        if missed[i].seq > latest_seq { latest_seq = missed[i].seq }
+    }
+    kloks_blood.agora_contract.AgoraReconcileSnapshot {
+        conversation: conv, primary_plan: primary_plan, board_revisions: move summaries, missed_events: move missed, latest_seq: latest_seq
+    }
+}
