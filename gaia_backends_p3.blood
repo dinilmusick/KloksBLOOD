@@ -67,7 +67,7 @@ pub fn upsert_hydra_payload(
     }
     port.payloads.push(GaiaStoredObject {
         resource_ref: hydra_folder_id.clone()
-        path: norm
+        path: norm.clone()
         content: kloks_blood.gaia_store.clone_bytes(content)
         content_type: kloks_blood.gaia_store.clone_opt_str(content_type)
         updated_ms: now_ms
@@ -95,16 +95,20 @@ pub fn hydra_create_folder_impl(
     let shard_id = "shard-main-${context.workspace_id}"
     let head_id = "head-main-${context.workspace_id}"
     let acc = context.account_ref ?? "hydra-managed-default"
-    let _ = port.hydra_store.register_shard(kloks_blood.hydra.HydraShard {
-        shard_id: shard_id.clone()
-        provider_family: "hydra_managed"
-        account_ref: acc
-        namespace_ref: "gaia/${context.workspace_id}"
-        label: "Gaia Workspace Main Shard"
-        storage_class: "standard"
-        verified_total_bytes: .None
-        verified_used_bytes: .None
-    })
+    try {
+        port.hydra_store.register_shard(kloks_blood.hydra.HydraShard {
+            shard_id: shard_id.clone()
+            provider_family: "hydra_managed"
+            account_ref: acc
+            namespace_ref: "gaia/${context.workspace_id}"
+            label: "Gaia Workspace Main Shard"
+            storage_class: "standard"
+            verified_total_bytes: .None
+            verified_used_bytes: .None
+        })?
+    } catch {
+        _ => fail .HydraOperationFailed
+    }
     if port.hydra_store.create_folder(
         fid.clone(), context.owner_id.clone(), name.clone(), .SoftwareProject, parent_folder_id, context.now_ms,
     ) is .Err(_) {
