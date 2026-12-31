@@ -1,90 +1,87 @@
 # Gaia Workspace Service
 
 **Service identity:** `gaia.v1`  
-**Namespace:** `kloks_blood.gaia_contract`, `kloks_blood.gaia_service`
+**Module family:** `kloks_blood.gaia_contract*`, `kloks_blood.gaia_store*`, `kloks_blood.gaia_backends*`, `kloks_blood.gaia_service*`, `kloks_blood.gaia_integrations`
 
-Gaia is the standalone logical workspace and filesystem service. A workspace is an owned, named, path-addressable working space with a lifecycle, a root, file and directory operations, and a selectable storage destination.
+Gaia is the standalone logical workspace and filesystem service in KloksBLOOD. A workspace is an owned, named, path-addressable working space with a persistent or temporary lifecycle, a logical root, a local working area, file and directory operations, bidirectional synchronization, clone replication, and an explicit per-workspace storage backend.
 
 ## Storage is a user choice
 
 Each workspace selects exactly one storage mode at creation:
 
-1. **Direct provider storage** — store workspace data directly in a provider-native resource. Initial supported targets are Google Drive and Backblaze B2. Gaia uses the corresponding independent provider service and a Pandora-scoped grant. In this mode, Gaia does not silently create Hydra Heads, mirrors, backups, or recovery copies.
-2. **Hydra-managed storage** — Gaia creates or attaches a Hydra Folder and maps its workspace root and paths into that Folder. Hydra owns the Folder → Head → Shard model, Main Head authority, replication, provider diversity, integrity checks, backup, and recovery. Gaia exposes workspace semantics and delegates storage operations.
+1. **Direct provider storage (`GaiaStorageMode.DirectProvider`)** — store workspace data directly in a provider-native resource. Initial supported targets are **Google Drive** (`GaiaProviderFamily.GoogleDrive`) and **Backblaze B2** (`GaiaProviderFamily.BackblazeB2`). Gaia communicates through independent provider storage ports (`GaiaDirectStoragePort`) and authorizes every operation through Pandora scoped credential grants (`PandoraCredentialResolver`). In this mode, Gaia never creates Hydra Folders, Heads, or Shards and never activates Hydra replication, mirroring, backup, or recovery.
+2. **Hydra-managed storage (`GaiaStorageMode.HydraManaged`)** — Gaia creates or attaches a Hydra Folder and maps its workspace root and paths into that Folder through `GaiaHydraStoragePort` (backed by `kloks_blood.hydra`). Hydra owns the Folder → Head → Shard architecture, Main Head authority, replication, provider diversity, integrity verification, backup, and recovery. In this mode, Gaia delegates all remote storage operations to Hydra and never bypasses Hydra to call direct provider services.
 
-This is a mutually exclusive per-workspace selection, not a mandatory Hydra pipeline. A user who chooses Google Drive or Backblaze directly receives that provider's storage behavior only. A user who chooses Hydra opts into Hydra's durability and backup features.
+Storage mode is immutable after creation unless the owner invokes the explicit storage backend migration workflow (`migrate_storage_backend`), which copies all files from source to target, verifies deterministic `fnv1a64:` checksums, and performs an explicit cutover.
 
-## Responsibilities
+## Module Architecture
+
+- **`gaia_contract.blood`, `gaia_contract_p2.blood`, `gaia_contract_p3.blood`** — Public domain contracts: `GaiaWorkspace`, `GaiaWorkspaceKind`, `GaiaWorkspaceState`, `GaiaStorageMode`, `GaiaProviderFamily`, `GaiaStorageSelection`, `GaiaSyncPolicy`, `GaiaConflictStrategy`, `GaiaSyncResult`, `GaiaSyncReport`, `GaiaCloneDestination`, `GaiaCloneSyncReport`, `GaiaStorageMigrationResult`, `GaiaFileEntry`, `GaiaErrorCode`, `GaiaDirectStoragePort`, `GaiaHydraStoragePort`, path normalization and traversal rejection, deterministic checksums, secret redaction, and validation helpers.
+- **`gaia_store.blood`, `gaia_store_p2.blood`, `gaia_store_p3.blood`, `gaia_store_p4.blood`** — Injectable durable persistence (`GaiaWorkspaceStore`, `DurableGaiaWorkspaceStore` with JSON snapshot export/reload) and local working-area store (`InMemoryWorkingAreaStore`) so workspace metadata and temporary workspace state never rely on process-global in-memory registries.
+- **`gaia_backends.blood`, `gaia_backends_p2.blood`, `gaia_backends_p3.blood`, `gaia_backends_p4.blood`** — Independent storage port boundaries:
+  - `GaiaDirectProviderPort<P>` (Google Drive & Backblaze B2) with Pandora grant validation (`verify_pandora_direct_grant`), expiry/revocation enforcement, and fault injection hooks.
+  - `GaiaHydraAdapter` delegating directly to `kloks_blood.hydra.HydraStore` with explicit call tracking to prove backend isolation.
+- **`gaia_service.blood` .. `gaia_service_p7.blood`** — Canonical `GaiaService<D, H>` implementing `GaiaServicePort`:
+  - Workspace lifecycle: `create_workspace`, `get_workspace`, `list_workspaces`, `update_workspace`, `delete_workspace`, `expire_temporary_workspaces`.
+  - Filesystem CRUD: `mkdir`, `write_file`, `write_text_file`, `read_file`, `read_text_file`, `list_files`, `stat_file`, `delete_file` (text and binary payloads, normalized traversal-safe paths, strict owner isolation, active-state enforcement).
+  - Local working area & synchronization: `sync` and `sync_detailed` (manual, on-write when configured, upload/download reconciliation, `PrimaryWins`/`BackupWins`/`NewestWins`/`FailOnConflict` conflict handling, partial failure isolation where any failure sets `success = false`).
+  - Clone replication: `add_clone_destination`, `remove_clone_destination`, `list_clone_destinations`, `sync_clones` (multi-destination direct-provider replication with per-destination status, `last_synced_ms`, failure isolation, partial success reporting, and retry; explicitly rejected on `HydraManaged` workspaces so Gaia never competes with Hydra's own replication engine).
+  - Explicit storage migration: `migrate_storage_backend` (`copy -> checksum verify -> cutover`).
+- **`gaia_integrations.blood`** — KloksBLOOD service integrations:
+  - **Mycelium Alpha**: `register_gaia_with_mycelium`, `route_gaia_request`, and `release_gaia_route` (`gaia.v1` service discovery and least-loaded instance routing).
+  - **Techne**: `GaiaTechneExecutor<D, H>` implementing `WorkflowNodeExecutor` (`contract_version = 1`, `adapter_id = "gaia.v1"`, `node_kinds = ["gaia_workspace"]`).
+
+## Responsibilities & Boundaries
 
 Gaia owns:
-- Workspace identity, owner isolation, metadata and lifecycle.
-- Persistent and temporary workspace creation, lookup, listing, update and deletion.
-- Logical root and path semantics, directory creation, file read/write/list/delete.
-- Local/working-area lifecycle and synchronization to the selected authoritative storage.
-- Clone/sync workflow coordination where supported by the selected backend.
-- Temporary workspace expiry and cleanup without deleting unrelated provider data.
-- Storage selection and stable references to provider accounts/resources or Hydra Folders.
+- Workspace identity, owner isolation, durable metadata, and lifecycle transitions.
+- Persistent and temporary workspace creation, lookup, listing, metadata update, expiry cleanup, and safe deletion.
+- Logical root and path semantics, directory creation, binary/text file CRUD, and path traversal rejection.
+- Local working-area management and bidirectional synchronization with conflict strategies and failure isolation.
+- Direct-provider clone replication coordination.
+- Explicit storage backend migration with copy, checksum verification, and cutover.
 
 Gaia does not own:
-- Provider-specific HTTP/authentication/pagination (provider services own this).
-- Permanent credentials (Pandora owns accounts and scoped grants).
-- Hydra Head/Shard replication, mirror selection, integrity, backup or recovery.
+- Provider-specific HTTP transport, pagination, or wire auth (provider services own this).
+- Permanent credentials (Pandora owns accounts, vault envelopes, and scoped grants).
+- Hydra Head/Shard replication, mirror selection, integrity, backup, or recovery.
 - Compute execution (Karma), resource placement (Gravity), development workflows (Ferna), or workflow graph execution (Techne).
 
-## Storage routing
+## Storage Routing
 
 ```text
-Application / Techne node
-          |
-         Gaia
-          |
-    workspace.storage.mode
-       /             \
-DirectProvider     HydraManaged
-     |                 |
-Pandora grant       Hydra service
-     |                 |
-Google Drive       Folder -> Main Head -> Shards
-Backblaze B2       replication / integrity / backup / recovery
-     |
-provider-native resource
+Application / Techne node / Mycelium Alpha
+                 |
+            Gaia (gaia.v1)
+                 |
+       workspace.storage.mode
+          /               \
+   DirectProvider      HydraManaged
+        |                   |
+  Pandora grant       Hydra service
+        |                   |
+  Google Drive      Folder -> Main Head -> Shards
+  Backblaze B2      replication / integrity / backup / recovery
+        |
+ provider-native resource
 ```
 
-Gaia must not route direct-provider operations through Hydra. Hydra-managed operations must not bypass Hydra by calling a provider directly. All provider access is through the independent provider service and Pandora authorization boundary.
+## Behavioral Parity with Original Kloks
 
-## Workspace lifecycle and data model
+Gaia ports the workspace capabilities from `DINILMUSICK/Kloks` (`WorkspaceService.ts`, `WorkspaceFS.ts`, `WorkingWorkspaceService.ts`, `RemoteWorkspaceService.ts`, `SyncEngine.ts`, `WorkspaceCloneSyncEngine.ts`, `workspaceSyncEngine.ts`, `workspaceCloneSyncCore.ts`, `workspaceFileCore.ts`, `workspaceStorageDetailsCore.ts`, and storage provider contracts) into a standalone, effect-pure native Blood service.
 
-- `Temporary`: explicitly temporary workspace with a required expiry; expiry cleanup removes Gaia metadata and temporary working data. Remote data deletion follows explicit ownership and retention policy, never broad recursive deletion by assumption.
-- `Persistent`: durable workspace with no automatic expiry.
-- Workspace metadata is owner-scoped and persisted through an injected durable store; no process-global in-memory registry as the production source of truth.
-- File paths are normalized and traversal-safe. Every operation verifies owner access and workspace state.
-- Storage selection is immutable after creation unless an explicit migration operation is implemented with a copy, verification and cutover protocol. Do not silently reinterpret existing storage references.
-- Sync results distinguish success, conflict and partial failure; do not report success when a target write failed.
+## Verification
 
-## Migration from Kloks Workspace
-
-The implementation must use the original Kloks sources as behavioral references, not assume the current workspace subsystem is complete or copy it blindly:
-
-- `packages/backend/src/workspace/WorkspaceService.ts`
-- `packages/backend/src/workspace/WorkspaceFS.ts`
-- `packages/backend/src/workspace/WorkingWorkspaceService.ts`
-- `packages/backend/src/workspace/RemoteWorkspaceService.ts`
-- `packages/backend/src/workspace/SyncEngine.ts`
-- `packages/backend/src/workspace/WorkspaceCloneSyncEngine.ts`
-- `packages/backend/src/workspace/types.ts`
-- `packages/backend/src/core/workspaceCore.ts`
-- `packages/backend/src/core/workspaceSyncEngine.ts`
-- `packages/backend/src/core/workspaceCloneSyncCore.ts`
-- `packages/backend/src/core/workspaceFileCore.ts`
-- `packages/backend/src/core/workspaceDataCore.ts`
-- `packages/backend/src/provider-services/storage` and Google Drive storage integration.
-
-Preserve and improve actual behaviors: local working directory, remote-backed persistent storage, temporary workspace lifecycle, CRUD, directory/file operations, sync, clone replication, provider-specific storage selection, conflict handling and owner isolation.
-
-## Verification expectations
-
-The implementation PR must provide deterministic tests for both storage modes, temporary and persistent lifecycle, path traversal, owner isolation, file CRUD, folder creation, sync failures/conflicts, clone behavior, and explicit proof that direct-provider work never invokes Hydra. Hydra-mode tests must prove Gaia delegates to Hydra and does not implement replication itself. Test with injected fakes; live provider credentials are not required for unit tests.
-
-## Versioning and status
-
-This PR establishes the service identity, public contracts and architectural boundary only. It does not claim that Gaia is fully implemented. The follow-on implementation must complete and verify the service before it is considered production-ready.
+Covered by `gaia_tests.blood` .. `gaia_tests_p4.blood` and `gaia_property_tests.blood`:
+- Persistent and temporary workspace lifecycles, expiry enforcement, and safe cleanup.
+- Owner isolation across all workspace, filesystem, sync, clone, and migration operations.
+- Binary and text file CRUD, directory creation, path normalization, and traversal rejection.
+- Direct Google Drive and Backblaze B2 storage via mocked provider ports with zero Hydra invocations.
+- Hydra-managed workspace creation and file operations delegating to `kloks_blood.hydra` with zero direct provider invocations.
+- Bidirectional sync, conflict strategies, and partial failure reporting (`success == false`).
+- Multi-destination clone replication with per-destination status, failure isolation, and Hydra-mode rejection.
+- Explicit storage backend migration (`DirectProvider -> HydraManaged`) with checksum verification.
+- Restart/reload recovery from durable workspace metadata snapshots.
+- Expired/revoked Pandora grant rejection and credential redaction in error messages.
+- Mycelium Alpha registration/routing and Techne workflow node execution.
+- Deterministic property-based tests (`property:` prefix) for path safety, normalization idempotency, and checksum determinism.
