@@ -1,0 +1,173 @@
+namespace kloks_blood.gaia_contract
+
+// Gaia Contract Part 3: Path Normalization, Security Guards, Lifecycle Validation,
+// Checksums, and Secret Redaction Helpers.
+
+pub fn provider_family_id(family: GaiaProviderFamily) -> str {
+    match family {
+        .GoogleDrive => "google_drive"
+        .BackblazeB2 => "backblaze"
+        .Other(name) => name.trim().lower()
+    }
+}
+
+pub fn redact_gaia_text(raw: str) -> str {
+    let out = kloks_blood.karma_contract.redact_sensitive_text(raw)
+    out = out.replace("ya29.", "[REDACTED]")
+    out = out.replace("K00", "[REDACTED]")
+    out
+}
+
+pub fn contains_forbidden_credential(raw: str) -> bool {
+    if kloks_blood.hydra.contains_forbidden_secret_pattern(raw) {
+        return true
+    }
+    if kloks_blood.ferna_contract.contains_embedded_secret(raw) {
+        return true
+    }
+    let lower = raw.trim().lower()
+    lower.contains("ya29.") || lower.contains("bearer ") || lower.contains("application_key=")
+}
+
+priv fn has_null_or_control(raw: str) -> bool {
+    let bs = std.bytes.of_str(raw)
+    for i in 0..bs.len() {
+        if bs[i] == 0u8 || bs[i] == 10u8 || bs[i] == 13u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_drive_prefix(raw: str) -> bool {
+    let bs = std.bytes.of_str(raw)
+    if bs.len() < 2u64 {
+        return false
+    }
+    let first = bs[0]
+    let is_alpha = (first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8)
+    is_alpha && bs[1] == 58u8
+}
+
+pub fn normalize_gaia_path(raw: str, allow_empty: bool) -> str fails { GaiaErrorCode } {
+    if has_null_or_control(raw) {
+        fail .PathTraversal
+    }
+    let slash = raw.replace("\\", "/")
+    if slash.is_empty() {
+        if allow_empty { return "" }
+        fail .InvalidInput
+    }
+    if slash.starts_with("/") || has_drive_prefix(slash) {
+        fail .PathTraversal
+    }
+    let parts = slash.split("/")
+    let clean: Vec<str> = Vec.new()
+    for seg in parts {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            fail .PathTraversal
+        }
+        clean.push(seg.clone())
+    }
+    let out = ""
+    for i in 0..clean.len() {
+        if i > 0u64 { out.push("/") }
+        out.push(clean[i])
+    }
+    out
+}
+
+pub fn join_gaia_path(root: str, rel: str) -> str fails { GaiaErrorCode } {
+    let norm_root = normalize_gaia_path(root, true)?
+    let norm_rel = normalize_gaia_path(rel, true)?
+    if norm_root.is_empty() {
+        return norm_rel
+    }
+    if norm_rel.is_empty() {
+        return norm_root
+    }
+    "${norm_root}/${norm_rel}"
+}
+
+pub fn basename_of_path(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0u64 {
+        return path.clone()
+    }
+    parts[parts.len() - 1u64].clone()
+}
+
+pub fn parent_dir_of_path(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() <= 1u64 {
+        return ""
+    }
+    let out = ""
+    for i in 0..(parts.len() - 1u64) {
+        if i > 0u64 { out.push("/") }
+        out.push(parts[i])
+    }
+    out
+}
+
+pub fn compute_bytes_checksum(data: Vec<u8>) -> str {
+    let h = 14695981039346656037u64
+    for i in 0..data.len() {
+        h = h ^ data[i].to_u64()
+        h = h.wrapping_mul(1099511628211u64)
+    }
+    "fnv1a64:${h}"
+}
+
+pub fn validate_storage_selection(sel: GaiaStorageSelection) -> () fails { GaiaErrorCode } {
+    match sel.mode {
+        .DirectProvider => {
+            if sel.hydra_folder_id is .Some(_) { fail .InvalidInput }
+            let fam = match sel.provider_family {
+                .Some(f) => f
+                .None => fail .InvalidInput
+            }
+            if fam is .Other(s) {
+                if s.trim().is_empty() { fail .InvalidInput }
+            }
+            let acc = match sel.account_ref {
+                .Some(a) => a
+                .None => fail .InvalidInput
+            }
+            let res = match sel.resource_ref {
+                .Some(r) => r
+                .None => fail .InvalidInput
+            }
+            if acc.trim().is_empty() || res.trim().is_empty() { fail .InvalidInput }
+            if contains_forbidden_credential(acc) || contains_forbidden_credential(res) {
+                fail .InvalidInput
+            }
+        }
+        .HydraManaged => {
+            if sel.provider_family is .Some(_) { fail .InvalidInput }
+            if sel.account_ref is .Some(a) {
+                if contains_forbidden_credential(a) { fail .InvalidInput }
+            }
+            if sel.resource_ref is .Some(_) { fail .InvalidInput }
+            if sel.hydra_folder_id is .Some(fid) {
+                if fid.trim().is_empty() || contains_forbidden_credential(fid) {
+                    fail .InvalidInput
+                }
+            }
+        }
+    }
+    ()
+}
+
+pub fn is_valid_lifecycle_transition(from: GaiaWorkspaceState, to: GaiaWorkspaceState) -> bool {
+    match from {
+        .Creating => to == .Ready || to == .Failed || to == .Deleting
+        .Ready => to == .Syncing || to == .Degraded || to == .Expired || to == .Deleting || to == .Failed
+        .Syncing => to == .Ready || to == .Degraded || to == .Failed || to == .Expired
+        .Degraded => to == .Ready || to == .Syncing || to == .Expired || to == .Deleting
+        .Expired => to == .Deleting || to == .Deleted
+        .Deleting => to == .Deleted || to == .Failed
+        .Deleted => false
+        .Failed => to == .Ready || to == .Deleting
+    }
+}
