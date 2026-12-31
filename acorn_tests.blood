@@ -1,0 +1,49 @@
+namespace kloks_blood.acorn_tests
+
+test "acorn evaluates arithmetic, precedence, and string concatenation" {
+    let svc = kloks_blood.acorn.AcornService.new()
+    let r1 = svc.eval_script("const a = 6; let b = 7; a * b + 10;")?
+    assert r1.output_text == "52"
+    let r2 = svc.eval_script("let name = 'ATAX'; 'hello ' + name + ' #' + (2 + 2);")?
+    assert r2.output_text == "hello ATAX #4"
+}
+
+test "acorn executes if/else, while loops, return, and console.log" {
+    let svc = kloks_blood.acorn.AcornService.new()
+    let script = "let sum = 0; let i = 1; while (i <= 10) { sum = sum + i; i = i + 1; } console.log('sum=', sum); if (sum == 55) { return sum * 2; } else { return 0; }"
+    let res = svc.eval_script(script)?
+    assert res.output_text == "110"
+    assert res.logs.len() == 1u64
+    assert res.logs[0] == "sum= 55"
+    assert res.statements_parsed >= 5u64
+}
+
+test "acorn injects external bindings and rejects const reassignment or infinite loops" {
+    let svc = kloks_blood.acorn.AcornService.new()
+    let bindings: Vec<kloks_blood.acorn.AcornBinding> = Vec.new()
+    bindings.push(kloks_blood.acorn.AcornBinding {
+        name: "factor", value: .NumberVal(3.0f64), is_const: true,
+    })
+    let ok = svc.execute(kloks_blood.acorn.AcornExecutionRequest {
+        script_id: "bound-1", source: "return factor * 14;", bindings: bindings, max_steps: 500u64,
+    })?
+    assert ok.output_text == "42"
+
+    let const_err = try {
+        let _ = svc.eval_script("const x = 1; x = 2;")?
+        false
+    } catch {
+        err => err.kind == .ConstReassignment
+    }
+    assert const_err
+
+    let loop_err = try {
+        let _ = svc.execute(kloks_blood.acorn.AcornExecutionRequest {
+            script_id: "inf-1", source: "while (true) { let a = 1; }", bindings: Vec.new(), max_steps: 50u64,
+        })?
+        false
+    } catch {
+        err => err.kind == .StepLimitExceeded
+    }
+    assert loop_err
+}

@@ -1,0 +1,145 @@
+namespace kloks_blood.techne_orchestration
+
+priv fn build_chunk_submission(
+    caller: kloks_blood.karma_contract.KarmaCallerAuth,
+    plan: TechneWorkflowPlan,
+    chunk: TechneDecomposedChunk,
+) -> kloks_blood.karma_contract.WorkloadSubmission {
+    kloks_blood.karma_contract.WorkloadSubmission {
+        auth: caller.clone()
+        idempotency_key: .Some("techne:${plan.run_id}:${chunk.chunk_id}")
+        workload_kind: .Script
+        runtime: chunk.language.clone()
+        entrypoint: "chunk_${chunk.index}"
+        source_code: .Some(chunk.combined_source.clone())
+        input_refs: Vec.new()
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements.standard()
+        env_vars: Vec.new()
+        secret_refs: Vec.new()
+        required_provider_scopes: Vec.new()
+        expected_artifacts: Vec.new()
+        timeout_ms: 30000u64
+        async_preferred: false
+        max_retries: 1u64
+        routing: kloks_blood.karma_contract.KarmaRoutingConstraints.default()
+    }
+}
+
+pub fn karma_client_execute_beta_chunks<
+    S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore,
+    T: kloks_blood.karma_client.KarmaClientTransport,
+>(
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    beta_caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    mut client: kloks_blood.karma_client.KarmaClient<T>,
+    registry: kloks_blood.karma_site_registry.KarmaSiteRegistry,
+    mut gravity: kloks_blood.gravity.GravityEngine,
+    candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+    plan: TechneWorkflowPlan,
+    chunks: Vec<TechneDecomposedChunk>,
+    now_ms: u64,
+) -> Vec<TechneChunkResult> fails { kloks_blood.techne_contract.TechneError } {
+    let results: Vec<TechneChunkResult> = Vec.new()
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        let lease = try {
+            match kloks_blood.mycelium_beta_service.MyceliumBetaClient.claim(
+                mut hub, beta_caller, ch.queue_name, "karma-client-consumer", now_ms + i, 30000u64,
+            )? {
+                .Some(l) => l
+                .None => fail kloks_blood.mycelium_beta_contract.make_beta_error(
+                    .NotFound, "BETA_QUEUE_EMPTY", "No queued job found for ${ch.queue_name}", false,
+                )
+            }
+        } catch {
+            err => fail kloks_blood.techne_contract.TechneError.new(.DispatchFailed, "Mycelium Beta claim failed: ${err.message}", err.retryable)
+        }
+        let sub = build_chunk_submission(client.caller, plan, ch)
+        let exec_res = try {
+            client.submit_placed(registry, mut gravity, candidates, sub)?
+        } catch {
+            err => fail kloks_blood.techne_contract.TechneError.new(.DispatchFailed, "Karma Client execution failed (${err.code}): ${err.message}", err.retryable)
+        }
+        let out_text = match exec_res.output_summary {
+            .Some(txt) => txt
+            .None => ""
+        }
+        let term_state: kloks_blood.mycelium_beta_contract.BetaJobState = if exec_res.status == .Succeeded { .Succeeded } else { .Failed }
+        try {
+            kloks_blood.mycelium_beta_service.MyceliumBetaClient.submit_receipt(mut hub, beta_caller, kloks_blood.mycelium_beta_contract.BetaJobReceipt {
+                job_id: lease.job_id.clone(), consumer_id: lease.consumer_id.clone(),
+                lease_id: lease.lease_id.clone(), fencing_token: lease.fencing_token,
+                terminal_state: term_state, result_ref: .Some(out_text.clone()),
+                error_code: .None, safe_error_message: .None, completed_at_ms: now_ms + 100u64 + i,
+            })?
+            kloks_blood.mycelium_beta_hub.hub_append_outbox_event(mut hub, beta_caller, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+                event_id: "evt-${plan.run_id}-${ch.chunk_id}-done", event_kind: "chunk.completed",
+                aggregate_id: lease.job_id.clone(), target_application_id: .Some(beta_caller.application_id.clone()),
+                idempotency_key: "wf:${plan.run_id}:${ch.chunk_id}:done", payload_ref: out_text.clone(), created_at_ms: now_ms + 100u64 + i,
+            })?
+        } catch {
+            err => fail kloks_blood.techne_contract.TechneError.new(.DispatchFailed, "Mycelium Beta receipt failed: ${err.message}", err.retryable)
+        }
+        results.push(TechneChunkResult {
+            chunk_id: ch.chunk_id.clone(), index: ch.index, language: ch.language.clone(),
+            job_id: lease.job_id, karma_execution_id: exec_res.execution_id,
+            selected_candidate_id: exec_res.routing.candidate_id, provider: exec_res.routing.provider,
+            status: exec_res.status, output: out_text,
+        })
+    }
+    move results
+}
+
+pub fn reassemble_workflow_result<S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore>(
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    beta_caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    plan: TechneWorkflowPlan,
+    chunk_results: Vec<TechneChunkResult>,
+    prior_events: u64,
+    now_ms: u64,
+) -> TechneOrchestrationResult fails { kloks_blood.techne_contract.TechneError } {
+    let assembled = ""
+    let all_ok = true
+    for i in 0..chunk_results.len() {
+        if i > 0u64 { assembled.push(" | ") }
+        assembled.push(chunk_results[i].output.clone())
+        if chunk_results[i].status != .Succeeded { all_ok = false }
+    }
+    try {
+        kloks_blood.mycelium_beta_hub.hub_append_outbox_event(mut hub, beta_caller, kloks_blood.mycelium_beta_contract.BetaOutboxEvent {
+            event_id: "evt-${plan.run_id}-completed", event_kind: "workflow.completed",
+            aggregate_id: plan.run_id.clone(), target_application_id: .Some(beta_caller.application_id.clone()),
+            idempotency_key: "wf:${plan.run_id}:completed", payload_ref: assembled.clone(), created_at_ms: now_ms + 500u64,
+        })?
+    } catch {
+        err => fail kloks_blood.techne_contract.TechneError.new(.DispatchFailed, "Mycelium Beta completion event failed: ${err.message}", err.retryable)
+    }
+    let count = chunk_results.len()
+    TechneOrchestrationResult {
+        run_id: plan.run_id.clone(), workflow_id: plan.workflow_id.clone(),
+        chunk_count: count, ledger_jobs_enqueued: count, ledger_receipts_recorded: count,
+        outbox_events_emitted: prior_events + count + 1u64, chunk_results: chunk_results.clone(),
+        assembled_output: assembled, succeeded: all_ok,
+    }
+}
+
+pub fn orchestrate_workflow_end_to_end<
+    S: kloks_blood.mycelium_beta_storage.MyceliumBetaStore,
+    T: kloks_blood.karma_client.KarmaClientTransport,
+>(
+    mut hub: kloks_blood.mycelium_beta_hub.BetaHub<S>,
+    beta_caller: kloks_blood.mycelium_beta_contract.BetaCaller,
+    mut client: kloks_blood.karma_client.KarmaClient<T>,
+    registry: kloks_blood.karma_site_registry.KarmaSiteRegistry,
+    mut gravity: kloks_blood.gravity.GravityEngine,
+    candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+    plan: TechneWorkflowPlan,
+    now_ms: u64,
+) -> TechneOrchestrationResult fails { kloks_blood.techne_contract.TechneError } {
+    let chunks = decompose_plan_with_klev(plan)?
+    let enq_events = enqueue_chunks_to_mycelium_beta(mut hub, beta_caller, plan, chunks, now_ms)?
+    let chunk_results = karma_client_execute_beta_chunks(
+        mut hub, beta_caller, mut client, registry, mut gravity, candidates, plan, chunks, now_ms,
+    )?
+    reassemble_workflow_result(mut hub, beta_caller, plan, chunk_results, enq_events, now_ms)?
+}

@@ -1,0 +1,98 @@
+namespace kloks_blood.karma_site_registry
+
+// Durable-ready Karma Compute-Site & Server Registry.
+// Tracks registered KarmaComputeShards, heartbeats, capacity, readiness,
+// resource-candidate membership, and stale registration cleanup.
+@derive(Show)
+pub struct GravityPlacementDecision {
+    pub candidate_id: str
+    pub gravity_score: f64
+    pub admitted_candidates: u64
+    pub filtered_candidates: u64
+}
+
+@derive(Show)
+pub struct KarmaSiteRegistry {
+    pub shards: Vec<kloks_blood.karma_contract.KarmaComputeShard>
+}
+
+pub fn KarmaSiteRegistry.new() -> KarmaSiteRegistry {
+    KarmaSiteRegistry { shards: Vec.new() }
+}
+
+priv fn validate_shard(
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if shard.shard_ref.service_id != "karma"
+        || shard.shard_ref.kind != .ComputeSite
+        || shard.shard_ref.shard_id.trim().is_empty()
+        || shard.owner_id.trim().is_empty()
+        || shard.site_id.trim().is_empty()
+        || shard.server.server_id.trim().is_empty()
+        || shard.server.service_address.trim().is_empty()
+        || shard.server.max_concurrency == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Invalid KarmaComputeShard registration descriptor",
+            false,
+        )
+    }
+    ()
+}
+
+pub fn KarmaSiteRegistry.register_shard(
+    mut reg: KarmaSiteRegistry,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    validate_shard(shard)?
+    for i in 0..reg.shards.len() {
+        if reg.shards[i].shard_ref.shard_id == shard.shard_ref.shard_id {
+            reg.shards[i] = shard.clone()
+            return ()
+        }
+    }
+    reg.shards.push(shard.clone())
+    ()
+}
+
+pub fn KarmaSiteRegistry.record_heartbeat(
+    mut reg: KarmaSiteRegistry,
+    shard_id: str,
+    status: kloks_blood.karma_contract.KarmaServerStatus,
+    active_jobs: u64,
+    now_ms: u64,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    for i in 0..reg.shards.len() {
+        if reg.shards[i].shard_ref.shard_id == shard_id {
+            reg.shards[i].server.status = status
+            reg.shards[i].server.active_jobs = active_jobs
+            reg.shards[i].server.last_heartbeat_at_ms = now_ms
+            reg.shards[i].updated_at_ms = now_ms
+            return ()
+        }
+    }
+    fail kloks_blood.karma_contract.KarmaEngineError.new(
+        .WorkerUnavailable,
+        "Karma compute shard ${shard_id} is not registered",
+        false,
+    )
+}
+
+pub fn KarmaSiteRegistry.cleanup_stale_shards(
+    mut reg: KarmaSiteRegistry,
+    now_ms: u64,
+    stale_ttl_ms: u64,
+) -> u64 {
+    let cleaned = 0u64
+    for i in 0..reg.shards.len() {
+        let last = reg.shards[i].server.last_heartbeat_at_ms
+        if reg.shards[i].server.status.accepts_workload()
+            && now_ms >= last
+            && (now_ms - last) > stale_ttl_ms {
+            reg.shards[i].server.status = .Offline
+            reg.shards[i].updated_at_ms = now_ms
+            cleaned += 1u64
+        }
+    }
+    cleaned
+}

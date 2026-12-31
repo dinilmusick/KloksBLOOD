@@ -1,0 +1,174 @@
+namespace kloks_blood.indra_service
+
+priv fn map_poseidon_error_to_indra(
+    err: kloks_blood.poseidon_contract.PoseidonError,
+    auth_token: Option<str>,
+) -> kloks_blood.indra_contract.IndraError {
+    let safe = kloks_blood.indra_contract.redact_indra_secrets(err.message, auth_token)
+    let code: kloks_blood.indra_contract.IndraErrorCode = match err.code {
+        .Unauthorized => .InvalidCredentials
+        .ModelNotFound => .NoCompatibleModel
+        .ModelNotLoaded => .NoCompatibleModel
+        .InvalidRequest => .InvalidRequest
+        .CapabilityUnsupported => .UnsupportedOperation
+        _ => .ProviderOutage
+    }
+    kloks_blood.indra_contract.IndraError.new(code, safe, .Some("poseidon"), err.retryable)
+}
+
+priv fn invoke_poseidon_via_client<PT: kloks_blood.poseidon_client_server.PoseidonTransport>(
+    mut poseidon_client: kloks_blood.poseidon_client_server.PoseidonClient<PT>,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+) -> kloks_blood.indra_providers.CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
+    let inst_id = match model.instance_id {
+        .Some(id) => id.clone()
+        .None => fail kloks_blood.indra_contract.IndraError.new(
+            .NoCompatibleProvider, "Poseidon model shard is missing instance_id", .Some("poseidon"), false,
+        )
+    }
+    let p_req = kloks_blood.poseidon_contract.PoseidonInferenceRequest {
+        request_id: req.request_id.clone()
+        instance_id: inst_id
+        model_id: model.model_id.clone()
+        prompt: req.prompt.clone()
+        system_prompt: req.system_prompt.clone()
+        max_tokens: req.max_tokens
+        temperature: 0.2f64
+        stream: req.stream
+        require_tool_calling: req.requirement.require_tools
+        require_structured_output: req.requirement.require_structured_output
+        auth_token: req.poseidon_auth_token.clone()
+        caller_id: req.caller_id.clone()
+    }
+    let resp = try {
+        poseidon_client.infer(p_req)?
+    } catch {
+        err => fail map_poseidon_error_to_indra(err, req.poseidon_auth_token)
+    }
+    let chunks: Vec<str> = Vec.new()
+    for c in resp.chunks { chunks.push(c.delta_text.clone()) }
+    kloks_blood.indra_providers.CloudExecutionResult {
+        output_text: resp.output_text
+        stream_chunks: move chunks
+        prompt_tokens: resp.prompt_tokens
+        completion_tokens: resp.completion_tokens
+        latency_ms: resp.latency_ms
+        estimated_cost_usd: 0.0f64
+    }
+}
+
+pub fn IndraService.discover_catalogue_with_poseidon_client<
+    PT: kloks_blood.poseidon_client_server.PoseidonTransport,
+>(
+    svc: IndraService,
+    mut poseidon_client: kloks_blood.poseidon_client_server.PoseidonClient<PT>,
+    now_ms: u64,
+) -> Vec<kloks_blood.indra_contract.IndraModelRecord> fails { kloks_blood.indra_contract.IndraError } {
+    let snaps = try {
+        poseidon_client.discover_snapshots()?
+    } catch {
+        err => fail map_poseidon_error_to_indra(err, .None)
+    }
+    let catalogue: Vec<kloks_blood.indra_contract.IndraModelRecord> = Vec.new()
+    for i in 0..svc.registry.cloud_models.len() {
+        let m = svc.registry.cloud_models[i].clone()
+        let prov_opt = svc.registry.find_provider(m.provider_id)
+        if prov_opt is .Some(prov) {
+            if !prov.healthy || !prov.available {
+                m.healthy = false
+                m.available = false
+            }
+        }
+        catalogue.push(m)
+    }
+    for i in 0..snaps.len() {
+        let translated = kloks_blood.indra_providers.translate_poseidon_snapshot(snaps[i], now_ms)
+        for j in 0..translated.len() { catalogue.push(translated[j].clone()) }
+    }
+    move catalogue
+}
+
+priv fn score_discovered_catalogue(
+    catalogue: Vec<kloks_blood.indra_contract.IndraModelRecord>,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+) -> Vec<kloks_blood.indra_contract.ScoreBreakdown> {
+    let breakdowns: Vec<kloks_blood.indra_contract.ScoreBreakdown> = Vec.new()
+    for i in 0..catalogue.len() {
+        let m = catalogue[i]
+        let rejection = kloks_blood.indra_scoring.check_model_eligibility(m, req)
+        if rejection is .None {
+            breakdowns.push(kloks_blood.indra_scoring.score_model_suitability(
+                m, req.requirement, req.profile, req.now_ms,
+            ))
+        }
+    }
+    kloks_blood.indra_scoring.sort_breakdowns_desc(breakdowns)
+}
+
+priv fn execute_via_poseidon_or_cloud<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    PT: kloks_blood.poseidon_client_server.PoseidonTransport,
+    HT: kloks_blood.provider_http.HttpTransport,
+>(
+    svc: IndraService,
+    mut poseidon_client: kloks_blood.poseidon_client_server.PoseidonClient<PT>,
+    mut cloud_transport: HT,
+    resolver: R,
+    model: kloks_blood.indra_contract.IndraModelRecord,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    opts: kloks_blood.indra_contract.IndraStructuredInferenceOptions,
+) -> kloks_blood.indra_providers.CloudExecutionResult fails { kloks_blood.indra_contract.IndraError } {
+    if model.provider_kind.is_local() {
+        return invoke_poseidon_via_client(mut poseidon_client, model, req)?
+    }
+    let prov = match svc.registry.find_provider(model.provider_id) {
+        .Some(p) => p
+        .None => fail kloks_blood.indra_contract.IndraError.new(
+            .NoCompatibleProvider, "Selected cloud provider is not registered", .Some(model.provider_id.clone()), false,
+        )
+    }
+    kloks_blood.indra_providers.execute_cloud_inference_with_transport(
+        mut cloud_transport, resolver, prov, model, req, opts,
+    )?
+}
+
+pub fn IndraService.infer_with_poseidon_client<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    PT: kloks_blood.poseidon_client_server.PoseidonTransport,
+    HT: kloks_blood.provider_http.HttpTransport,
+>(
+    mut svc: IndraService,
+    mut poseidon_client: kloks_blood.poseidon_client_server.PoseidonClient<PT>,
+    mut cloud_transport: HT,
+    resolver: R,
+    req: kloks_blood.indra_contract.IndraInferenceRequest,
+    opts: kloks_blood.indra_contract.IndraStructuredInferenceOptions,
+) -> IndraStructuredInferenceResult fails { kloks_blood.indra_contract.IndraError } {
+    if opts.cancelled {
+        fail kloks_blood.indra_contract.IndraError.new(.Cancelled, "Inference request was cancelled", .None, false)
+    }
+    if req.prompt.trim().is_empty() || req.max_tokens == 0u64 {
+        fail kloks_blood.indra_contract.IndraError.new(.InvalidRequest, "Prompt and max_tokens must be non-empty", .None, false)
+    }
+    let eff_req = req.clone()
+    if opts.structured_output_schema is .Some(_) { eff_req.requirement.require_structured_output = true }
+    let catalogue = svc.discover_catalogue_with_poseidon_client(mut poseidon_client, eff_req.now_ms)?
+    let ranking = score_discovered_catalogue(catalogue, eff_req)
+    let gravity = kloks_blood.indra_scoring.route_candidates_with_gravity(
+        ranking, eff_req.profile, svc.routing_mode, 0.5f64, false,
+    )?
+    let primary = match find_model_by_key(catalogue, gravity.selected_candidate_key) {
+        .Some(m) => m
+        .None => fail kloks_blood.indra_contract.IndraError.new(.NoCompatibleModel, "Selected model missing from catalogue", .None, false)
+    }
+    let exec_res = execute_via_poseidon_or_cloud(
+        svc, mut poseidon_client, mut cloud_transport, resolver, primary, eff_req, opts,
+    )?
+    let validated: Option<kloks_blood.indra_contract.ValidatedStructuredOutput> = match opts.structured_output_schema {
+        .Some(schema) => .Some(kloks_blood.indra_contract.validate_structured_json_against_schema(exec_res.output_text, schema)?)
+        .None => .None
+    }
+    let resp = finalize_inference_response(mut svc, eff_req, primary, gravity, exec_res, move ranking)
+    IndraStructuredInferenceResult { response: resp, structured_output: validated }
+}

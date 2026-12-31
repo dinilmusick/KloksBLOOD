@@ -1,0 +1,13 @@
+namespace kloks_blood.hydra
+
+// HydraShard remains the canonical storage-resource record.
+// This view exposes its identity through the shared service-shard vocabulary.
+pub fn HydraShard.service_shard_ref(
+    shard: HydraShard,
+) -> kloks_blood.service_shard_contract.ServiceShardRef fails { kloks_blood.service_shard_contract.ServiceShardError } {
+    kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "hydra",
+        shard.shard_id,
+        .Storage,
+    )?
+}

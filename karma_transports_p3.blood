@@ -1,0 +1,79 @@
+namespace kloks_blood.karma_transports
+
+pub struct CoLocatedKarmaTransport<
+    LH: kloks_blood.karma_client_server.KarmaServerHandler,
+    RH: kloks_blood.karma_client_server.KarmaServerHandler,
+    HT: kloks_blood.provider_http.HttpTransport,
+> {
+    pub local: InProcessKarmaTransport<LH>
+    pub peer: PeerKarmaTransport<RH>
+    pub cloudflare: CloudflareKarmaTransport<HT>
+}
+
+pub fn CoLocatedKarmaTransport.new<
+    LH: kloks_blood.karma_client_server.KarmaServerHandler,
+    RH: kloks_blood.karma_client_server.KarmaServerHandler,
+    HT: kloks_blood.provider_http.HttpTransport,
+>(
+    move local: InProcessKarmaTransport<LH>,
+    move peer: PeerKarmaTransport<RH>,
+    move cloudflare: CloudflareKarmaTransport<HT>,
+) -> CoLocatedKarmaTransport<LH, RH, HT> {
+    CoLocatedKarmaTransport { local: local, peer: peer, cloudflare: cloudflare }
+}
+
+impl<
+    LH: kloks_blood.karma_client_server.KarmaServerHandler,
+    RH: kloks_blood.karma_client_server.KarmaServerHandler,
+    HT: kloks_blood.provider_http.HttpTransport,
+> kloks_blood.karma_client.KarmaClientTransport for CoLocatedKarmaTransport<LH, RH, HT> {
+    fn submit(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        request: kloks_blood.karma_contract.KarmaServerRequest,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id == transport.local.server.shard.shard_ref.shard_id {
+            return transport.local.submit(shard, request)?
+        }
+        if shard.server.transport_protocol == "mycelium_omega" {
+            return transport.peer.submit(shard, request)?
+        }
+        if shard.server.transport_protocol == "https" || shard.server.site_kind == "cloudflare" {
+            return transport.cloudflare.submit(shard, request)?
+        }
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable, "Unsupported Karma Server transport protocol: ${shard.server.transport_protocol}", false,
+        )
+    }
+
+    fn get(
+        transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id == transport.local.server.shard.shard_ref.shard_id {
+            return transport.local.get(shard, execution_id, owner_id)?
+        }
+        if shard.server.transport_protocol == "mycelium_omega" {
+            return transport.peer.get(shard, execution_id, owner_id)?
+        }
+        transport.cloudflare.get(shard, execution_id, owner_id)?
+    }
+
+    fn cancel(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id == transport.local.server.shard.shard_ref.shard_id {
+            return transport.local.cancel(shard, execution_id, owner_id, reason)?
+        }
+        if shard.server.transport_protocol == "mycelium_omega" {
+            return transport.peer.cancel(shard, execution_id, owner_id, reason)?
+        }
+        transport.cloudflare.cancel(shard, execution_id, owner_id, reason)?
+    }
+}

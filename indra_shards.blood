@@ -1,0 +1,13 @@
+namespace kloks_blood.indra_shards
+
+// An Indra shard is one model, never a whole provider.
+// The existing IndraModelRecord remains the scored, routable model record.
+pub fn model_shard_ref(
+    model: kloks_blood.indra_contract.IndraModelRecord,
+) -> kloks_blood.service_shard_contract.ServiceShardRef fails { kloks_blood.service_shard_contract.ServiceShardError } {
+    kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "indra",
+        model.candidate_key(),
+        .Model,
+    )?
+}

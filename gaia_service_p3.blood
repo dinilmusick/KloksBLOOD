@@ -30,7 +30,7 @@ pub fn GaiaService.stat_file<
     path: str,
     now_ms: u64,
 ) -> kloks_blood.gaia_contract.GaiaFileEntry fails { GaiaServiceError } {
-    let ws = resolve_owned_workspace(service, owner_id, workspace_id)?
+    let _ws = resolve_owned_workspace(service, owner_id, workspace_id)?
     let norm = try {
         kloks_blood.gaia_contract.normalize_gaia_path(path, false)?
     } catch {

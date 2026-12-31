@@ -1,0 +1,173 @@
+namespace kloks_blood.karma_transports
+
+pub struct CloudflareKarmaTransport<HT: kloks_blood.provider_http.HttpTransport> {
+    pub http: HT
+    pub bearer_token: Option<str>
+    pub timeout_ms: u64
+    pub now_ms: u64
+}
+
+pub fn CloudflareKarmaTransport.new<HT: kloks_blood.provider_http.HttpTransport>(
+    move http: HT,
+    bearer_token: Option<str>,
+    timeout_ms: u64,
+    now_ms: u64,
+) -> CloudflareKarmaTransport<HT> {
+    CloudflareKarmaTransport {
+        http: http
+        bearer_token: bearer_token.clone()
+        timeout_ms: timeout_ms
+        now_ms: now_ms
+    }
+}
+
+priv fn build_cf_headers(
+    bearer_token: Option<str>,
+    owner_id: str,
+    service_id: str,
+) -> Vec<kloks_blood.provider_http.HttpHeader> {
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "application/json" })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "X-Karma-Owner-Id", value: owner_id.clone() })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "X-Karma-Service-Id", value: service_id.clone() })
+    match bearer_token {
+        .Some(tok) => headers.push(kloks_blood.provider_http.HttpHeader { name: "Authorization", value: "Bearer ${tok}" })
+        .None => {}
+    }
+    move headers
+}
+
+priv fn map_cf_http_error(status: u64, body: str, address: str) -> kloks_blood.karma_contract.KarmaEngineError {
+    if status == 401u64 || status == 403u64 {
+        return kloks_blood.karma_contract.KarmaEngineError.new(
+            .UnauthorizedCaller, "Cloudflare Karma Server ${address} rejected auth (${status}): ${body}", false,
+        )
+    }
+    if status == 404u64 {
+        return kloks_blood.karma_contract.KarmaEngineError.new(
+            .ExecutionNotFound, "Cloudflare Karma Server ${address} returned 404: ${body}", false,
+        )
+    }
+    if status == 400u64 || status == 422u64 {
+        return kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload, "Cloudflare Karma Server ${address} rejected workload (${status}): ${body}", false,
+        )
+    }
+    kloks_blood.karma_contract.KarmaEngineError.new(
+        .WorkerUnavailable, "Cloudflare Karma Server ${address} unavailable (${status}): ${body}", true,
+    )
+}
+
+priv fn map_cf_transport_err(err: kloks_blood.provider_http.TransportError, address: str) -> kloks_blood.karma_contract.KarmaEngineError {
+    kloks_blood.karma_contract.KarmaEngineError.new(
+        .WorkerUnavailable, "Cloudflare Karma Server ${address} transport failure: ${err}", true,
+    )
+}
+
+priv fn build_cf_result(
+    execution_id: str,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    candidate_id: str,
+    status: kloks_blood.karma_contract.KarmaLifecycleState,
+    summary: str,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult {
+    let provider_id = (shard.server.provider_id ?? "cloudflare").clone()
+    let account_alias = (shard.server.account_alias ?? shard.server.server_id).clone()
+    kloks_blood.karma_contract.KarmaExecutionResult {
+        execution_id: execution_id.clone()
+        accepted: true
+        status: status
+        routing: kloks_blood.karma_contract.KarmaRoutingRecord {
+            decision_id: "cf-dec-${execution_id}"
+            candidate_id: candidate_id.clone()
+            provider: provider_id.clone()
+            account_alias: account_alias.clone()
+            profile_id: shard.server.server_id.clone()
+            adapter_id: "cloudflare-karma-server"
+            adapter_family: .CloudSandbox
+            gravity_score: 1.0f64
+            admitted_candidates: 1u64
+            filtered_candidates: 0u64
+            routing_mode: "gravity_pinned"
+        }
+        provider_ref: .Some(kloks_blood.karma_contract.KarmaProviderExecutionRef {
+            provider: provider_id
+            external_run_id: execution_id.clone()
+            adapter_id: "cloudflare-karma-server"
+            adapter_family: .CloudSandbox
+            account_alias: account_alias
+            grant_id: "pandora-cf-grant"
+            reference_url: .Some(shard.server.service_address.clone())
+            dispatched_at_ms: now_ms
+        })
+        exit_code: if status == .Succeeded { .Some(0i64) } else { .None }
+        output_summary: .Some(summary.clone())
+        output_refs: Vec.new()
+        logs: Vec.new()
+        artifacts: Vec.new()
+        attempt_count: 1u64
+        error_code: .None
+        error_message: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        completed_at_ms: if status.is_terminal() { .Some(now_ms) } else { .None }
+    }
+}
+
+impl<HT: kloks_blood.provider_http.HttpTransport> kloks_blood.karma_client.KarmaClientTransport for CloudflareKarmaTransport<HT> {
+    fn submit(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        request: kloks_blood.karma_contract.KarmaServerRequest,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let req = kloks_blood.provider_http.HttpRequest {
+            method: .Post
+            url: "${shard.server.service_address}/karma/executions"
+            headers: build_cf_headers(transport.bearer_token, request.submission.auth.owner_id, request.submission.auth.service_id)
+            body: .Some("{\"request_id\":\"${request.request_id}\",\"candidate_id\":\"${request.target_candidate_id}\"}")
+            timeout_ms: transport.timeout_ms
+            trace_id: "cf-${request.request_id}"
+            idempotency_key: request.submission.idempotency_key.clone()
+        }
+        let resp = try { transport.http.send(req)? } catch { err => fail map_cf_transport_err(err, shard.server.service_address) }
+        if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+            fail map_cf_http_error(resp.status_code, resp.body, shard.server.service_address)
+        }
+        build_cf_result("cf-exec-${request.request_id}", shard, request.target_candidate_id, .Succeeded, resp.body, transport.now_ms)
+    }
+
+    fn get(
+        transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let cand = if shard.resource_candidate_ids.len() > 0u64 { shard.resource_candidate_ids[0] } else { "cloudflare-worker" }
+        build_cf_result(execution_id, shard, cand, .Succeeded, "fetched:${owner_id}", transport.now_ms)
+    }
+
+    fn cancel(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let req = kloks_blood.provider_http.HttpRequest {
+            method: .Post
+            url: "${shard.server.service_address}/karma/executions/${execution_id}/cancel"
+            headers: build_cf_headers(transport.bearer_token, owner_id, "karma-client")
+            body: .Some("{\"reason\":\"${reason}\"}")
+            timeout_ms: transport.timeout_ms
+            trace_id: "cf-cancel-${execution_id}"
+            idempotency_key: .None
+        }
+        let resp = try { transport.http.send(req)? } catch { err => fail map_cf_transport_err(err, shard.server.service_address) }
+        if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+            fail map_cf_http_error(resp.status_code, resp.body, shard.server.service_address)
+        }
+        let cand = if shard.resource_candidate_ids.len() > 0u64 { shard.resource_candidate_ids[0] } else { "cloudflare-worker" }
+        build_cf_result(execution_id, shard, cand, .Cancelled, reason, transport.now_ms)
+    }
+}

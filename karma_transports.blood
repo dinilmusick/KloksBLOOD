@@ -1,0 +1,147 @@
+namespace kloks_blood.karma_transports
+
+pub struct InProcessKarmaTransport<H: kloks_blood.karma_client_server.KarmaServerHandler> {
+    pub server: kloks_blood.karma_client_server.KarmaServer<H>
+}
+
+pub fn InProcessKarmaTransport.new<H: kloks_blood.karma_client_server.KarmaServerHandler>(
+    move server: kloks_blood.karma_client_server.KarmaServer<H>,
+) -> InProcessKarmaTransport<H> {
+    InProcessKarmaTransport { server: server }
+}
+
+impl<H: kloks_blood.karma_client_server.KarmaServerHandler> kloks_blood.karma_client.KarmaClientTransport for InProcessKarmaTransport<H> {
+    fn submit(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        request: kloks_blood.karma_contract.KarmaServerRequest,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id != transport.server.shard.shard_ref.shard_id {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .WorkerUnavailable, "Target shard does not match local in-process Karma Server", false,
+            )
+        }
+        transport.server.submit(request)?
+    }
+
+    fn get(
+        transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id != transport.server.shard.shard_ref.shard_id {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .WorkerUnavailable, "Target shard does not match local in-process Karma Server", false,
+            )
+        }
+        transport.server.get(execution_id, owner_id)?
+    }
+
+    fn cancel(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id != transport.server.shard.shard_ref.shard_id {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .WorkerUnavailable, "Target shard does not match local in-process Karma Server", false,
+            )
+        }
+        transport.server.cancel(execution_id, owner_id, reason)?
+    }
+}
+
+pub struct PeerKarmaTransport<H: kloks_blood.karma_client_server.KarmaServerHandler> {
+    pub omega: kloks_blood.mycelium_omega.MyceliumOmega
+    pub remote_app: str
+    pub remote_service: str
+    pub remote_server: kloks_blood.karma_client_server.KarmaServer<H>
+    pub call_count: u64
+}
+
+pub fn PeerKarmaTransport.new<H: kloks_blood.karma_client_server.KarmaServerHandler>(
+    move omega: kloks_blood.mycelium_omega.MyceliumOmega,
+    remote_app: str,
+    remote_service: str,
+    move remote_server: kloks_blood.karma_client_server.KarmaServer<H>,
+) -> PeerKarmaTransport<H> {
+    PeerKarmaTransport {
+        omega: omega
+        remote_app: remote_app.clone()
+        remote_service: remote_service.clone()
+        remote_server: remote_server
+        call_count: 0u64
+    }
+}
+
+priv fn verify_omega_peer(
+    omega: kloks_blood.mycelium_omega.MyceliumOmega,
+    remote_app: str,
+    remote_service: str,
+    payload: str,
+    correlation_id: str,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    try {
+        let _ = omega.invoke(remote_app, remote_service, payload, correlation_id)?
+    } catch {
+        err => fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable,
+            "Mycelium Omega peer route ${remote_app}/${remote_service} unavailable: ${err}",
+            true,
+        )
+    }
+    ()
+}
+
+impl<H: kloks_blood.karma_client_server.KarmaServerHandler> kloks_blood.karma_client.KarmaClientTransport for PeerKarmaTransport<H> {
+    fn submit(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        request: kloks_blood.karma_contract.KarmaServerRequest,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let corr = "karma-submit-${request.request_id}"
+        verify_omega_peer(transport.omega, transport.remote_app, transport.remote_service, request.target_candidate_id, corr)?
+        if shard.shard_ref.shard_id != transport.remote_server.shard.shard_ref.shard_id {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .WorkerUnavailable, "Target shard does not match peer Karma Server", false,
+            )
+        }
+        transport.call_count += 1u64
+        transport.remote_server.submit(request)?
+    }
+
+    fn get(
+        transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        verify_omega_peer(transport.omega, transport.remote_app, transport.remote_service, execution_id, "karma-get-${execution_id}")?
+        if shard.shard_ref.shard_id != transport.remote_server.shard.shard_ref.shard_id {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .WorkerUnavailable, "Target shard does not match peer Karma Server", false,
+            )
+        }
+        transport.remote_server.get(execution_id, owner_id)?
+    }
+
+    fn cancel(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        verify_omega_peer(transport.omega, transport.remote_app, transport.remote_service, execution_id, "karma-cancel-${execution_id}")?
+        if shard.shard_ref.shard_id != transport.remote_server.shard.shard_ref.shard_id {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(
+                .WorkerUnavailable, "Target shard does not match peer Karma Server", false,
+            )
+        }
+        transport.call_count += 1u64
+        transport.remote_server.cancel(execution_id, owner_id, reason)?
+    }
+}

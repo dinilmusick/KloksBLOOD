@@ -1,0 +1,34 @@
+namespace kloks_blood.service_shard_tests
+
+test "shared shard identities preserve the four service meanings" {
+    let hydra = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "hydra", "storage-01", .Storage,
+    )?
+    let indra = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "indra", "openai:gpt-5", .Model,
+    )?
+    let agora = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "agora", "conversation-01", .Conversation,
+    )?
+    let karma = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "karma", "linux-site-01", .ComputeSite,
+    )?
+    assert hydra.kind == .Storage
+    assert indra.kind == .Model
+    assert agora.kind == .Conversation
+    assert karma.kind == .ComputeSite
+}
+
+test "shard reference equality is scoped by service as well as id" {
+    let left = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "indra", "model-01", .Model,
+    )?
+    let same = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "indra", "model-01", .Model,
+    )?
+    let different_service = kloks_blood.service_shard_contract.ServiceShardRef.new(
+        "agora", "model-01", .Conversation,
+    )?
+    assert kloks_blood.service_shard_contract.ServiceShardRef.same_identity(left, same)
+    assert !kloks_blood.service_shard_contract.ServiceShardRef.same_identity(left, different_service)
+}

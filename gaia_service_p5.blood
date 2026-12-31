@@ -144,6 +144,7 @@ pub fn GaiaService.sync_detailed<
             outcomes.push(move dl)
         }
     }
+    let hydra_sync_err: Option<str> = .None
     if ws.storage.mode == .HydraManaged {
         let ctx = build_storage_context(ws, now_ms)
         let fid = ws.storage.hydra_folder_id ?? ""
@@ -151,7 +152,10 @@ pub fn GaiaService.sync_detailed<
             let hres = service.hydra_port.sync(ctx, fid)?
             if !hres.success { failed += 1u64 }
         } catch {
-            _ => { failed += 1u64 }
+            err => {
+                failed += 1u64
+                hydra_sync_err = .Some("Hydra sync failed: ${err}")
+            }
         }
     }
     let ok = failed == 0u64
@@ -163,6 +167,6 @@ pub fn GaiaService.sync_detailed<
         }
         uploaded_count: uploaded, downloaded_count: downloaded, deleted_count: 0u64,
         failed_count: failed, outcomes: move outcomes,
-        error: if ok { .None } else { .Some("One or more synchronization operations failed") }
+        error: if ok { .None } else { .Some(hydra_sync_err ?? "One or more synchronization operations failed") }
     }
 }

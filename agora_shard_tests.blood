@@ -1,0 +1,50 @@
+namespace kloks_blood.agora_shard_tests
+
+test "agora_shards: direct & group share shard identity, membership & scoping enforced" {
+    let svc = kloks_blood.agora_tests.new_test_service()
+    let alice = kloks_blood.agora_tests.make_caller("owner-1", "alice", "agora:read,agora:write")
+    let bob = kloks_blood.agora_tests.make_caller("owner-1", "bob", "agora:read,agora:write")
+    let eve = kloks_blood.agora_tests.make_caller("owner-1", "eve", "agora:read,agora:write")
+
+    let dm = svc.create_direct_conversation(alice, "bob", "{}", 1000u64)?
+    let dm_ref = kloks_blood.agora_shards.conversation_shard_ref(dm)?
+    assert dm_ref.service_id == "agora"
+    assert dm_ref.shard_id == dm.id
+    assert dm_ref.kind == .Conversation
+    assert dm.kind == .Direct
+
+    let members: Vec<str> = Vec.new()
+    members.push("bob")
+    let grp = svc.create_group_conversation(alice, "Core Team", "Shard test", "topic", members, 1050u64)?
+    let grp_ref = kloks_blood.agora_shards.conversation_shard_ref(grp)?
+    assert grp_ref.service_id == "agora"
+    assert grp_ref.shard_id == grp.id
+    assert grp_ref.kind == .Conversation
+    assert grp.kind == .Group
+    assert !kloks_blood.service_shard_contract.ServiceShardRef.same_identity(dm_ref, grp_ref)
+
+    // Non-member Eve is rejected on read, message send, and event reconciliation
+    assert (try svc.get_conversation(eve, grp.id)) is .Err(_)
+    assert (try svc.send_message(eve, grp.id, "intruder", .PlainText, .None, .None, "{}", 1100u64)) is .Err(_)
+    assert (try svc.reconcile_conversation(eve, grp.id, 0u64, 20u64)) is .Err(_)
+
+    // Messages and replies stay scoped to their own conversation shard
+    let m1 = svc.send_message(alice, dm.id, "hello dm", .PlainText, .None, .None, "{}", 1200u64)?
+    let m2 = svc.send_message(bob, grp.id, "hello group", .PlainText, .None, .None, "{}", 1210u64)?
+    assert (svc.list_messages(alice, dm.id, .None, 20u64)?).items.len() == 1u64
+    assert (svc.list_messages(alice, grp.id, .None, 20u64)?).items.len() == 1u64
+    assert (try svc.send_message(alice, grp.id, "cross reply", .PlainText, .Some(m1.entity_id), .None, "{}", 1220u64)) is .Err(_)
+    let _ = m2
+
+    // Plans and approvals remain conversation-scoped and reject non-members
+    let plan = svc.create_plan(alice, grp.id, "Roadmap", 1300u64)?
+    assert plan.conversation_id == grp.id
+    assert (try svc.list_plans(eve, grp.id)) is .Err(_)
+    assert (svc.list_plans(alice, dm.id)?).len() == 0u64
+
+    // Group membership removal immediately revokes shard access
+    let cur = svc.get_conversation(alice, grp.id)?
+    let _ = svc.remove_group_member(alice, grp.id, "bob", cur.revision, 1400u64)?
+    assert (try svc.get_conversation(bob, grp.id)) is .Err(_)
+    assert (try svc.send_message(bob, grp.id, "after removal", .PlainText, .None, .None, "{}", 1410u64)) is .Err(_)
+}

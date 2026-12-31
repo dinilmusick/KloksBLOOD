@@ -1,0 +1,198 @@
+namespace kloks_blood.karma_client_server_tests
+
+// Deterministic site-local handler fixture for KarmaServer / KarmaClient transport tests.
+pub struct FixtureKarmaHandler {
+    pub last_candidate_id: str
+    pub submit_count: u64
+    pub cancel_count: u64
+    pub return_running: bool
+    pub reject_auth: bool
+    pub now_ms: u64
+}
+
+pub fn make_fixture_handler(return_running: bool) -> FixtureKarmaHandler {
+    FixtureKarmaHandler {
+        last_candidate_id: ""
+        submit_count: 0u64
+        cancel_count: 0u64
+        return_running: return_running
+        reject_auth: false
+        now_ms: 1000u64
+    }
+}
+
+priv fn make_exec_result(
+    exec_id: str,
+    candidate_id: str,
+    status: kloks_blood.karma_contract.KarmaLifecycleState,
+    now_ms: u64,
+) -> kloks_blood.karma_contract.KarmaExecutionResult {
+    kloks_blood.karma_contract.KarmaExecutionResult {
+        execution_id: exec_id.clone()
+        accepted: true
+        status: status
+        routing: kloks_blood.karma_contract.KarmaRoutingRecord {
+            decision_id: "dec-${exec_id}"
+            candidate_id: candidate_id.clone()
+            provider: "atax-remote"
+            account_alias: "local-site"
+            profile_id: "site-profile"
+            adapter_id: "site-adapter"
+            adapter_family: .AtaxRemoteNative
+            gravity_score: 0.95f64
+            admitted_candidates: 2u64
+            filtered_candidates: 0u64
+            routing_mode: "gravity_pinned"
+        }
+        provider_ref: .None
+        exit_code: if status == .Succeeded { .Some(0i64) } else { .None }
+        output_summary: .Some("executed:${candidate_id}")
+        output_refs: Vec.new()
+        logs: Vec.new()
+        artifacts: Vec.new()
+        attempt_count: 1u64
+        error_code: .None
+        error_message: .None
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+        completed_at_ms: if status.is_terminal() { .Some(now_ms) } else { .None }
+    }
+}
+
+impl kloks_blood.karma_client_server.KarmaServerHandler for FixtureKarmaHandler {
+    fn submit(
+        mut handler: Self,
+        submission: kloks_blood.karma_contract.WorkloadSubmission,
+        target_candidate_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if handler.reject_auth || submission.auth.auth_token != "valid-tok" {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(.UnauthorizedCaller, "Pandora auth rejected", false)
+        }
+        handler.submit_count += 1u64
+        handler.last_candidate_id = target_candidate_id.clone()
+        let status: kloks_blood.karma_contract.KarmaLifecycleState = if handler.return_running { .Running } else { .Succeeded }
+        make_exec_result("exec-${handler.submit_count}", target_candidate_id, status, handler.now_ms)
+    }
+
+    fn get(
+        handler: Self,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if owner_id != "owner-1" {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(.OwnerAccessDenied, "Unauthorized owner", false)
+        }
+        make_exec_result(execution_id, handler.last_candidate_id, .Succeeded, handler.now_ms)
+    }
+
+    fn cancel(
+        mut handler: Self,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = reason
+        if owner_id != "owner-1" {
+            fail kloks_blood.karma_contract.KarmaEngineError.new(.OwnerAccessDenied, "Unauthorized owner", false)
+        }
+        handler.cancel_count += 1u64
+        make_exec_result(execution_id, handler.last_candidate_id, .Cancelled, handler.now_ms)
+    }
+}
+
+pub struct FixtureHttpTransport {
+    pub status_code: u64
+    pub body: str
+    pub fail_timeout: bool
+    pub calls: u64
+}
+
+impl kloks_blood.provider_http.HttpTransport for FixtureHttpTransport {
+    fn send(
+        mut transport: Self,
+        req: kloks_blood.provider_http.HttpRequest,
+    ) -> kloks_blood.provider_http.HttpResponse fails { kloks_blood.provider_http.TransportError } {
+        let _ = req
+        transport.calls += 1u64
+        if transport.fail_timeout { fail .Timeout }
+        kloks_blood.provider_http.HttpResponse {
+            status_code: transport.status_code
+            headers: Vec.new()
+            body: transport.body.clone()
+            latency_ms: 12u64
+        }
+    }
+}
+
+pub fn make_test_shard(
+    shard_id: str,
+    site_id: str,
+    address: str,
+    protocol: str,
+    site_kind: str,
+    move candidates: Vec<str>,
+    max_conc: u64,
+) -> kloks_blood.karma_contract.KarmaComputeShard {
+    let kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new()
+    kinds.push(.Script)
+    kinds.push(.BuildTest)
+    let fams: Vec<kloks_blood.karma.KarmaAdapterFamily> = Vec.new()
+    fams.push(.AtaxRemoteNative)
+    fams.push(.CloudSandbox)
+    let provs: Vec<str> = Vec.new()
+    provs.push("atax-remote")
+    provs.push("cloudflare")
+    let langs: Vec<str> = Vec.new()
+    langs.push("blood")
+    langs.push("javascript")
+    kloks_blood.karma_contract.KarmaComputeShard {
+        shard_ref: kloks_blood.service_shard_contract.ServiceShardRef {
+            service_id: "karma", shard_id: shard_id.clone(), kind: .ComputeSite,
+        }
+        owner_id: "owner-1"
+        site_id: site_id.clone()
+        label: site_id.clone()
+        server: kloks_blood.karma_contract.KarmaServerDescriptor {
+            server_id: "srv-${site_id}"
+            service_address: address.clone()
+            transport_protocol: protocol.clone()
+            site_kind: site_kind.clone()
+            provider_id: .Some(site_kind.clone())
+            account_alias: .Some("acct-${site_id}")
+            supported_languages: move langs
+            supported_families: move fams
+            supported_providers: move provs
+            supported_kinds: move kinds
+            max_concurrency: max_conc
+            active_jobs: 0u64
+            status: .Ready
+            last_heartbeat_at_ms: 1000u64
+        }
+        resource_candidate_ids: candidates
+        revision: 1u64
+        updated_at_ms: 1000u64
+    }
+}
+
+pub fn make_test_submission(service_id: str, owner_id: str, tok: str) -> kloks_blood.karma_contract.WorkloadSubmission {
+    kloks_blood.karma_contract.WorkloadSubmission {
+        auth: kloks_blood.karma_contract.KarmaCallerAuth {
+            service_id: service_id.clone(), owner_id: owner_id.clone(), auth_token: tok.clone(),
+        }
+        idempotency_key: .Some("idem-1")
+        workload_kind: .Script
+        runtime: "blood"
+        entrypoint: "run.blood"
+        source_code: .Some("fn main() {}")
+        input_refs: Vec.new()
+        resources: kloks_blood.karma_contract.KarmaResourceRequirements.standard()
+        env_vars: Vec.new()
+        secret_refs: Vec.new()
+        required_provider_scopes: Vec.new()
+        expected_artifacts: Vec.new()
+        timeout_ms: 30000u64
+        async_preferred: false
+        max_retries: 1u64
+        routing: kloks_blood.karma_contract.KarmaRoutingConstraints.default()
+    }
+}

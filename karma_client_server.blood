@@ -1,0 +1,186 @@
+namespace kloks_blood.karma_client_server
+
+pub trait KarmaServerHandler {
+    fn submit(
+        mut handler: Self,
+        submission: kloks_blood.karma_contract.WorkloadSubmission,
+        target_candidate_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn get(
+        handler: Self,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn cancel(
+        mut handler: Self,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+}
+
+@derive(Show)
+pub struct KarmaServerHealthReport {
+    pub server_id: str
+    pub shard_id: str
+    pub site_id: str
+    pub status: kloks_blood.karma_contract.KarmaServerStatus
+    pub active_jobs: u64
+    pub max_concurrency: u64
+    pub available_slots: u64
+    pub hosted_candidates: u64
+    pub supported_languages: Vec<str>
+    pub last_heartbeat_ms: u64
+}
+
+pub struct KarmaServer<H: KarmaServerHandler> {
+    pub shard: kloks_blood.karma_contract.KarmaComputeShard
+    pub handler: H
+}
+
+priv fn contains_candidate(candidates: Vec<str>, target: str) -> bool {
+    for i in 0..candidates.len() {
+        if candidates[i] == target { return true }
+    }
+    false
+}
+
+priv fn contains_kind(
+    kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>,
+    target: kloks_blood.karma.KarmaWorkloadKind,
+) -> bool {
+    for i in 0..kinds.len() {
+        if kinds[i] == target { return true }
+    }
+    false
+}
+
+priv fn validate_server_request(
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    request: kloks_blood.karma_contract.KarmaServerRequest,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if request.target_shard_id != shard.shard_ref.shard_id {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable, "Request targets a different Karma compute shard", false,
+        )
+    }
+    if !contains_candidate(shard.resource_candidate_ids, request.target_candidate_id) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload, "Selected compute candidate is not hosted by this Karma shard", false,
+        )
+    }
+    if !shard.server.status.accepts_workload() || shard.server.active_jobs >= shard.server.max_concurrency {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable, "Karma Server is not ready or has no available capacity", true,
+        )
+    }
+    if !contains_kind(shard.server.supported_kinds, request.submission.workload_kind) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload, "Karma Server does not support the requested workload kind", false,
+        )
+    }
+    if !shard.server.supports_language(request.submission.runtime) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload, "Karma Server does not support runtime '${request.submission.runtime}'", false,
+        )
+    }
+    ()
+}
+
+pub fn KarmaServer.new<H: KarmaServerHandler>(
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    move handler: H,
+) -> KarmaServer<H> fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if shard.owner_id.trim().is_empty()
+        || shard.site_id.trim().is_empty()
+        || shard.server.server_id.trim().is_empty()
+        || shard.server.service_address.trim().is_empty()
+        || shard.shard_ref.service_id != "karma"
+        || shard.shard_ref.kind != .ComputeSite
+        || shard.server.max_concurrency == 0u64 {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload, "Karma Server requires a valid compute-site shard and server descriptor", false,
+        )
+    }
+    KarmaServer { shard: shard.clone(), handler: handler }
+}
+
+pub fn KarmaServer.submit<H: KarmaServerHandler>(
+    mut server: KarmaServer<H>,
+    request: kloks_blood.karma_contract.KarmaServerRequest,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    validate_server_request(server.shard, request)?
+    server.shard.server.active_jobs += 1u64
+    let res = try {
+        server.handler.submit(request.submission, request.target_candidate_id)?
+    } catch {
+        err => {
+            if server.shard.server.active_jobs > 0u64 { server.shard.server.active_jobs -= 1u64 }
+            fail err
+        }
+    }
+    if res.status.is_terminal() && server.shard.server.active_jobs > 0u64 {
+        server.shard.server.active_jobs -= 1u64
+    }
+    res
+}
+
+pub fn KarmaServer.get<H: KarmaServerHandler>(
+    server: KarmaServer<H>,
+    execution_id: str,
+    owner_id: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    server.handler.get(execution_id, owner_id)?
+}
+
+pub fn KarmaServer.cancel<H: KarmaServerHandler>(
+    mut server: KarmaServer<H>,
+    execution_id: str,
+    owner_id: str,
+    reason: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    let res = server.handler.cancel(execution_id, owner_id, reason)?
+    if res.status.is_terminal() && server.shard.server.active_jobs > 0u64 {
+        server.shard.server.active_jobs -= 1u64
+    }
+    res
+}
+
+pub fn KarmaServer.record_heartbeat<H: KarmaServerHandler>(
+    mut server: KarmaServer<H>,
+    status: kloks_blood.karma_contract.KarmaServerStatus,
+    now_ms: u64,
+) -> () {
+    server.shard.server.status = status
+    server.shard.server.last_heartbeat_at_ms = now_ms
+    ()
+}
+
+pub fn KarmaServer.health_report<H: KarmaServerHandler>(
+    server: KarmaServer<H>,
+) -> KarmaServerHealthReport {
+    let avail = if server.shard.server.max_concurrency > server.shard.server.active_jobs {
+        server.shard.server.max_concurrency - server.shard.server.active_jobs
+    } else {
+        0u64
+    }
+    KarmaServerHealthReport {
+        server_id: server.shard.server.server_id.clone()
+        shard_id: server.shard.shard_ref.shard_id.clone()
+        site_id: server.shard.site_id.clone()
+        status: server.shard.server.status
+        active_jobs: server.shard.server.active_jobs
+        max_concurrency: server.shard.server.max_concurrency
+        available_slots: avail
+        hosted_candidates: server.shard.resource_candidate_ids.len()
+        supported_languages: server.shard.server.supported_languages.clone()
+        last_heartbeat_ms: server.shard.server.last_heartbeat_at_ms
+    }
+}
+
+pub struct KarmaServiceRuntime<T: kloks_blood.karma_client.KarmaClientTransport, H: KarmaServerHandler> {
+    pub client: kloks_blood.karma_client.KarmaClient<T>
+    pub server: KarmaServer<H>
+}

@@ -1,0 +1,140 @@
+namespace kloks_blood.poseidon_client_server
+
+pub trait PoseidonTransport {
+    fn discover_snapshots(
+        mut transport: Self,
+    ) -> Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> fails { kloks_blood.poseidon_contract.PoseidonError }
+
+    fn health(
+        mut transport: Self,
+        instance_id: str,
+    ) -> kloks_blood.poseidon_contract.PoseidonHealthStatus fails { kloks_blood.poseidon_contract.PoseidonError }
+
+    fn infer(
+        mut transport: Self,
+        req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+    ) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError }
+}
+
+@derive(Show)
+pub struct PoseidonServer {
+    pub instance: kloks_blood.poseidon_service.PoseidonInstance
+}
+
+pub fn PoseidonServer.new(
+    instance: kloks_blood.poseidon_service.PoseidonInstance,
+) -> PoseidonServer {
+    PoseidonServer { instance: instance.clone() }
+}
+
+pub fn PoseidonServer.snapshot(
+    server: PoseidonServer,
+) -> kloks_blood.poseidon_contract.PoseidonProviderSnapshot {
+    server.instance.export_provider_snapshot()
+}
+
+pub fn PoseidonServer.health(
+    server: PoseidonServer,
+) -> kloks_blood.poseidon_contract.PoseidonHealthStatus {
+    server.instance.health
+}
+
+pub fn PoseidonServer.model_shard_refs(
+    server: PoseidonServer,
+) -> Vec<kloks_blood.service_shard_contract.ServiceShardRef> {
+    let refs: Vec<kloks_blood.service_shard_contract.ServiceShardRef> = Vec.new()
+    for i in 0..server.instance.models.len() {
+        let model_id = server.instance.models[i].model_id
+        let key = "poseidon:${server.instance.instance_id}:${model_id}"
+        refs.push(kloks_blood.service_shard_contract.ServiceShardRef {
+            service_id: "indra", shard_id: key, kind: .Model,
+        })
+    }
+    move refs
+}
+
+pub fn PoseidonServer.infer(
+    mut server: PoseidonServer,
+    req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
+    if req.instance_id != server.instance.instance_id {
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InstanceUnavailable,
+            "PoseidonServer ${server.instance.instance_id} cannot serve instance ${req.instance_id}",
+            .Some(req.instance_id.clone()),
+            false,
+        )
+    }
+    server.instance.infer(req)?
+}
+
+@derive(Show)
+pub struct InProcessPoseidonTransport {
+    pub cluster: kloks_blood.poseidon_service.PoseidonCluster
+}
+
+pub fn InProcessPoseidonTransport.new(
+    cluster: kloks_blood.poseidon_service.PoseidonCluster,
+) -> InProcessPoseidonTransport {
+    InProcessPoseidonTransport { cluster: cluster.clone() }
+}
+
+impl PoseidonTransport for InProcessPoseidonTransport {
+    fn discover_snapshots(
+        mut transport: Self,
+    ) -> Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> fails { kloks_blood.poseidon_contract.PoseidonError } {
+        transport.cluster.discover_snapshots()
+    }
+
+    fn health(
+        mut transport: Self,
+        instance_id: str,
+    ) -> kloks_blood.poseidon_contract.PoseidonHealthStatus fails { kloks_blood.poseidon_contract.PoseidonError } {
+        for i in 0..transport.cluster.instances.len() {
+            if transport.cluster.instances[i].instance_id == instance_id {
+                return transport.cluster.instances[i].health
+            }
+        }
+        fail kloks_blood.poseidon_contract.PoseidonError.new(
+            .InstanceUnavailable,
+            "Poseidon instance ${instance_id} is not registered in local cluster",
+            .Some(instance_id.clone()),
+            false,
+        )
+    }
+
+    fn infer(
+        mut transport: Self,
+        req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+    ) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
+        transport.cluster.infer_on_instance(req)?
+    }
+}
+
+pub struct PoseidonClient<T: PoseidonTransport> {
+    pub transport: T
+}
+
+pub fn PoseidonClient.new<T: PoseidonTransport>(move transport: T) -> PoseidonClient<T> {
+    PoseidonClient { transport: transport }
+}
+
+pub fn PoseidonClient.discover_snapshots<T: PoseidonTransport>(
+    mut client: PoseidonClient<T>,
+) -> Vec<kloks_blood.poseidon_contract.PoseidonProviderSnapshot> fails { kloks_blood.poseidon_contract.PoseidonError } {
+    client.transport.discover_snapshots()?
+}
+
+pub fn PoseidonClient.health<T: PoseidonTransport>(
+    mut client: PoseidonClient<T>,
+    instance_id: str,
+) -> kloks_blood.poseidon_contract.PoseidonHealthStatus fails { kloks_blood.poseidon_contract.PoseidonError } {
+    client.transport.health(instance_id)?
+}
+
+pub fn PoseidonClient.infer<T: PoseidonTransport>(
+    mut client: PoseidonClient<T>,
+    req: kloks_blood.poseidon_contract.PoseidonInferenceRequest,
+) -> kloks_blood.poseidon_contract.PoseidonInferenceResponse fails { kloks_blood.poseidon_contract.PoseidonError } {
+    client.transport.infer(req)?
+}

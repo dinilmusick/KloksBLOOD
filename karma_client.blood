@@ -1,0 +1,129 @@
+namespace kloks_blood.karma_client
+
+// Transport adapters may use an in-process call, Mycelium Omega + Krnl, or a
+// provider-native endpoint. Transport selection never grants authorization.
+pub trait KarmaClientTransport {
+    fn submit(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        request: kloks_blood.karma_contract.KarmaServerRequest,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn get(
+        transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+
+    fn cancel(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        execution_id: str,
+        owner_id: str,
+        reason: str,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError }
+}
+
+pub struct KarmaClient<T: KarmaClientTransport> {
+    pub caller: kloks_blood.karma_contract.KarmaCallerAuth
+    pub transport: T
+}
+
+pub fn KarmaClient.new<T: KarmaClientTransport>(
+    caller: kloks_blood.karma_contract.KarmaCallerAuth,
+    move transport: T,
+) -> KarmaClient<T> {
+    KarmaClient { caller: caller.clone(), transport: transport }
+}
+
+priv fn contains_candidate(candidates: Vec<str>, target: str) -> bool {
+    for i in 0..candidates.len() {
+        if candidates[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn validate_client_target(
+    caller: kloks_blood.karma_contract.KarmaCallerAuth,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    target_candidate_id: str,
+    submission: kloks_blood.karma_contract.WorkloadSubmission,
+) -> () fails { kloks_blood.karma_contract.KarmaEngineError } {
+    if submission.auth.service_id != caller.service_id || submission.auth.owner_id != caller.owner_id {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .UnauthorizedCaller,
+            "Karma Client caller identity does not match the workload submission",
+            false,
+        )
+    }
+    if !shard.server.status.accepts_workload() || shard.server.active_jobs >= shard.server.max_concurrency {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .WorkerUnavailable,
+            "Selected Karma compute shard is not ready or has no available capacity",
+            true,
+        )
+    }
+    if !contains_candidate(shard.resource_candidate_ids, target_candidate_id) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Selected candidate is not part of the target Karma compute shard",
+            false,
+        )
+    }
+    if !shard.server.supports_language(submission.runtime) {
+        fail kloks_blood.karma_contract.KarmaEngineError.new(
+            .InvalidWorkload,
+            "Selected Karma Server does not support runtime '${submission.runtime}'",
+            false,
+        )
+    }
+    ()
+}
+
+priv fn build_server_request(
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    target_candidate_id: str,
+    submission: kloks_blood.karma_contract.WorkloadSubmission,
+) -> kloks_blood.karma_contract.KarmaServerRequest {
+    let request_id = match submission.idempotency_key {
+        .Some(key) => key.clone()
+        .None => "karma-request"
+    }
+    kloks_blood.karma_contract.KarmaServerRequest {
+        request_id: request_id
+        target_shard_id: shard.shard_ref.shard_id.clone()
+        target_candidate_id: target_candidate_id.clone()
+        submission: submission.clone()
+    }
+}
+
+pub fn KarmaClient.submit<T: KarmaClientTransport>(
+    mut client: KarmaClient<T>,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    target_candidate_id: str,
+    submission: kloks_blood.karma_contract.WorkloadSubmission,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    validate_client_target(client.caller, shard, target_candidate_id, submission)?
+    let request = build_server_request(shard, target_candidate_id, submission)
+    client.transport.submit(shard, request)?
+}
+
+pub fn KarmaClient.get<T: KarmaClientTransport>(
+    client: KarmaClient<T>,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    execution_id: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    client.transport.get(shard, execution_id, client.caller.owner_id)?
+}
+
+pub fn KarmaClient.cancel<T: KarmaClientTransport>(
+    mut client: KarmaClient<T>,
+    shard: kloks_blood.karma_contract.KarmaComputeShard,
+    execution_id: str,
+    reason: str,
+) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+    client.transport.cancel(shard, execution_id, client.caller.owner_id, reason)?
+}

@@ -1,0 +1,97 @@
+namespace kloks_blood.karma_contract
+
+// A Karma compute shard represents a compute site. A site exposes a Karma
+// Server; execution workers remain an internal server-side implementation detail.
+pub const KARMA_SERVER_CONTRACT_VERSION: str = "karma.server.v2"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KarmaServerStatus {
+    Starting
+    Ready
+    Degraded
+    Offline
+    Stopped
+}
+
+pub fn KarmaServerStatus.accepts_workload(status: KarmaServerStatus) -> bool {
+    status == .Ready
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65u32 && c <= 90u32 { out.push_char(std.text.Char(c + 32u32)) } else { out.push_char(c) }
+    }
+    out
+}
+
+pub fn normalize_language_id(raw: str) -> str {
+    let lower = ascii_lower_str(raw.trim())
+    if lower == "js" || lower == "javascript" || lower == "node" || lower == "nodejs" || lower == "acorn" {
+        return "javascript"
+    }
+    if lower == "py" || lower == "python" || lower == "python3" {
+        return "python"
+    }
+    if lower == "blood" || lower == "blood-techne-worker" {
+        return "blood"
+    }
+    if lower == "ts" || lower == "typescript" {
+        return "typescript"
+    }
+    lower
+}
+
+@derive(Show, std.Json)
+pub struct KarmaServerDescriptor {
+    pub server_id: str
+    // Local address, Mycelium Omega address (app/service), or provider URL.
+    // Krnl resolves the transport; Karma does not create a parallel network stack.
+    pub service_address: str
+    pub transport_protocol: str
+    pub site_kind: str
+    pub provider_id: Option<str>
+    pub account_alias: Option<str>
+    // Primary capability advertised to Karma Clients: languages/runtimes this server executes.
+    pub supported_languages: Vec<str>
+    pub supported_families: Vec<kloks_blood.karma.KarmaAdapterFamily>
+    pub supported_providers: Vec<str>
+    pub supported_kinds: Vec<kloks_blood.karma.KarmaWorkloadKind>
+    pub max_concurrency: u64
+    pub active_jobs: u64
+    pub status: KarmaServerStatus
+    pub last_heartbeat_at_ms: u64
+}
+
+pub fn KarmaServerDescriptor.supports_language(desc: KarmaServerDescriptor, runtime: str) -> bool {
+    let want = normalize_language_id(runtime)
+    if want.is_empty() { return false }
+    for i in 0..desc.supported_languages.len() {
+        let lang = normalize_language_id(desc.supported_languages[i])
+        if lang == want || lang == "*" {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Show, std.Json)
+pub struct KarmaComputeShard {
+    pub shard_ref: kloks_blood.service_shard_contract.ServiceShardRef
+    pub owner_id: str
+    pub site_id: str
+    pub label: str
+    pub server: KarmaServerDescriptor
+    // References existing Gravity/Karma resource candidates hosted by this site.
+    pub resource_candidate_ids: Vec<str>
+    pub revision: u64
+    pub updated_at_ms: u64
+}
+
+@derive(Show)
+pub struct KarmaServerRequest {
+    pub request_id: str
+    pub target_shard_id: str
+    pub target_candidate_id: str
+    pub submission: WorkloadSubmission
+}

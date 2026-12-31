@@ -1,0 +1,187 @@
+namespace kloks_blood.techne_orchestration_tests
+
+pub struct MockPythonEngine {
+    pub tag: str
+}
+
+impl kloks_blood.karma_language_runtime.KarmaLanguageEngine for MockPythonEngine {
+    fn language_id(engine: Self) -> str { let _ = engine.tag; "python" }
+    fn execute_script(
+        mut engine: Self,
+        execution_id: str,
+        source: str,
+        env_vars: Vec<kloks_blood.karma.KarmaEnvVar>,
+    ) -> kloks_blood.karma_language_runtime.KarmaLanguageOutput fails { kloks_blood.karma_contract.KarmaEngineError } {
+        let _ = execution_id
+        let _ = env_vars
+        kloks_blood.karma_language_runtime.KarmaLanguageOutput {
+            exit_code: 0i64, output_summary: "py(${engine.tag}):${source.trim()}", logs: Vec.new(),
+        }
+    }
+}
+
+pub struct MultiServerLanguageTransport {
+    pub js_server: kloks_blood.karma_client_server.KarmaServer<kloks_blood.karma_language_runtime.LanguageEngineServerHandler<kloks_blood.karma_language_runtime.AcornLanguageEngine>>
+    pub py_server: kloks_blood.karma_client_server.KarmaServer<kloks_blood.karma_language_runtime.LanguageEngineServerHandler<MockPythonEngine>>
+}
+
+impl kloks_blood.karma_client.KarmaClientTransport for MultiServerLanguageTransport {
+    fn submit(
+        mut transport: Self,
+        shard: kloks_blood.karma_contract.KarmaComputeShard,
+        request: kloks_blood.karma_contract.KarmaServerRequest,
+    ) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id == transport.js_server.shard.shard_ref.shard_id {
+            return transport.js_server.submit(request)?
+        }
+        if shard.shard_ref.shard_id == transport.py_server.shard.shard_ref.shard_id {
+            return transport.py_server.submit(request)?
+        }
+        fail kloks_blood.karma_contract.KarmaEngineError.new(.WorkerUnavailable, "Unknown Karma Server shard", false)
+    }
+    fn get(transport: Self, shard: kloks_blood.karma_contract.KarmaComputeShard, execution_id: str, owner_id: str) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id == transport.js_server.shard.shard_ref.shard_id { return transport.js_server.get(execution_id, owner_id)? }
+        transport.py_server.get(execution_id, owner_id)?
+    }
+    fn cancel(mut transport: Self, shard: kloks_blood.karma_contract.KarmaComputeShard, execution_id: str, owner_id: str, reason: str) -> kloks_blood.karma_contract.KarmaExecutionResult fails { kloks_blood.karma_contract.KarmaEngineError } {
+        if shard.shard_ref.shard_id == transport.js_server.shard.shard_ref.shard_id { return transport.js_server.cancel(execution_id, owner_id, reason)? }
+        transport.py_server.cancel(execution_id, owner_id, reason)?
+    }
+}
+
+priv fn make_lang_shard(shard_id: str, site_id: str, provider: str, lang: str, cand_id: str) -> kloks_blood.karma_contract.KarmaComputeShard {
+    let langs: Vec<str> = Vec.new(); langs.push(lang.clone())
+    let kinds: Vec<kloks_blood.karma.KarmaWorkloadKind> = Vec.new(); kinds.push(.Script)
+    let fams: Vec<kloks_blood.karma.KarmaAdapterFamily> = Vec.new(); fams.push(.CloudSandbox)
+    let provs: Vec<str> = Vec.new(); provs.push(provider.clone())
+    let cands: Vec<str> = Vec.new(); cands.push(cand_id.clone())
+    kloks_blood.karma_contract.KarmaComputeShard {
+        shard_ref: kloks_blood.service_shard_contract.ServiceShardRef { service_id: "karma", shard_id: shard_id.clone(), kind: .ComputeSite },
+        owner_id: "owner-1", site_id: site_id.clone(), label: site_id.clone(),
+        server: kloks_blood.karma_contract.KarmaServerDescriptor {
+            server_id: "srv-${site_id}", service_address: "omega://${site_id}/karma", transport_protocol: "krnl",
+            site_kind: provider.clone(), provider_id: .Some(provider.clone()), account_alias: .Some("acct-${site_id}"),
+            supported_languages: move langs, supported_families: move fams, supported_providers: move provs,
+            supported_kinds: move kinds, max_concurrency: 8u64, active_jobs: 0u64, status: .Ready, last_heartbeat_at_ms: 1000u64,
+        },
+        resource_candidate_ids: move cands, revision: 1u64, updated_at_ms: 1000u64,
+    }
+}
+
+priv fn make_beta_hub() -> (kloks_blood.mycelium_beta_hub.BetaHub<kloks_blood.mycelium_beta_storage.InMemoryBetaStore>, kloks_blood.mycelium_beta_contract.BetaCaller) {
+    let hub = kloks_blood.mycelium_beta_hub.BetaHub.new(kloks_blood.mycelium_beta_storage.InMemoryBetaStore.new(), 1000u64)
+    let scopes: Vec<str> = Vec.new()
+    scopes.push("beta:jobs:write"); scopes.push("beta:jobs:claim"); scopes.push("beta:events:write"); scopes.push("beta:events:claim")
+    hub.issue_grant(kloks_blood.mycelium_beta_contract.BetaAuthGrant {
+        grant_id: "g-1", application_id: "techne-app", service_id: "techne.v1", owner_id: "owner-1", tenant_id: "tenant-1", token_fingerprint: "fp-techne-1",
+        allowed_scopes: move scopes, expires_at_ms: 999999u64, revoked: false,
+    })
+    let caller = kloks_blood.mycelium_beta_contract.BetaCaller {
+        application_id: "techne-app", service_id: "techne.v1", owner_id: "owner-1", session_id: .None,
+    }
+    (hub, caller)
+}
+
+priv fn make_lang_candidate(id: str, provider: str, rel: f64, cost: f64) -> kloks_blood.karma_contract.KarmaResourceCandidate {
+    kloks_blood.karma_contract.KarmaResourceCandidate {
+        candidate_id: id.clone(), provider: provider.clone(), account_alias: "acct-1",
+        profile_id: "prof-1", adapter_id: "adapt-1", adapter_family: .CloudSandbox,
+        supported_kinds: Vec.new(), healthy: true, available_quota: 10u64,
+        max_cpu_millicores: 4000u64, max_memory_mb: 8192u64, supports_gpu: false,
+        repo_scoped_only: false, lightweight_edge_only: false,
+        reliability_score: rel, cost_score: cost, latency_score: rel,
+    }
+}
+
+priv fn make_test_env() -> (
+    kloks_blood.karma_client.KarmaClient<MultiServerLanguageTransport>,
+    kloks_blood.karma_site_registry.KarmaSiteRegistry,
+    kloks_blood.gravity.GravityEngine,
+    Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+) fails { kloks_blood.karma_contract.KarmaEngineError, kloks_blood.gravity.GravityError } {
+    let js_shard = make_lang_shard("shard-daytona-js", "daytona-1", "daytona", "javascript", "cand-daytona-js")
+    let py_shard = make_lang_shard("shard-ghci-py", "ghci-1", "github-ci", "python", "cand-ghci-py")
+    let reg = kloks_blood.karma_site_registry.KarmaSiteRegistry.new()
+    reg.register_shard(js_shard)?; reg.register_shard(py_shard)?
+    let js_h = kloks_blood.karma_language_runtime.LanguageEngineServerHandler.new(
+        kloks_blood.karma_language_runtime.AcornLanguageEngine.new(), "daytona", "acct-daytona", "acorn-js-v1",
+    )
+    let py_h = kloks_blood.karma_language_runtime.LanguageEngineServerHandler.new(
+        MockPythonEngine { tag: "ghci" }, "github-ci", "acct-ghci", "python-ci-v1",
+    )
+    let transport = MultiServerLanguageTransport {
+        js_server: kloks_blood.karma_client_server.KarmaServer.new(js_shard, move js_h)?,
+        py_server: kloks_blood.karma_client_server.KarmaServer.new(py_shard, move py_h)?,
+    }
+    let client = kloks_blood.karma_client.KarmaClient.new(
+        kloks_blood.karma_contract.KarmaCallerAuth { service_id: "techne.v1", owner_id: "owner-1", auth_token: "tok" },
+        move transport,
+    )
+    let cands: Vec<kloks_blood.karma_contract.KarmaResourceCandidate> = Vec.new()
+    // Give GitHub CI Python a HIGHER Gravity score than Daytona JS to prove language filtering is primary!
+    cands.push(make_lang_candidate("cand-daytona-js", "daytona", 0.85f64, 0.25f64))
+    cands.push(make_lang_candidate("cand-ghci-py", "github-ci", 0.99f64, 0.05f64))
+    (client, reg, kloks_blood.karma_engine.build_default_compute_gravity(.HighestScore)?, move cands)
+}
+
+test "techne + klev + mycelium beta + karma client + acorn js end-to-end orchestration" {
+    let (hub, beta_caller) = make_beta_hub()
+    let (client, reg, grav, cands) = make_test_env()?
+    let tasks: Vec<kloks_blood.techne_orchestration.TechneScriptTask> = Vec.new()
+    tasks.push(kloks_blood.techne_orchestration.TechneScriptTask { task_id: "t1", language: "javascript", source_code: "const x = 6; x * 7;", entrypoint: "t1" })
+    tasks.push(kloks_blood.techne_orchestration.TechneScriptTask { task_id: "t2", language: "js", source_code: "'hello ' + 'ATAX';", entrypoint: "t2" })
+    tasks.push(kloks_blood.techne_orchestration.TechneScriptTask { task_id: "t3", language: "javascript", source_code: "let s = 0; let i = 1; while (i <= 10) { s = s + i; i = i + 1; } return s;", entrypoint: "t3" })
+    let plan = kloks_blood.techne_orchestration.TechneWorkflowPlan {
+        run_id: "run-js-1", workflow_id: "wf-acorn", owner_id: "owner-1", tasks: move tasks, target_chunks: 3u64,
+    }
+    let res = kloks_blood.techne_orchestration.orchestrate_workflow_end_to_end(
+        mut hub, beta_caller, mut client, reg, mut grav, cands, plan, 2000u64,
+    )?
+    assert res.succeeded
+    assert res.chunk_count == 3u64
+    assert res.ledger_jobs_enqueued == 3u64
+    assert res.ledger_receipts_recorded == 3u64
+    assert res.assembled_output == "42 | hello ATAX | 55"
+    assert res.chunk_results[0].selected_candidate_id == "cand-daytona-js"
+    assert res.chunk_results[0].provider == "daytona"
+    assert hub.store.jobs.len() == 3u64
+    assert hub.store.outbox.len() >= 7u64
+}
+
+test "heterogeneous js + python workflow routes strictly by language capability over provider score" {
+    let (hub, beta_caller) = make_beta_hub()
+    let (client, reg, grav, cands) = make_test_env()?
+    let tasks: Vec<kloks_blood.techne_orchestration.TechneScriptTask> = Vec.new()
+    tasks.push(kloks_blood.techne_orchestration.TechneScriptTask { task_id: "js-1", language: "javascript", source_code: "100 + 23;", entrypoint: "js1" })
+    tasks.push(kloks_blood.techne_orchestration.TechneScriptTask { task_id: "py-1", language: "python", source_code: "print(456)", entrypoint: "py1" })
+    let plan = kloks_blood.techne_orchestration.TechneWorkflowPlan {
+        run_id: "run-poly-1", workflow_id: "wf-poly", owner_id: "owner-1", tasks: move tasks, target_chunks: 2u64,
+    }
+    let res = kloks_blood.techne_orchestration.orchestrate_workflow_end_to_end(
+        mut hub, beta_caller, mut client, reg, mut grav, cands, plan, 3000u64,
+    )?
+    assert res.succeeded
+    assert res.chunk_count == 2u64
+    assert res.chunk_results[0].selected_candidate_id == "cand-daytona-js"
+    assert res.chunk_results[1].selected_candidate_id == "cand-ghci-py"
+    assert res.assembled_output == "123 | py(ghci):print(456)"
+}
+
+test "unsupported language fails cleanly without misrouting to incompatible karma server" {
+    let (hub, beta_caller) = make_beta_hub()
+    let (client, reg, grav, cands) = make_test_env()?
+    let tasks: Vec<kloks_blood.techne_orchestration.TechneScriptTask> = Vec.new()
+    tasks.push(kloks_blood.techne_orchestration.TechneScriptTask { task_id: "rs-1", language: "rust", source_code: "fn main() {}", entrypoint: "rs1" })
+    let plan = kloks_blood.techne_orchestration.TechneWorkflowPlan {
+        run_id: "run-rust-1", workflow_id: "wf-rust", owner_id: "owner-1", tasks: move tasks, target_chunks: 1u64,
+    }
+    let failed = try {
+        let _ = kloks_blood.techne_orchestration.orchestrate_workflow_end_to_end(
+            mut hub, beta_caller, mut client, reg, mut grav, cands, plan, 4000u64,
+        )?
+        false
+    } catch {
+        err => err.code == .DispatchFailed
+    }
+    assert failed
+}

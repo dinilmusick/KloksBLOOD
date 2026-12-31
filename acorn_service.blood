@@ -1,0 +1,147 @@
+namespace kloks_blood.acorn
+
+priv fn skip_block_or_stmt(mut vm: AcornVm) -> () {
+    if vm_peek(vm).kind == .LBrace {
+        let _ = vm_advance(mut vm)
+        let depth = 1u64
+        while depth > 0u64 && vm_peek(vm).kind != .Eof {
+            let t = vm_advance(mut vm)
+            if t.kind == .LBrace { depth = depth + 1u64 }
+            else if t.kind == .RBrace { depth = depth - 1u64 }
+        }
+        return ()
+    }
+    while vm_peek(vm).kind != .Semicolon && vm_peek(vm).kind != .Eof && vm_peek(vm).kind != .RBrace {
+        let _ = vm_advance(mut vm)
+    }
+    if vm_peek(vm).kind == .Semicolon { let _ = vm_advance(mut vm) }
+    ()
+}
+
+priv fn eval_block(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let _ = vm_expect(mut vm, .LBrace, "'{'")?
+    let last: AcornValue = .UndefinedVal
+    while vm_peek(vm).kind != .RBrace && vm_peek(vm).kind != .Eof && !vm.returned {
+        last = eval_stmt(mut vm)?
+    }
+    if !vm.returned { let _ = vm_expect(mut vm, .RBrace, "'}'")? }
+    last
+}
+
+priv fn eval_if_stmt(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let _ = vm_advance(mut vm)
+    let _ = vm_expect(mut vm, .LParen, "'('")?
+    let cond = eval_expr(mut vm)?
+    let _ = vm_expect(mut vm, .RParen, "')'")?
+    let out: AcornValue = .UndefinedVal
+    if cond.is_truthy() {
+        out = eval_stmt(mut vm)?
+        if !vm.returned && vm_peek(vm).kind == .KwElse {
+            let _ = vm_advance(mut vm)
+            skip_block_or_stmt(mut vm)
+        }
+    } else {
+        skip_block_or_stmt(mut vm)
+        if vm_peek(vm).kind == .KwElse {
+            let _ = vm_advance(mut vm)
+            out = eval_stmt(mut vm)?
+        }
+    }
+    out
+}
+
+priv fn eval_while_stmt(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    let _ = vm_advance(mut vm)
+    let cond_start = vm.pos
+    let last: AcornValue = .UndefinedVal
+    while !vm.returned {
+        vm_tick(mut vm)?
+        vm.pos = cond_start
+        let _ = vm_expect(mut vm, .LParen, "'('")?
+        let cond = eval_expr(mut vm)?
+        let _ = vm_expect(mut vm, .RParen, "')'")?
+        if !cond.is_truthy() {
+            skip_block_or_stmt(mut vm)
+            break
+        }
+        last = eval_stmt(mut vm)?
+    }
+    last
+}
+
+pub fn eval_stmt(mut vm: AcornVm) -> AcornValue fails { AcornError } {
+    vm_tick(mut vm)?
+    vm.statements = vm.statements + 1u64
+    let tok = vm_peek(vm)
+    if tok.kind == .Semicolon { let _ = vm_advance(mut vm); return .UndefinedVal }
+    if tok.kind == .LBrace { return eval_block(mut vm)? }
+    if tok.kind == .KwIf { return eval_if_stmt(mut vm)? }
+    if tok.kind == .KwWhile { return eval_while_stmt(mut vm)? }
+    if tok.kind == .KwLet || tok.kind == .KwConst || tok.kind == .KwVar {
+        let is_const = tok.kind == .KwConst
+        let _ = vm_advance(mut vm)
+        let name = vm_expect(mut vm, .Ident, "variable name")?
+        let val: AcornValue = .UndefinedVal
+        if vm_peek(vm).kind == .Eq {
+            let _ = vm_advance(mut vm)
+            val = eval_expr(mut vm)?
+        }
+        if vm_peek(vm).kind == .Semicolon { let _ = vm_advance(mut vm) }
+        vm_define_var(mut vm, name.text, val, is_const)
+        return val
+    }
+    if tok.kind == .KwReturn {
+        let _ = vm_advance(mut vm)
+        let val = if vm_peek(vm).kind == .Semicolon || vm_peek(vm).kind == .RBrace || vm_peek(vm).kind == .Eof {
+            AcornValue.UndefinedVal
+        } else {
+            eval_expr(mut vm)?
+        }
+        if vm_peek(vm).kind == .Semicolon { let _ = vm_advance(mut vm) }
+        vm.returned = true
+        vm.return_value = val.clone()
+        return val
+    }
+    let v = eval_expr(mut vm)?
+    if vm_peek(vm).kind == .Semicolon { let _ = vm_advance(mut vm) }
+    v
+}
+
+pub fn AcornService.parse_tokens(svc: AcornService, source: str) -> Vec<AcornToken> fails { AcornError } {
+    let _ = svc.default_max_steps
+    tokenize_js(source)?
+}
+
+pub fn AcornService.execute(
+    svc: AcornService,
+    req: AcornExecutionRequest,
+) -> AcornExecutionResult fails { AcornError } {
+    let toks = tokenize_js(req.source)?
+    let limit = if req.max_steps == 0u64 { svc.default_max_steps } else { req.max_steps }
+    let env: Vec<AcornBinding> = Vec.new()
+    for i in 0..req.bindings.len() { env.push(req.bindings[i].clone()) }
+    let vm = AcornVm {
+        tokens: toks, pos: 0u64, env: env, logs: Vec.new(),
+        steps: 0u64, max_steps: limit, statements: 0u64,
+        returned: false, return_value: .UndefinedVal,
+    }
+    let last: AcornValue = .UndefinedVal
+    while vm_peek(vm).kind != .Eof && !vm.returned {
+        last = eval_stmt(mut vm)?
+    }
+    let final_val = if vm.returned { vm.return_value } else { last }
+    AcornExecutionResult {
+        script_id: req.script_id.clone()
+        output_text: final_val.to_display()
+        value: final_val
+        logs: vm.logs
+        steps_executed: vm.steps
+        statements_parsed: vm.statements
+    }
+}
+
+pub fn AcornService.eval_script(svc: AcornService, source: str) -> AcornExecutionResult fails { AcornError } {
+    svc.execute(AcornExecutionRequest {
+        script_id: "inline", source: source.clone(), bindings: Vec.new(), max_steps: svc.default_max_steps,
+    })?
+}

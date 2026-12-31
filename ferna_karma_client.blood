@@ -1,0 +1,71 @@
+namespace kloks_blood.ferna_backends
+
+pub struct KarmaClientGateway<T: kloks_blood.karma_client.KarmaClientTransport> {
+    pub client: kloks_blood.karma_client.KarmaClient<T>
+    pub registry: kloks_blood.karma_site_registry.KarmaSiteRegistry
+    pub gravity: kloks_blood.gravity.GravityEngine
+    pub candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>
+    pub ferna_service_id: str
+    pub ferna_karma_token: str
+    pub last_shard: Option<kloks_blood.karma_contract.KarmaComputeShard>
+    pub delegated_total: u64
+}
+
+pub fn KarmaClientGateway.new<T: kloks_blood.karma_client.KarmaClientTransport>(
+    move client: kloks_blood.karma_client.KarmaClient<T>,
+    move registry: kloks_blood.karma_site_registry.KarmaSiteRegistry,
+    move gravity: kloks_blood.gravity.GravityEngine,
+    move candidates: Vec<kloks_blood.karma_contract.KarmaResourceCandidate>,
+    ferna_service_id: str,
+    ferna_karma_token: str,
+) -> KarmaClientGateway<T> {
+    KarmaClientGateway {
+        client: client, registry: registry, gravity: gravity, candidates: candidates,
+        ferna_service_id: ferna_service_id.clone(), ferna_karma_token: ferna_karma_token.clone(),
+        last_shard: .None, delegated_total: 0u64,
+    }
+}
+
+priv fn map_karma_client_err(err: kloks_blood.karma_contract.KarmaEngineError) -> kloks_blood.ferna_contract.FernaError {
+    kloks_blood.ferna_contract.FernaError.new(
+        .KarmaExecutionFailed, "KarmaClient execution failed (${err.code}): ${err.message}", err.retryable,
+    )
+}
+
+impl<T: kloks_blood.karma_client.KarmaClientTransport> FernaComputeGateway for KarmaClientGateway<T> {
+    fn execute_workload(
+        mut gw: Self,
+        sub: FernaComputeSubmission,
+    ) -> FernaComputeResult fails { kloks_blood.ferna_contract.FernaError } {
+        let karma_sub = build_karma_submission(gw.ferna_service_id, gw.ferna_karma_token, sub)
+        let res = try {
+            gw.client.submit_placed(gw.registry, mut gw.gravity, gw.candidates, karma_sub)?
+        } catch {
+            err => fail map_karma_client_err(err)
+        }
+        gw.last_shard = gw.registry.find_shard_for_candidate(res.routing.candidate_id)
+        gw.delegated_total = gw.delegated_total + 1u64
+        build_compute_result(move res)
+    }
+
+    fn cancel_workload(
+        mut gw: Self,
+        execution_id: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> bool fails { kloks_blood.ferna_contract.FernaError } {
+        let _ = owner_id
+        let _ = now_ms
+        let shard = match gw.last_shard {
+            .Some(s) => s.clone()
+            .None => fail kloks_blood.ferna_contract.FernaError.new(
+                .KarmaExecutionFailed, "No Karma compute shard recorded for active execution ${execution_id}", false,
+            )
+        }
+        let res = try { gw.client.cancel(shard, execution_id, "ferna-cancel")? } catch { err => fail map_karma_client_err(err) }
+        res.status == .Cancelled
+    }
+
+    fn is_healthy(gw: Self) -> bool { gw.registry.list_ready_shards().len() > 0u64 }
+    fn delegated_count(gw: Self) -> u64 { gw.delegated_total }
+}
