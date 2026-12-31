@@ -42,7 +42,7 @@ pub fn clone_storage_selection(
 ) -> kloks_blood.gaia_contract.GaiaStorageSelection {
     kloks_blood.gaia_contract.GaiaStorageSelection {
         mode: s.mode
-        provider_family: s.provider_family
+        provider_family: match s.provider_family { .Some(f) => .Some(f.clone()), .None => .None }
         account_ref: clone_opt_str(s.account_ref)
         resource_ref: clone_opt_str(s.resource_ref)
         hydra_folder_id: clone_opt_str(s.hydra_folder_id)
@@ -75,7 +75,7 @@ pub fn clone_destination(
         workspace_id: c.workspace_id.clone()
         owner_id: c.owner_id.clone()
         label: c.label.clone()
-        provider_family: c.provider_family
+        provider_family: c.provider_family.clone()
         account_ref: c.account_ref.clone()
         resource_ref: c.resource_ref.clone()
         status: c.status
