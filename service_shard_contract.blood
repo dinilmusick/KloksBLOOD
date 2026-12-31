@@ -1,0 +1,60 @@
+namespace kloks_blood.service_shard_contract
+
+// Shared identity contract only. Domain state remains owned by each service.
+pub const SERVICE_SHARD_CONTRACT_VERSION: str = "service-shard.v1"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ServiceShardKind {
+    Storage
+    Model
+    Conversation
+    ComputeSite
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ServiceShardError {
+    EmptyServiceId
+    EmptyShardId
+    ServiceKindMismatch
+}
+
+@derive(Show, std.Json)
+pub struct ServiceShardRef {
+    pub service_id: str
+    pub shard_id: str
+    pub kind: ServiceShardKind
+}
+
+pub fn ServiceShardRef.new(
+    service_id: str,
+    shard_id: str,
+    kind: ServiceShardKind,
+) -> ServiceShardRef fails { ServiceShardError } {
+    if service_id.trim().is_empty() {
+        fail .EmptyServiceId
+    }
+    if shard_id.trim().is_empty() {
+        fail .EmptyShardId
+    }
+    if service_id == "hydra" && kind != .Storage {
+        fail .ServiceKindMismatch
+    }
+    if service_id == "indra" && kind != .Model {
+        fail .ServiceKindMismatch
+    }
+    if service_id == "agora" && kind != .Conversation {
+        fail .ServiceKindMismatch
+    }
+    if service_id == "karma" && kind != .ComputeSite {
+        fail .ServiceKindMismatch
+    }
+    ServiceShardRef {
+        service_id: service_id.trim().clone()
+        shard_id: shard_id.trim().clone()
+        kind: kind
+    }
+}
+
+pub fn ServiceShardRef.same_identity(left: ServiceShardRef, right: ServiceShardRef) -> bool {
+    left.service_id == right.service_id && left.shard_id == right.shard_id
+}
