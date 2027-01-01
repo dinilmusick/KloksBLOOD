@@ -19,7 +19,7 @@ pub fn TechneService.compose_from_intent<
     now_ms: u64,
 ) -> kloks_blood.techne_intent.WorkflowIntentDraft fails { kloks_blood.techne_contract.TechneError } {
     kloks_blood.techne_intent.WorkflowIntentComposer.compose(
-        composer,
+        mut composer,
         svc,
         caller,
         request,
