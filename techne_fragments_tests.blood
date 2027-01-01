@@ -23,7 +23,11 @@ priv fn mk_node(
     kloks_blood.techne_contract.WorkflowNode {
         node_id: id.clone(), category: cat, kind: "module_adapter",
         operation: op.clone(), config: clone_kv_entries(cfg), input_ports: move ins, output_ports: move outs,
-        target_workflow_id: .None,
+        target_workflow_id: .None, pinned_revision: .None,
+        input_mappings: Vec.new(), output_mappings: Vec.new(),
+        timeout_ms: kloks_blood.techne_contract.TECHNE_DEFAULT_NODE_TIMEOUT_MS,
+        retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default(),
+        requires_confirmation: false, placement_mode: .LocalOnly,
     }
 }
 
@@ -58,17 +62,21 @@ priv fn mk_search_analyse_summarise_run(
     edges.push(mk_edge("e2", "${wf_id}_a", "${wf_id}_m"))
     edges.push(mk_edge("e3", "${wf_id}_m", "${wf_id}_x"))
     let def = kloks_blood.techne_contract.WorkflowDefinition {
+        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
         workflow_id: wf_id.clone(), owner_id: owner.clone(), name: wf_id.clone(),
-        description: "desc", contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
-        revision: 1u64, kind: .Saved, status: .Active,
+        description: "desc", kind: .Saved, scope: .Reusable, status: .Active, revision: 1u64,
+        tags: Vec.new(), inputs: Vec.new(), outputs: Vec.new(),
         nodes: move nodes, edges: move edges,
-        created_at_ms: finished_ms, updated_at_ms: finished_ms,
+        policy: kloks_blood.techne_contract.WorkflowPolicy.default(),
+        created_at_ms: finished_ms, updated_at_ms: finished_ms, expires_at_ms: .None,
     }
     kloks_blood.techne_contract.WorkflowRun {
         run_id: run_id.clone(), workflow_id: wf_id.clone(), workflow_revision: 1u64,
         owner_id: owner.clone(), status: status, definition_snapshot: move def,
-        node_summaries: Vec.new(), started_at_ms: finished_ms, finished_at_ms: .Some(finished_ms),
-        error_message: .None,
+        pinned_children: Vec.new(), inputs: Vec.new(), outputs: Vec.new(),
+        node_summaries: Vec.new(), provenance: Vec.new(), child_run_ids: Vec.new(),
+        parent_run_id: .None, failure_message: .None,
+        started_at_ms: finished_ms, updated_at_ms: finished_ms, finished_at_ms: .Some(finished_ms),
     }
 }
 
