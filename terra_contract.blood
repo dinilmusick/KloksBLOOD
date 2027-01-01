@@ -1,0 +1,159 @@
+namespace kloks_blood.terra_contract
+
+// Canonical TERRA burrow runtime & usage contract for KloksBLOOD.
+// Pure data & validation only (zero effect imports; allowedDirect: gut_blood, krnl_blood).
+pub const TERRA_CONTRACT_VERSION: str = "terra.burrow.v1"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TerraUsageState {
+    Measured
+    Unavailable
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TerraError {
+    EmptyBurrowId
+    EmptyCategory
+    EmptyCapabilityId
+    ActiveExceedsTotal
+    HealthyExceedsTotal
+    UsagePercentOutOfRange
+    BurrowNotFound
+    DuplicateBurrowId
+}
+
+@derive(Show, std.Json)
+pub struct TerraCategoryUsage {
+    pub category: str
+    pub total_shards: u64
+    pub active_shards: u64
+    pub healthy_shards: u64
+}
+
+@derive(Show, std.Json)
+pub struct TerraBurrowUsage {
+    pub total_shards: u64
+    pub active_shards: u64
+    pub connected_accounts: u64
+    pub healthy_shards: u64
+    pub by_category: Vec<TerraCategoryUsage>
+    pub usage_percent: f64
+    pub usage_state: TerraUsageState
+    pub linked_capabilities: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct TerraBurrowRecord {
+    pub burrow_id: str
+    pub name: str
+    pub region: str
+    pub active: bool
+    pub usage: TerraBurrowUsage
+}
+
+pub fn TerraUsageState.as_wire(state: TerraUsageState) -> str {
+    match state {
+        .Measured => "measured",
+        .Unavailable => "unavailable",
+    }
+}
+
+pub fn TerraCategoryUsage.new(
+    category: str,
+    total_shards: u64,
+    active_shards: u64,
+    healthy_shards: u64,
+) -> TerraCategoryUsage fails { TerraError } {
+    if category.trim().is_empty() {
+        fail .EmptyCategory
+    }
+    if active_shards > total_shards {
+        fail .ActiveExceedsTotal
+    }
+    if healthy_shards > total_shards {
+        fail .HealthyExceedsTotal
+    }
+    TerraCategoryUsage {
+        category: category.trim().clone()
+        total_shards: total_shards
+        active_shards: active_shards
+        healthy_shards: healthy_shards
+    }
+}
+
+pub fn TerraBurrowUsage.compute_percent(total_shards: u64, active_shards: u64) -> f64 {
+    if total_shards == 0 {
+        return 0.0
+    }
+    let ratio: f64 = (active_shards as f64) / (total_shards as f64)
+    let pct: f64 = ratio * 100.0
+    if pct > 100.0 {
+        return 100.0
+    }
+    if pct < 0.0 {
+        return 0.0
+    }
+    pct
+}
+
+pub fn TerraBurrowUsage.measured(
+    total_shards: u64,
+    active_shards: u64,
+    connected_accounts: u64,
+    healthy_shards: u64,
+    by_category: Vec<TerraCategoryUsage>,
+    linked_capabilities: Vec<str>,
+) -> TerraBurrowUsage fails { TerraError } {
+    if active_shards > total_shards {
+        fail .ActiveExceedsTotal
+    }
+    if healthy_shards > total_shards {
+        fail .HealthyExceedsTotal
+    }
+    let usage_percent: f64 = TerraBurrowUsage.compute_percent(total_shards, active_shards)
+    TerraBurrowUsage {
+        total_shards: total_shards
+        active_shards: active_shards
+        connected_accounts: connected_accounts
+        healthy_shards: healthy_shards
+        by_category: by_category
+        usage_percent: usage_percent
+        usage_state: .Measured
+        linked_capabilities: linked_capabilities
+    }
+}
+
+pub fn TerraBurrowUsage.unavailable(
+    connected_accounts: u64,
+    linked_capabilities: Vec<str>,
+) -> TerraBurrowUsage {
+    TerraBurrowUsage {
+        total_shards: 0
+        active_shards: 0
+        connected_accounts: connected_accounts
+        healthy_shards: 0
+        by_category: []
+        usage_percent: 0.0
+        usage_state: .Unavailable
+        linked_capabilities: linked_capabilities
+    }
+}
+
+pub fn TerraBurrowRecord.new(
+    burrow_id: str,
+    name: str,
+    region: str,
+    active: bool,
+    usage: TerraBurrowUsage,
+) -> TerraBurrowRecord fails { TerraError } {
+    if burrow_id.trim().is_empty() {
+        fail .EmptyBurrowId
+    }
+    TerraBurrowRecord {
+        burrow_id: burrow_id.trim().clone()
+        name: name.trim().clone()
+        region: region.trim().clone()
+        active: active
+        usage: usage
+    }
+}
