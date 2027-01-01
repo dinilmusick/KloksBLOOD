@@ -116,10 +116,10 @@ pub fn TerraBurrowUsage.measured(
         active_shards: active_shards
         connected_accounts: connected_accounts
         healthy_shards: healthy_shards
-        by_category: by_category
+        by_category: by_category.clone()
         usage_percent: usage_percent
         usage_state: .Measured
-        linked_capabilities: linked_capabilities
+        linked_capabilities: linked_capabilities.clone()
     }
 }
 
@@ -135,7 +135,7 @@ pub fn TerraBurrowUsage.unavailable(
         by_category: []
         usage_percent: 0.0
         usage_state: .Unavailable
-        linked_capabilities: linked_capabilities
+        linked_capabilities: linked_capabilities.clone()
     }
 }
 
@@ -154,6 +154,6 @@ pub fn TerraBurrowRecord.new(
         name: name.trim().clone()
         r#region: r#region.trim().clone()
         active: active
-        usage: usage
+        usage: usage.clone()
     }
 }
