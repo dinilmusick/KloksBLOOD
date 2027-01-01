@@ -156,7 +156,11 @@ pub fn instantiate_fragment_into_workflow(
             node_id: "frag_n${i}", category: tn.category, kind: tn.kind.clone(),
             operation: tn.operation.clone(), config: sanitize_behavior_config(tn.behavior_config),
             input_ports: clone_port_specs(tn.input_ports), output_ports: clone_port_specs(tn.output_ports),
-            target_workflow_id: .None,
+            target_workflow_id: .None, pinned_revision: .None,
+            input_mappings: Vec.new(), output_mappings: Vec.new(),
+            timeout_ms: kloks_blood.techne_contract.TECHNE_DEFAULT_NODE_TIMEOUT_MS,
+            retry_policy: kloks_blood.techne_contract.NodeRetryPolicy.default(),
+            requires_confirmation: false, placement_mode: .LocalOnly,
         })
     }
     let edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
@@ -169,12 +173,17 @@ pub fn instantiate_fragment_into_workflow(
         })
     }
     let def = kloks_blood.techne_contract.WorkflowDefinition {
+        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
         workflow_id: workflow_id.clone(), owner_id: owner_id.clone(), name: workflow_name.clone(),
         description: frag.metadata.description.clone(),
-        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
-        revision: 1u64, kind: kloks_blood.techne_contract.WorkflowKind.Saved,
-        status: kloks_blood.techne_contract.WorkflowStatus.Active,
-        nodes: move nodes, edges: move edges, created_at_ms: now_ms, updated_at_ms: now_ms,
+        kind: kloks_blood.techne_contract.WorkflowKind.Saved,
+        scope: kloks_blood.techne_contract.WorkflowScopeKind.Reusable,
+        status: kloks_blood.techne_contract.WorkflowStatus.Active, revision: 1u64,
+        tags: Vec.new(), inputs: clone_port_specs(frag.template.external_inputs),
+        outputs: clone_port_specs(frag.template.external_outputs),
+        nodes: move nodes, edges: move edges,
+        policy: kloks_blood.techne_contract.WorkflowPolicy.default(),
+        created_at_ms: now_ms, updated_at_ms: now_ms, expires_at_ms: .None,
     }
     let val = kloks_blood.techne_graph.validate_workflow_definition(def)
     if !val.valid {
