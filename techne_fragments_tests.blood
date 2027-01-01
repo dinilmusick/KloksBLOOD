@@ -6,7 +6,7 @@ namespace kloks_blood.techne_fragments
 
 priv fn mk_port(name: str, vt: kloks_blood.techne_contract.PortValueType) -> kloks_blood.techne_contract.TypedPortSpec {
     kloks_blood.techne_contract.TypedPortSpec {
-        name: name, value_type: vt, required: true, default_value: .None
+        name: name.clone(), value_type: vt, required: true, default_value: .None
     }
 }
 
@@ -17,20 +17,20 @@ priv fn mk_node(
     cfg: Vec<kloks_blood.techne_contract.KeyValueEntry>,
 ) -> kloks_blood.techne_contract.WorkflowNode {
     let ins: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
-    ins.push(mk_port("in", .Json))
+    ins.push(mk_port("in", .Any))
     let outs: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
-    outs.push(mk_port("out", .Json))
+    outs.push(mk_port("out", .Any))
     kloks_blood.techne_contract.WorkflowNode {
-        node_id: id, label: id.clone(), category: cat, kind: "module_adapter",
-        operation: op, config: move cfg, input_ports: move ins, output_ports: move outs,
+        node_id: id.clone(), category: cat, kind: "module_adapter",
+        operation: op.clone(), config: clone_kv_entries(cfg), input_ports: move ins, output_ports: move outs,
     }
 }
 
 priv fn mk_edge(id: str, s: str, t: str) -> kloks_blood.techne_contract.WorkflowEdge {
     kloks_blood.techne_contract.WorkflowEdge {
-        edge_id: id, source_node: s, source_port: "out",
-        target_node: t, target_port: "in", target_field: "payload",
-        merge_strategy: .LastWriteWins,
+        edge_id: id.clone(), source_node: s.clone(), source_port: "out",
+        target_node: t.clone(), target_port: "in", target_field: "payload",
+        merge_strategy: .MergeLastWins,
     }
 }
 
@@ -48,7 +48,7 @@ priv fn mk_search_analyse_summarise_run(
     c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "query", value: "runtime-${run_id}" })
     c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "api_key", value: secret_val })
     let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
-    nodes.push(mk_node("${wf_id}_s", .Neura, "search", move c1))
+    nodes.push(mk_node("${wf_id}_s", .Neura, "search", c1))
     nodes.push(mk_node("${wf_id}_a", .Neura, "analyse", Vec.new()))
     nodes.push(mk_node("${wf_id}_m", .Neura, "summarise", Vec.new()))
     nodes.push(mk_node("${wf_id}_x", .Agora, extra_op, Vec.new()))
@@ -58,14 +58,15 @@ priv fn mk_search_analyse_summarise_run(
     edges.push(mk_edge("e3", "${wf_id}_m", "${wf_id}_x"))
     let def = kloks_blood.techne_contract.WorkflowDefinition {
         workflow_id: wf_id.clone(), owner_id: owner.clone(), name: wf_id.clone(),
-        description: "desc", revision: 1u64, status: .Active,
+        description: "desc", contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
+        revision: 1u64, status: .Active,
         nodes: move nodes, edges: move edges,
         created_at_ms: finished_ms, updated_at_ms: finished_ms,
     }
     kloks_blood.techne_contract.WorkflowRun {
-        run_id: run_id, workflow_id: wf_id, workflow_revision: 1u64,
-        owner_id: owner, status: status, definition_snapshot: move def,
-        node_summaries: Vec.new(), started_at_ms: finished_ms, finished_at_ms: finished_ms,
+        run_id: run_id.clone(), workflow_id: wf_id.clone(), workflow_revision: 1u64,
+        owner_id: owner.clone(), status: status, definition_snapshot: move def,
+        node_summaries: Vec.new(), started_at_ms: finished_ms, finished_at_ms: .Some(finished_ms),
         error_message: .None,
     }
 }
@@ -107,7 +108,7 @@ test "mines Search->Analyse->Summarise across 3 workflows and strips secrets" {
     runs.push(mk_search_analyse_summarise_run("r_other", "wf5", "owner_b", "send_email", now - 1500u64, .Completed, "sk-other"))
 
     let cfg = FragmentMiningConfig.default()
-    let mined = mine_recurring_fragments(move runs, now, cfg)
+    let mined = mine_recurring_fragments(runs, now, cfg)
     assert mined.len() >= 1u64
     let found_3node = false
     for i in 0..mined.len() {
@@ -136,23 +137,23 @@ test "Indra enrichment preserves canonical signature and enforces owner isolatio
     let runs: Vec<kloks_blood.techne_contract.WorkflowRun> = Vec.new()
     runs.push(mk_search_analyse_summarise_run("r1", "wf1", "owner_a", "send_email", now - 1000u64, .Completed, "sk-1"))
     runs.push(mk_search_analyse_summarise_run("r2", "wf2", "owner_a", "post_chat", now - 2000u64, .Completed, "sk-2"))
-    let mined = mine_recurring_fragments(move runs, now, FragmentMiningConfig.default())
+    let mined = mine_recurring_fragments(runs, now, FragmentMiningConfig.default())
     assert mined.len() >= 1u64
     let orig_sig = mined[0].canonical_signature.clone()
     let enricher = MockIndraEnricher {}
-    let enriched = enrich_fragment_with_indra(mut enricher, clone_fragment(mined[0]))?
+    let enriched = enrich_fragment_with_indra(mut enricher, mined[0])?
     assert enriched.canonical_signature == orig_sig
     assert enriched.metadata.enriched_by_indra == true
     assert enriched.metadata.name == "Search, Analyse, and Summarise Pipeline"
 
     let store = InMemoryWorkflowFragmentStore.new()
-    store = upsert_fragment(move store, clone_fragment(enriched))
+    upsert_fragment(mut store, enriched)
     let owner_a_hits = search_fragments(store, "owner_a", "research", false)
     let owner_b_hits = search_fragments(store, "owner_b", "research", false)
     assert owner_a_hits.len() == 1u64
     assert owner_b_hits.len() == 0u64
 
-    let wf = instantiate_fragment_into_workflow(clone_fragment(enriched), "owner_a", "wf_inst_1", "Instantiated", now)?
+    let wf = instantiate_fragment_into_workflow(enriched, "owner_a", "wf_inst_1", "Instantiated", now)?
     assert wf.owner_id == "owner_a"
     assert wf.nodes.len() == enriched.template.nodes.len()
 }
