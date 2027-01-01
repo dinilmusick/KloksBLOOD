@@ -1,0 +1,57 @@
+namespace kloks_blood.remote_downloads_tests
+
+// Contract tests for kloks_blood.remote_downloads xcompat with FloksTS.
+
+pub fn test_canonical_releases_valid() -> bool {
+    let releases = kloks_blood.remote_downloads.canonical_releases();
+    if releases.len() != 5usize {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < releases.len() {
+        let ok = try {
+            kloks_blood.remote_downloads.validate_release_asset(releases[i]);
+            true
+        } with {
+            DownloadContractError => false
+        };
+        if !ok {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    true
+}
+
+pub fn test_rejects_empty_version() -> bool {
+    let mut asset = kloks_blood.remote_downloads.canonical_android_release();
+    asset.version = "";
+    try {
+        kloks_blood.remote_downloads.validate_release_asset(asset);
+        false
+    } with {
+        DownloadContractError => true
+    }
+}
+
+pub fn test_rejects_non_https_url() -> bool {
+    let mut asset = kloks_blood.remote_downloads.canonical_ios_release();
+    asset.download_url = "http://example.com/app.ipa";
+    try {
+        kloks_blood.remote_downloads.validate_release_asset(asset);
+        false
+    } with {
+        DownloadContractError => true
+    }
+}
+
+pub fn test_rejects_bad_sha256_len() -> bool {
+    let mut asset = kloks_blood.remote_downloads.canonical_linux_release();
+    asset.sha256 = "deadbeef";
+    try {
+        kloks_blood.remote_downloads.validate_release_asset(asset);
+        false
+    } with {
+        DownloadContractError => true
+    }
+}
