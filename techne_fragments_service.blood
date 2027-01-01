@@ -1,11 +1,8 @@
 namespace kloks_blood.techne_fragments
 
-// Owner-Isolated Fragment Store, Indra Metadata Enrichment, Compatibility Check,
-// and Instantiation into Ordinary Techne WorkflowDefinitions.
+// Owner-Isolated Fragment Store, Indra Metadata Enrichment, Search & Instantiation.
 
-pub struct InMemoryWorkflowFragmentStore {
-    pub fragments: Vec<WorkflowFragment>
-}
+pub struct InMemoryWorkflowFragmentStore { pub fragments: Vec<WorkflowFragment> }
 
 pub fn InMemoryWorkflowFragmentStore.new() -> InMemoryWorkflowFragmentStore {
     InMemoryWorkflowFragmentStore { fragments: Vec.new() }
@@ -23,26 +20,21 @@ pub fn clone_normalized_subgraph(sg: NormalizedSubgraph) -> NormalizedSubgraph {
         let n = sg.nodes[i]
         nodes.push(NormalizedNodeLabel {
             category: n.category, kind: n.kind.clone(), operation: n.operation.clone(),
-            adapter_version: n.adapter_version,
-            behavior_config: clone_kv_entries(n.behavior_config),
-            input_ports: clone_port_specs(n.input_ports),
-            output_ports: clone_port_specs(n.output_ports),
+            adapter_version: n.adapter_version, behavior_config: clone_kv_entries(n.behavior_config),
+            input_ports: clone_port_specs(n.input_ports), output_ports: clone_port_specs(n.output_ports),
         })
     }
     let edges: Vec<NormalizedEdgeLabel> = Vec.new()
     for i in 0..sg.edges.len() {
         let e = sg.edges[i]
         edges.push(NormalizedEdgeLabel {
-            source_index: e.source_index, target_index: e.target_index,
-            source_port: e.source_port.clone(), target_port: e.target_port.clone(),
-            target_field: e.target_field.clone(), merge_strategy: e.merge_strategy,
+            source_index: e.source_index, target_index: e.target_index, source_port: e.source_port.clone(),
+            target_port: e.target_port.clone(), target_field: e.target_field.clone(), merge_strategy: e.merge_strategy,
         })
     }
     NormalizedSubgraph {
-        nodes: move nodes, edges: move edges,
-        canonical_signature: sg.canonical_signature.clone(),
-        external_inputs: clone_port_specs(sg.external_inputs),
-        external_outputs: clone_port_specs(sg.external_outputs),
+        nodes: move nodes, edges: move edges, canonical_signature: sg.canonical_signature.clone(),
+        external_inputs: clone_port_specs(sg.external_inputs), external_outputs: clone_port_specs(sg.external_outputs),
         required_adapters: clone_str_vec(sg.required_adapters),
     }
 }
@@ -54,36 +46,26 @@ pub fn clone_fragment(f: WorkflowFragment) -> WorkflowFragment {
         lifecycle: f.lifecycle, template: clone_normalized_subgraph(f.template),
         metadata: FragmentMetadata {
             name: f.metadata.name.clone(), description: f.metadata.description.clone(),
-            intent_classes: clone_str_vec(f.metadata.intent_classes),
-            tags: clone_str_vec(f.metadata.tags), synonyms: clone_str_vec(f.metadata.synonyms),
-            enriched_by_indra: f.metadata.enriched_by_indra,
+            intent_classes: clone_str_vec(f.metadata.intent_classes), tags: clone_str_vec(f.metadata.tags),
+            synonyms: clone_str_vec(f.metadata.synonyms), enriched_by_indra: f.metadata.enriched_by_indra,
             enrichment_provider_id: f.metadata.enrichment_provider_id.clone(),
         },
         stats: FragmentStats {
-            distinct_run_support: f.stats.distinct_run_support,
-            eligible_run_count: f.stats.eligible_run_count,
-            support_ratio: f.stats.support_ratio,
-            distinct_workflows: f.stats.distinct_workflows,
+            distinct_run_support: f.stats.distinct_run_support, eligible_run_count: f.stats.eligible_run_count,
+            support_ratio: f.stats.support_ratio, distinct_workflows: f.stats.distinct_workflows,
             succeeded_count: f.stats.succeeded_count, failed_count: f.stats.failed_count,
             blocked_count: f.stats.blocked_count, partial_count: f.stats.partial_count,
-            success_ratio: f.stats.success_ratio,
-            recency_weighted_support: f.stats.recency_weighted_support,
+            success_ratio: f.stats.success_ratio, recency_weighted_support: f.stats.recency_weighted_support,
             last_observed_ms: f.stats.last_observed_ms, rank_score: f.stats.rank_score,
-            source_run_ids: clone_str_vec(f.stats.source_run_ids),
-            source_workflow_ids: clone_str_vec(f.stats.source_workflow_ids),
+            source_run_ids: clone_str_vec(f.stats.source_run_ids), source_workflow_ids: clone_str_vec(f.stats.source_workflow_ids),
         },
-        allow_shared_template: f.allow_shared_template,
-        created_at_ms: f.created_at_ms, updated_at_ms: f.updated_at_ms,
+        allow_shared_template: f.allow_shared_template, created_at_ms: f.created_at_ms, updated_at_ms: f.updated_at_ms,
     }
 }
 
-pub fn upsert_fragment(
-    mut store: InMemoryWorkflowFragmentStore,
-    frag: WorkflowFragment,
-) -> InMemoryWorkflowFragmentStore {
+pub fn upsert_fragment(mut store: InMemoryWorkflowFragmentStore, frag: WorkflowFragment) -> InMemoryWorkflowFragmentStore {
     for i in 0..store.fragments.len() {
-        if store.fragments[i].owner_id == frag.owner_id
-            && store.fragments[i].canonical_signature == frag.canonical_signature {
+        if store.fragments[i].owner_id == frag.owner_id && store.fragments[i].canonical_signature == frag.canonical_signature {
             let next_rev = store.fragments[i].revision + 1u64
             let updated = clone_fragment(frag)
             updated.revision = next_rev
@@ -95,20 +77,12 @@ pub fn upsert_fragment(
     move store
 }
 
-pub fn mark_stale_fragments(
-    mut store: InMemoryWorkflowFragmentStore,
-    owner_id: str,
-    active_signatures: Vec<str>,
-    now_ms: u64,
-) -> InMemoryWorkflowFragmentStore {
+pub fn mark_stale_fragments(mut store: InMemoryWorkflowFragmentStore, owner_id: str, active_sigs: Vec<str>, now_ms: u64) -> InMemoryWorkflowFragmentStore {
     for i in 0..store.fragments.len() {
         if store.fragments[i].owner_id != owner_id { continue }
         let still_active = false
-        for j in 0..active_signatures.len() {
-            if store.fragments[i].canonical_signature == active_signatures[j] {
-                still_active = true
-                break
-            }
+        for j in 0..active_sigs.len() {
+            if store.fragments[i].canonical_signature == active_sigs[j] { still_active = true; break }
         }
         if !still_active && store.fragments[i].lifecycle == .Active {
             store.fragments[i].lifecycle = .Stale
@@ -122,64 +96,42 @@ pub fn enrich_fragment_with_indra<E: FragmentIndraEnricher>(
     mut enricher: E,
     mut frag: WorkflowFragment,
 ) -> WorkflowFragment fails { kloks_blood.techne_contract.TechneError } {
-    let orig_sig = frag.canonical_signature.clone()
-    let orig_id = frag.fragment_id.clone()
+    let orig_sig = frag.canonical_signature.clone(); let orig_id = frag.fragment_id.clone()
     let raw_meta = enricher.enrich_metadata(
-        frag.owner_id.clone(),
-        clone_normalized_subgraph(frag.template),
+        frag.owner_id.clone(), clone_normalized_subgraph(frag.template),
         FragmentStats {
-            distinct_run_support: frag.stats.distinct_run_support,
-            eligible_run_count: frag.stats.eligible_run_count,
-            support_ratio: frag.stats.support_ratio,
-            distinct_workflows: frag.stats.distinct_workflows,
+            distinct_run_support: frag.stats.distinct_run_support, eligible_run_count: frag.stats.eligible_run_count,
+            support_ratio: frag.stats.support_ratio, distinct_workflows: frag.stats.distinct_workflows,
             succeeded_count: frag.stats.succeeded_count, failed_count: frag.stats.failed_count,
             blocked_count: frag.stats.blocked_count, partial_count: frag.stats.partial_count,
-            success_ratio: frag.stats.success_ratio,
-            recency_weighted_support: frag.stats.recency_weighted_support,
+            success_ratio: frag.stats.success_ratio, recency_weighted_support: frag.stats.recency_weighted_support,
             last_observed_ms: frag.stats.last_observed_ms, rank_score: frag.stats.rank_score,
             source_run_ids: Vec.new(), source_workflow_ids: Vec.new(),
         },
     )?
-    // Indra enriches metadata ONLY; canonical_signature & fragment_id remain immutable.
     frag.metadata = FragmentMetadata {
         name: kloks_blood.techne_contract.redact_techne_text(raw_meta.name),
         description: kloks_blood.techne_contract.redact_techne_text(raw_meta.description),
-        intent_classes: move raw_meta.intent_classes,
-        tags: move raw_meta.tags,
-        synonyms: move raw_meta.synonyms,
-        enriched_by_indra: raw_meta.enriched_by_indra,
-        enrichment_provider_id: raw_meta.enrichment_provider_id.clone(),
+        intent_classes: move raw_meta.intent_classes, tags: move raw_meta.tags, synonyms: move raw_meta.synonyms,
+        enriched_by_indra: raw_meta.enriched_by_indra, enrichment_provider_id: raw_meta.enrichment_provider_id.clone(),
     }
-    frag.canonical_signature = orig_sig
-    frag.fragment_id = orig_id
+    frag.canonical_signature = orig_sig; frag.fragment_id = orig_id
     move frag
 }
 
-pub fn search_fragments(
-    store: InMemoryWorkflowFragmentStore,
-    owner_id: str,
-    query: str,
-    include_stale: bool,
-) -> Vec<WorkflowFragment> {
-    let q = query.trim().lower()
-    let out: Vec<WorkflowFragment> = Vec.new()
+pub fn search_fragments(store: InMemoryWorkflowFragmentStore, owner_id: str, query: str, include_stale: bool) -> Vec<WorkflowFragment> {
+    let q = query.trim().lower(); let out: Vec<WorkflowFragment> = Vec.new()
     for i in 0..store.fragments.len() {
         let f = store.fragments[i]
         if f.owner_id != owner_id && !f.allow_shared_template { continue }
         if !include_stale && f.lifecycle != .Active { continue }
-        let matched = q.len() == 0u64
-            || f.metadata.name.lower().contains(q)
-            || f.metadata.description.lower().contains(q)
-            || f.canonical_signature.lower().contains(q)
+        let matched = q.len() == 0u64 || f.metadata.name.lower().contains(q)
+            || f.metadata.description.lower().contains(q) || f.canonical_signature.lower().contains(q)
         if !matched {
-            for t in 0..f.metadata.tags.len() {
-                if f.metadata.tags[t].lower().contains(q) { matched = true; break }
-            }
+            for t in 0..f.metadata.tags.len() { if f.metadata.tags[t].lower().contains(q) { matched = true; break } }
         }
         if !matched {
-            for n in 0..f.template.nodes.len() {
-                if f.template.nodes[n].operation.lower().contains(q) { matched = true; break }
-            }
+            for n in 0..f.template.nodes.len() { if f.template.nodes[n].operation.lower().contains(q) { matched = true; break } }
         }
         if matched { out.push(clone_fragment(f)) }
     }
@@ -187,11 +139,7 @@ pub fn search_fragments(
 }
 
 pub fn instantiate_fragment_into_workflow(
-    frag: WorkflowFragment,
-    owner_id: str,
-    workflow_id: str,
-    workflow_name: str,
-    now_ms: u64,
+    frag: WorkflowFragment, owner_id: str, workflow_id: str, workflow_name: str, now_ms: u64,
 ) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
     if frag.owner_id != owner_id && !frag.allow_shared_template {
         fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "fragment is not accessible to owner", false)
@@ -206,29 +154,24 @@ pub fn instantiate_fragment_into_workflow(
             fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "fragment adapter contract version drift", false)
         }
         nodes.push(kloks_blood.techne_contract.WorkflowNode {
-            node_id: "frag_n${i}", label: tn.operation.clone(),
-            category: tn.category, kind: tn.kind.clone(), operation: tn.operation.clone(),
-            config: sanitize_behavior_config(tn.behavior_config),
-            input_ports: clone_port_specs(tn.input_ports),
-            output_ports: clone_port_specs(tn.output_ports),
+            node_id: "frag_n${i}", label: tn.operation.clone(), category: tn.category, kind: tn.kind.clone(),
+            operation: tn.operation.clone(), config: sanitize_behavior_config(tn.behavior_config),
+            input_ports: clone_port_specs(tn.input_ports), output_ports: clone_port_specs(tn.output_ports),
         })
     }
     let edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
     for i in 0..frag.template.edges.len() {
         let te = frag.template.edges[i]
         edges.push(kloks_blood.techne_contract.WorkflowEdge {
-            edge_id: "frag_e${i}",
-            source_node: "frag_n${te.source_index}", source_port: te.source_port.clone(),
+            edge_id: "frag_e${i}", source_node: "frag_n${te.source_index}", source_port: te.source_port.clone(),
             target_node: "frag_n${te.target_index}", target_port: te.target_port.clone(),
             target_field: te.target_field.clone(), merge_strategy: te.merge_strategy,
         })
     }
     let def = kloks_blood.techne_contract.WorkflowDefinition {
-        workflow_id: workflow_id, owner_id: owner_id, name: workflow_name,
-        description: frag.metadata.description.clone(), revision: 1u64,
-        status: kloks_blood.techne_contract.WorkflowStatus.Active,
-        nodes: move nodes, edges: move edges,
-        created_at_ms: now_ms, updated_at_ms: now_ms,
+        workflow_id: workflow_id, owner_id: owner_id, name: workflow_name, description: frag.metadata.description.clone(),
+        revision: 1u64, status: kloks_blood.techne_contract.WorkflowStatus.Active,
+        nodes: move nodes, edges: move edges, created_at_ms: now_ms, updated_at_ms: now_ms,
     }
     let val = kloks_blood.techne_graph.validate_workflow_definition(def)
     if !val.valid {
