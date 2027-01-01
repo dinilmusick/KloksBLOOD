@@ -7,7 +7,7 @@ priv fn find_key_block(body: str, key: str) -> Option<str> {
     let needle = "\"${key}\":"
     let idx_opt: Option<u64> = try body.find(needle)
     match idx_opt {
-        .Some(pos) => .Some(body[pos + needle.len()..body.len()])
+        .Some(pos) => .Some(body[pos + needle.len()..body.len()].clone())
         .None => .None
     }
 }
