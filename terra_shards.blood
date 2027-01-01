@@ -17,7 +17,7 @@ pub fn TerraShardIdentity.new(
     shard_id: str,
     category: str,
     healthy: bool,
-) -> TerraShardIdentity fails { TerraError } {
+) -> TerraShardIdentity fails { kloks_blood.terra_contract.TerraError } {
     if shard_id.trim().is_empty() {
         fail .EmptyBurrowId
     }
