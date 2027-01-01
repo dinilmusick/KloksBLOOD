@@ -1,6 +1,5 @@
 namespace kloks_blood.tests.auth_routing_service
 
-use kloks_blood.auth_routing_service
 
 pub fn run_auth_routing_service_tests() -> bool {
     let empty_res = kloks_blood.auth_routing_service.handle_passkey_login("", true, "secret", false)
