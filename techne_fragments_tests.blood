@@ -51,7 +51,7 @@ priv fn mk_search_analyse_summarise_run(
     let c1: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
     c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "mode", value: "semantic" })
     c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "query", value: "runtime-${run_id}" })
-    c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "api_key", value: secret_val })
+    c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "api_key", value: secret_val.clone() })
     let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
     nodes.push(mk_node("${wf_id}_s", .Neura, "search", c1))
     nodes.push(mk_node("${wf_id}_a", .Neura, "analyse", Vec.new()))
