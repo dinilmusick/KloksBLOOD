@@ -100,7 +100,7 @@ pub fn NeuraBrainRecord.new(
         description: description.trim().clone()
         kind: kind
         status: .Active
-        domain_tags: domain_tags
+        domain_tags: domain_tags.clone()
         node_count: 0
         edge_count: 0
         mounted_brain_count: 0
