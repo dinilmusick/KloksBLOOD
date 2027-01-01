@@ -4,7 +4,7 @@ namespace kloks_blood.remote_downloads_tests
 
 pub fn test_canonical_releases_valid() -> bool {
     let releases = kloks_blood.remote_downloads.canonical_releases();
-    if releases.len() != 5usize {
+    if releases.len() != 5 {
         return false;
     }
     let mut i = 0usize;
