@@ -56,11 +56,16 @@ pub fn build_cloud_inference_payload(
     }
     match provider.kind {
         .CloudGoogleGemini => {
+            let sys_part = if !sys_text.is_empty() {
+                "\"systemInstruction\":{\"parts\":[{\"text\":\"${sys_text}\"}]},"
+            } else {
+                ""
+            }
             let schema_part = match schema_opt {
                 .Some(sc) => ",\"responseMimeType\":\"application/json\",\"responseSchema\":${sc.to_json_schema_string()}"
                 .None => ""
             }
-            "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${prompt_esc}\"}]}],\"generationConfig\":{\"maxOutputTokens\":${req.max_tokens}${schema_part}}}"
+            "{${sys_part}\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${prompt_esc}\"}]}],\"generationConfig\":{\"maxOutputTokens\":${req.max_tokens}${schema_part}}}"
         }
         .CloudAnthropic => {
             let schema_note = match schema_opt {
