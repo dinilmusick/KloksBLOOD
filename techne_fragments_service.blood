@@ -63,21 +63,20 @@ pub fn clone_fragment(f: WorkflowFragment) -> WorkflowFragment {
     }
 }
 
-pub fn upsert_fragment(mut store: InMemoryWorkflowFragmentStore, frag: WorkflowFragment) -> InMemoryWorkflowFragmentStore {
+pub fn upsert_fragment(mut store: InMemoryWorkflowFragmentStore, frag: WorkflowFragment) -> () {
     for i in 0..store.fragments.len() {
         if store.fragments[i].owner_id == frag.owner_id && store.fragments[i].canonical_signature == frag.canonical_signature {
             let next_rev = store.fragments[i].revision + 1u64
             let updated = clone_fragment(frag)
             updated.revision = next_rev
             store.fragments[i] = move updated
-            return move store
+            return
         }
     }
-    store.fragments.push(move frag)
-    move store
+    store.fragments.push(clone_fragment(frag))
 }
 
-pub fn mark_stale_fragments(mut store: InMemoryWorkflowFragmentStore, owner_id: str, active_sigs: Vec<str>, now_ms: u64) -> InMemoryWorkflowFragmentStore {
+pub fn mark_stale_fragments(mut store: InMemoryWorkflowFragmentStore, owner_id: str, active_sigs: Vec<str>, now_ms: u64) -> () {
     for i in 0..store.fragments.len() {
         if store.fragments[i].owner_id != owner_id { continue }
         let still_active = false
@@ -89,34 +88,34 @@ pub fn mark_stale_fragments(mut store: InMemoryWorkflowFragmentStore, owner_id: 
             store.fragments[i].updated_at_ms = now_ms
         }
     }
-    move store
 }
 
 pub fn enrich_fragment_with_indra<E: FragmentIndraEnricher>(
     mut enricher: E,
-    mut frag: WorkflowFragment,
+    frag: WorkflowFragment,
 ) -> WorkflowFragment fails { kloks_blood.techne_contract.TechneError } {
-    let orig_sig = frag.canonical_signature.clone(); let orig_id = frag.fragment_id.clone()
+    let out = clone_fragment(frag)
+    let orig_sig = out.canonical_signature.clone(); let orig_id = out.fragment_id.clone()
     let raw_meta = enricher.enrich_metadata(
-        frag.owner_id.clone(), clone_normalized_subgraph(frag.template),
+        out.owner_id.clone(), clone_normalized_subgraph(out.template),
         FragmentStats {
-            distinct_run_support: frag.stats.distinct_run_support, eligible_run_count: frag.stats.eligible_run_count,
-            support_ratio: frag.stats.support_ratio, distinct_workflows: frag.stats.distinct_workflows,
-            succeeded_count: frag.stats.succeeded_count, failed_count: frag.stats.failed_count,
-            blocked_count: frag.stats.blocked_count, partial_count: frag.stats.partial_count,
-            success_ratio: frag.stats.success_ratio, recency_weighted_support: frag.stats.recency_weighted_support,
-            last_observed_ms: frag.stats.last_observed_ms, rank_score: frag.stats.rank_score,
+            distinct_run_support: out.stats.distinct_run_support, eligible_run_count: out.stats.eligible_run_count,
+            support_ratio: out.stats.support_ratio, distinct_workflows: out.stats.distinct_workflows,
+            succeeded_count: out.stats.succeeded_count, failed_count: out.stats.failed_count,
+            blocked_count: out.stats.blocked_count, partial_count: out.stats.partial_count,
+            success_ratio: out.stats.success_ratio, recency_weighted_support: out.stats.recency_weighted_support,
+            last_observed_ms: out.stats.last_observed_ms, rank_score: out.stats.rank_score,
             source_run_ids: Vec.new(), source_workflow_ids: Vec.new(),
         },
     )?
-    frag.metadata = FragmentMetadata {
+    out.metadata = FragmentMetadata {
         name: kloks_blood.techne_contract.redact_techne_text(raw_meta.name),
         description: kloks_blood.techne_contract.redact_techne_text(raw_meta.description),
         intent_classes: move raw_meta.intent_classes, tags: move raw_meta.tags, synonyms: move raw_meta.synonyms,
         enriched_by_indra: raw_meta.enriched_by_indra, enrichment_provider_id: raw_meta.enrichment_provider_id.clone(),
     }
-    frag.canonical_signature = orig_sig; frag.fragment_id = orig_id
-    move frag
+    out.canonical_signature = orig_sig; out.fragment_id = orig_id
+    move out
 }
 
 pub fn search_fragments(store: InMemoryWorkflowFragmentStore, owner_id: str, query: str, include_stale: bool) -> Vec<WorkflowFragment> {
@@ -154,7 +153,7 @@ pub fn instantiate_fragment_into_workflow(
             fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "fragment adapter contract version drift", false)
         }
         nodes.push(kloks_blood.techne_contract.WorkflowNode {
-            node_id: "frag_n${i}", label: tn.operation.clone(), category: tn.category, kind: tn.kind.clone(),
+            node_id: "frag_n${i}", category: tn.category, kind: tn.kind.clone(),
             operation: tn.operation.clone(), config: sanitize_behavior_config(tn.behavior_config),
             input_ports: clone_port_specs(tn.input_ports), output_ports: clone_port_specs(tn.output_ports),
         })
@@ -169,7 +168,9 @@ pub fn instantiate_fragment_into_workflow(
         })
     }
     let def = kloks_blood.techne_contract.WorkflowDefinition {
-        workflow_id: workflow_id, owner_id: owner_id, name: workflow_name, description: frag.metadata.description.clone(),
+        workflow_id: workflow_id.clone(), owner_id: owner_id.clone(), name: workflow_name.clone(),
+        description: frag.metadata.description.clone(),
+        contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
         revision: 1u64, status: kloks_blood.techne_contract.WorkflowStatus.Active,
         nodes: move nodes, edges: move edges, created_at_ms: now_ms, updated_at_ms: now_ms,
     }
