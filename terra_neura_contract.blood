@@ -1,0 +1,146 @@
+// Canonical TERRA & NEURA API contract types and pure normalizers for KloksBLOOD.
+// Mirrors @ultrst-armada/kloks 3.0.40 packages/contracts/src/terraNeuraContracts.ts.
+
+module kloks_blood::terra_neura_contract {
+
+    // Canonical usageState values: "measured" | "unavailable"
+    public struct TerraBurrowUsage {
+        public active_shards: i64,
+        public total_shards: i64,
+        public requests_last_24h: i64,
+        public memory_mb: i64,
+        public storage_mb: i64,
+        public usage_state: string,
+    }
+
+    public struct TerraOverviewSummary {
+        public total_burrows: i64,
+        public active_burrows: i64,
+        public total_shards: i64,
+        public active_shards: i64,
+        public usage_state: string,
+    }
+
+    public struct TerraLinkedCapability {
+        public id: string,
+        public slug: string,
+        public name: string,
+        public endpoint_path: string,
+        public endpoint_method: string,
+    }
+
+    public struct NeuraBrainSummary {
+        public id: string,
+        public name: string,
+        public kind: string,
+        public scope_key: string,
+        public description: string,
+        public node_count: i64,
+        public edge_count: i64,
+    }
+
+    public struct IntelligenceRefreshResult {
+        public ok: bool,
+        public models_seen: i64,
+        public providers_probed: i64,
+        public error_count: i64,
+    }
+
+    // Pure calculation guaranteeing non-negative shard metrics and explicit usage_state.
+    public fn default_burrow_usage() -> TerraBurrowUsage {
+        return TerraBurrowUsage {
+            active_shards: 0,
+            total_shards: 0,
+            requests_last_24h: 0,
+            memory_mb: 0,
+            storage_mb: 0,
+            usage_state: "unavailable",
+        };
+    }
+
+    public fn calculate_burrow_usage(
+        active_shards: i64,
+        total_shards: i64,
+        requests_last_24h: i64,
+        memory_mb: i64,
+        storage_mb: i64,
+        measured: bool
+    ) -> TerraBurrowUsage {
+        let safe_active = if active_shards < 0 { 0 } else { active_shards };
+        let safe_total = if total_shards < safe_active { safe_active } else { total_shards };
+        let safe_reqs = if requests_last_24h < 0 { 0 } else { requests_last_24h };
+        let safe_mem = if memory_mb < 0 { 0 } else { memory_mb };
+        let safe_storage = if storage_mb < 0 { 0 } else { storage_mb };
+        let state = if measured { "measured" } else { "unavailable" };
+
+        return TerraBurrowUsage {
+            active_shards: safe_active,
+            total_shards: safe_total,
+            requests_last_24h: safe_reqs,
+            memory_mb: safe_mem,
+            storage_mb: safe_storage,
+            usage_state: state,
+        };
+    }
+
+    public fn normalize_terra_summary(
+        total_burrows: i64,
+        active_burrows: i64,
+        total_shards: i64,
+        active_shards: i64,
+        has_measured_usage: bool
+    ) -> TerraOverviewSummary {
+        let safe_total_b = if total_burrows < 0 { 0 } else { total_burrows };
+        let safe_active_b = if active_burrows < 0 { 0 } else { active_burrows };
+        let safe_active_s = if active_shards < 0 { 0 } else { active_shards };
+        let safe_total_s = if total_shards < safe_active_s { safe_active_s } else { total_shards };
+        let state = if has_measured_usage { "measured" } else { "unavailable" };
+
+        return TerraOverviewSummary {
+            total_burrows: safe_total_b,
+            active_burrows: safe_active_b,
+            total_shards: safe_total_s,
+            active_shards: safe_active_s,
+            usage_state: state,
+        };
+    }
+
+    public fn normalize_brain_summary(
+        id: string,
+        name: string,
+        kind: string,
+        scope_key: string,
+        description: string,
+        node_count: i64,
+        edge_count: i64
+    ) -> NeuraBrainSummary {
+        let safe_nodes = if node_count < 0 { 0 } else { node_count };
+        let safe_edges = if edge_count < 0 { 0 } else { edge_count };
+        return NeuraBrainSummary {
+            id: id,
+            name: name,
+            kind: kind,
+            scope_key: scope_key,
+            description: description,
+            node_count: safe_nodes,
+            edge_count: safe_edges,
+        };
+    }
+
+    public fn normalize_intelligence_refresh(
+        ok: bool,
+        models_seen: i64,
+        providers_probed: i64,
+        error_count: i64
+    ) -> IntelligenceRefreshResult {
+        let safe_models = if models_seen < 0 { 0 } else { models_seen };
+        let safe_providers = if providers_probed < 0 { 0 } else { providers_probed };
+        let safe_errors = if error_count < 0 { 0 } else { error_count };
+        return IntelligenceRefreshResult {
+            ok: ok,
+            models_seen: safe_models,
+            providers_probed: safe_providers,
+            error_count: safe_errors,
+        };
+    }
+}
