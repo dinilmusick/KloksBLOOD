@@ -26,7 +26,7 @@ pub fn test_aggregate_measured_and_unavailable() -> bool {
     let u2: TerraBurrowUsage = TerraBurrowUsage.unavailable(1, ["cap.health"])
     let b1: TerraBurrowRecord = TerraBurrowRecord.new("burrow-1", "Primary", "global", true, u1)
     let b2: TerraBurrowRecord = TerraBurrowRecord.new("burrow-2", "Standby", "eu", false, u2)
-    let mut store: TerraBurrowStore = TerraBurrowStore.empty()
+    let store: TerraBurrowStore = TerraBurrowStore.empty()
     store = TerraBurrowStore.register(store, b1)
     store = TerraBurrowStore.register(store, b2)
     let agg: TerraBurrowUsage = TerraBurrowStore.aggregate_usage(store)
