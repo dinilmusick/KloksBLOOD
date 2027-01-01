@@ -1,0 +1,223 @@
+namespace kloks_blood.techne_fragments
+
+// Bounded Connected-Subgraph Miner over Rolling 30-Day Immutable Run Snapshots.
+
+priv struct RawCandidateBucket {
+    pub owner_id: str
+    pub template: NormalizedSubgraph
+    pub run_ids: Vec<str>
+    pub workflow_ids: Vec<str>
+    pub succeeded: u64
+    pub failed: u64
+    pub blocked: u64
+    pub partial: u64
+    pub recency_weight: f64
+    pub last_observed_ms: u64
+}
+
+priv fn u64_vec_contains(v: Vec<u64>, target: u64) -> bool {
+    for i in 0..v.len() {
+        if v[i] == target { return true }
+    }
+    false
+}
+
+priv fn str_vec_contains(v: Vec<str>, target: str) -> bool {
+    for i in 0..v.len() {
+        if v[i] == target { return true }
+    }
+    false
+}
+
+priv fn clone_u64_vec(v: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..v.len() { out.push(v[i]) }
+    move out
+}
+
+priv fn is_adjacent(def: kloks_blood.techne_contract.WorkflowDefinition, a: u64, b: u64) -> bool {
+    let aid = def.nodes[a].node_id
+    let bid = def.nodes[b].node_id
+    for i in 0..def.edges.len() {
+        let e = def.edges[i]
+        if (e.source_node == aid && e.target_node == bid)
+            || (e.source_node == bid && e.target_node == aid) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_connected_to_subset(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    subset: Vec<u64>,
+    cand: u64,
+) -> bool {
+    for i in 0..subset.len() {
+        if is_adjacent(def, subset[i], cand) { return true }
+    }
+    false
+}
+
+pub fn enumerate_connected_subgraphs(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    cfg: FragmentMiningConfig,
+) -> Vec<NormalizedSubgraph> {
+    let n = def.nodes.len()
+    let subsets: Vec<Vec<u64>> = Vec.new()
+    let results: Vec<NormalizedSubgraph> = Vec.new()
+    for start in 0..n {
+        if subsets.len() >= cfg.max_candidates_per_run { break }
+        let seed: Vec<u64> = Vec.new()
+        seed.push(start)
+        subsets.push(move seed)
+    }
+    let cursor: u64 = 0u64
+    while cursor < subsets.len() && results.len() < cfg.max_candidates_per_run {
+        let cur = clone_u64_vec(subsets[cursor])
+        cursor += 1u64
+        if cur.len() >= cfg.min_nodes && cur.len() <= cfg.max_nodes {
+            let norm = canonicalize_subgraph(def, clone_u64_vec(cur))
+            let dup = false
+            for r in 0..results.len() {
+                if subgraphs_exactly_isomorphic(results[r], norm) {
+                    dup = true
+                    break
+                }
+            }
+            if !dup { results.push(move norm) }
+        }
+        if cur.len() < cfg.max_nodes && subsets.len() < cfg.max_candidates_per_run {
+            let min_root = cur[0]
+            let last_added = cur[cur.len() - 1u64]
+            for cand in (min_root + 1u64)..n {
+                if subsets.len() >= cfg.max_candidates_per_run { break }
+                if cand > last_added && !u64_vec_contains(cur, cand) && is_connected_to_subset(def, cur, cand) {
+                    let next = clone_u64_vec(cur)
+                    next.push(cand)
+                    subsets.push(move next)
+                }
+            }
+        }
+    }
+    move results
+}
+
+priv fn run_timestamp_ms(run: kloks_blood.techne_contract.WorkflowRun) -> u64 {
+    if run.finished_at_ms > 0u64 { return run.finished_at_ms }
+    run.started_at_ms
+}
+
+priv fn recency_decay(now_ms: u64, obs_ms: u64, half_life_ms: u64) -> f64 {
+    let age = if now_ms > obs_ms { now_ms - obs_ms } else { 0u64 }
+    let hl = if half_life_ms > 0u64 { half_life_ms.to_f64() } else { 604800000.0 }
+    1.0 / (1.0 + (age.to_f64() / hl))
+}
+
+priv fn record_bucket_run(
+    mut b: RawCandidateBucket,
+    run: kloks_blood.techne_contract.WorkflowRun,
+    obs_ms: u64,
+    weight: f64,
+) -> RawCandidateBucket {
+    if str_vec_contains(b.run_ids, run.run_id) { return move b }
+    b.run_ids.push(run.run_id.clone())
+    if !str_vec_contains(b.workflow_ids, run.workflow_id) {
+        b.workflow_ids.push(run.workflow_id.clone())
+    }
+    match run.status {
+        .Completed => { b.succeeded += 1u64 }
+        .Failed => { b.failed += 1u64 }
+        .Cancelled => { b.failed += 1u64 }
+        .Paused => { b.blocked += 1u64 }
+        .Pending => { b.blocked += 1u64 }
+        .Running => { b.partial += 1u64 }
+    }
+    b.recency_weight = b.recency_weight + weight
+    if obs_ms > b.last_observed_ms { b.last_observed_ms = obs_ms }
+    move b
+}
+
+priv fn bucket_to_fragment(
+    b: RawCandidateBucket,
+    eligible_runs: u64,
+    now_ms: u64,
+) -> WorkflowFragment {
+    let support = b.run_ids.len()
+    let denom_runs = if eligible_runs > 0u64 { eligible_runs.to_f64() } else { 1.0 }
+    let denom_sup = if support > 0u64 { support.to_f64() } else { 1.0 }
+    let sup_ratio = support.to_f64() / denom_runs
+    let suc_ratio = b.succeeded.to_f64() / denom_sup
+    let wf_div = b.workflow_ids.len()
+    let score = b.recency_weight * (0.5 + 0.5 * suc_ratio) + (wf_div.to_f64() * 0.25)
+    let sig = b.template.canonical_signature.clone()
+    let stats = FragmentStats {
+        distinct_run_support: support, eligible_run_count: eligible_runs,
+        support_ratio: sup_ratio, distinct_workflows: wf_div,
+        succeeded_count: b.succeeded, failed_count: b.failed,
+        blocked_count: b.blocked, partial_count: b.partial,
+        success_ratio: suc_ratio, recency_weighted_support: b.recency_weight,
+        last_observed_ms: b.last_observed_ms, rank_score: score,
+        source_run_ids: move b.run_ids, source_workflow_ids: move b.workflow_ids,
+    }
+    let meta = FragmentMetadata {
+        name: "Recurring Fragment ${sig}",
+        description: "Observed in ${support} runs across ${wf_div} workflows.",
+        intent_classes: Vec.new(), tags: Vec.new(), synonyms: Vec.new(),
+        enriched_by_indra: false, enrichment_provider_id: "techne.deterministic",
+    }
+    WorkflowFragment {
+        fragment_id: "frag_${sig}", owner_id: b.owner_id.clone(),
+        canonical_signature: sig, revision: 1u64, lifecycle: .Active,
+        template: move b.template, metadata: move meta, stats: move stats,
+        allow_shared_template: false, created_at_ms: now_ms, updated_at_ms: now_ms,
+    }
+}
+
+pub fn mine_recurring_fragments(
+    runs: Vec<kloks_blood.techne_contract.WorkflowRun>,
+    now_ms: u64,
+    cfg: FragmentMiningConfig,
+) -> Vec<WorkflowFragment> {
+    let win_start = if now_ms > cfg.window_ms { now_ms - cfg.window_ms } else { 0u64 }
+    let buckets: Vec<RawCandidateBucket> = Vec.new()
+    let eligible: u64 = 0u64
+    for r_i in 0..runs.len() {
+        let run = runs[r_i]
+        let obs = run_timestamp_ms(run)
+        if obs < win_start || obs > now_ms { continue }
+        eligible += 1u64
+        let weight = recency_decay(now_ms, obs, cfg.recency_half_life_ms)
+        let subgraphs = enumerate_connected_subgraphs(run.definition_snapshot, cfg)
+        for s_i in 0..subgraphs.len() {
+            let sg = subgraphs[s_i]
+            let found_idx: Option<u64> = .None
+            for b_i in 0..buckets.len() {
+                if buckets[b_i].owner_id == run.owner_id
+                    && subgraphs_exactly_isomorphic(buckets[b_i].template, sg) {
+                    found_idx = .Some(b_i)
+                    break
+                }
+            }
+            if found_idx is .Some(bi) {
+                buckets[bi] = record_bucket_run(move buckets[bi], run, obs, weight)
+            } else {
+                let nb = RawCandidateBucket {
+                    owner_id: run.owner_id.clone(), template: move sg,
+                    run_ids: Vec.new(), workflow_ids: Vec.new(),
+                    succeeded: 0u64, failed: 0u64, blocked: 0u64, partial: 0u64,
+                    recency_weight: 0.0, last_observed_ms: obs,
+                }
+                buckets.push(record_bucket_run(move nb, run, obs, weight))
+            }
+        }
+    }
+    let out: Vec<WorkflowFragment> = Vec.new()
+    for i in 0..buckets.len() {
+        if buckets[i].run_ids.len() >= cfg.min_support
+            && buckets[i].workflow_ids.len() >= cfg.min_distinct_workflows {
+            out.push(bucket_to_fragment(move buckets[i], eligible, now_ms))
+        }
+    }
+    move out
+}
