@@ -1,0 +1,41 @@
+namespace kloks_blood.tests.auth_routing_service
+
+
+pub fn run_auth_routing_service_tests() -> bool {
+    let empty_res = kloks_blood.auth_routing_service.handle_passkey_login("", true, "secret", false)
+    if empty_res.outcome != .EmptyInput || empty_res.http_status != 400u16 || !empty_res.should_log_failure {
+        return false
+    }
+
+    let missing_res = kloks_blood.auth_routing_service.handle_passkey_login("secret", false, "", false)
+    if missing_res.outcome != .NotConfigured || missing_res.http_status != 503u16 || !missing_res.should_log_failure {
+        return false
+    }
+
+    let invalid_res = kloks_blood.auth_routing_service.handle_passkey_login("bad", true, "secret", false)
+    if invalid_res.outcome != .InvalidCredentials || invalid_res.http_status != 401u16 || !invalid_res.should_log_failure {
+        return false
+    }
+
+    let ok_res = kloks_blood.auth_routing_service.handle_passkey_login("secret", true, "secret", false)
+    if ok_res.outcome != .Authenticated || ok_res.http_status != 200u16 || ok_res.should_log_failure {
+        return false
+    }
+
+    let p_install = kloks_blood.auth_routing_service.plan_worker_route("/install.sh")
+    if p_install.handler != "static_asset" || !p_install.exclude_from_spa_fallback {
+        return false
+    }
+
+    let p_mod = kloks_blood.auth_routing_service.plan_worker_route("/techne")
+    if p_mod.handler != "spa_module" || p_mod.module_id != "techne" || p_mod.status_code != 200u16 {
+        return false
+    }
+
+    let p_404 = kloks_blood.auth_routing_service.plan_worker_route("/unknown-xyz")
+    if p_404.handler != "not_found" || p_404.status_code != 404u16 || !p_404.exclude_from_spa_fallback {
+        return false
+    }
+
+    true
+}
