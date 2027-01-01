@@ -24,5 +24,5 @@ pub fn TechneService.compose_from_intent<
         caller,
         request,
         now_ms,
-    )
+    )?
 }
