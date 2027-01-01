@@ -20,7 +20,7 @@ pub fn NeuraSubstrateStore.empty() -> NeuraSubstrateStore {
 
 pub fn NeuraSubstrateStore.find_brain_index(store: NeuraSubstrateStore, brain_id: str) -> i64 {
     let target: str = brain_id.trim().clone()
-    let mut i: usize = 0
+    let i: usize = 0
     while i < store.brains.len() {
         if store.brains[i].brain_id == target {
             return i as i64
@@ -32,7 +32,7 @@ pub fn NeuraSubstrateStore.find_brain_index(store: NeuraSubstrateStore, brain_id
 
 pub fn NeuraSubstrateStore.find_space_index(store: NeuraSubstrateStore, space_id: str) -> i64 {
     let target: str = space_id.trim().clone()
-    let mut i: usize = 0
+    let i: usize = 0
     while i < store.spaces.len() {
         if store.spaces[i].space_id == target {
             return i as i64
