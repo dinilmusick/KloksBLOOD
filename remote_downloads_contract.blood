@@ -141,7 +141,7 @@ pub fn canonical_macos_release() -> RemoteReleaseAsset {
 }
 
 pub fn canonical_releases() -> Vec<RemoteReleaseAsset> {
-    vec![
+    [
         canonical_android_release(),
         canonical_android_legacy_release(),
         canonical_ios_release(),
