@@ -1,0 +1,151 @@
+namespace kloks_blood.remote_downloads
+
+// Cross-compatible remote release contract with FloksTS (ataverse-ui-react).
+// Single source of truth for Android, Android Legacy, iOS, Linux, and macOS downloads.
+
+@derive(Copy, Eq, Show)
+pub enum RemotePlatform {
+    Android
+    AndroidLegacy
+    Ios
+    Linux
+    Macos
+}
+
+@derive(Copy, Eq, Show)
+pub enum DownloadContractError {
+    EmptyVersion
+    EmptyReleaseTag
+    InvalidUrl
+    InvalidSha256
+    InvalidVersionCode
+}
+
+@derive(Show)
+pub struct RemoteReleaseAsset {
+    pub platform: RemotePlatform
+    pub version: str
+    pub version_code: u64
+    pub release_tag: str
+    pub download_url: str
+    pub sha256: str
+    pub install_script_url: str
+    pub install_command: str
+    pub min_os: str
+    pub arch: str
+}
+
+pub fn is_https_github_release_url(url: str) -> bool {
+    url.starts_with("https://github.com/") && url.contains("/releases/download/")
+}
+
+pub fn is_sha256_len(hash: str) -> bool {
+    hash.len() == 64
+}
+
+pub fn validate_release_asset(asset: RemoteReleaseAsset) -> () fails { DownloadContractError } {
+    if asset.version.is_empty() {
+        fail .EmptyVersion
+    }
+    if asset.version_code == 0u64 {
+        fail .InvalidVersionCode
+    }
+    if asset.release_tag.is_empty() {
+        fail .EmptyReleaseTag
+    }
+    if !is_https_github_release_url(asset.download_url) {
+        fail .InvalidUrl
+    }
+    if !is_sha256_len(asset.sha256) {
+        fail .InvalidSha256
+    }
+    if !asset.install_script_url.is_empty() && !is_https_github_release_url(asset.install_script_url) {
+        fail .InvalidUrl
+    }
+    ()
+}
+
+pub fn canonical_android_release() -> RemoteReleaseAsset {
+    RemoteReleaseAsset {
+        platform: .Android,
+        version: "1.4.0",
+        version_code: 11u64,
+        release_tag: "v1.4.0",
+        download_url: "https://github.com/dinilsmobileapps/apps/releases/download/v1.4.0/atax-remote-android-v1.4.0.apk",
+        sha256: "2f33d901c33089fd5760885d6997cee9eaa500a4af11ded80a128e04873c161a",
+        install_script_url: "",
+        install_command: "",
+        min_os: "Android",
+        arch: "universal"
+    }
+}
+
+pub fn canonical_android_legacy_release() -> RemoteReleaseAsset {
+    RemoteReleaseAsset {
+        platform: .AndroidLegacy,
+        version: "1.3.9-legacy",
+        version_code: 15u64,
+        release_tag: "v1.3.9-legacy",
+        download_url: "https://github.com/dinilsmobileapps/apps/releases/download/v1.3.9-legacy/atax-remote-android-legacy-v1.3.9-legacy.apk",
+        sha256: "2c84fc291a0c2ed7289f67f37d934a576a8f956cc1b2e20e36fa2af3f42bc5be",
+        install_script_url: "",
+        install_command: "",
+        min_os: "Android API 21",
+        arch: "universal"
+    }
+}
+
+pub fn canonical_ios_release() -> RemoteReleaseAsset {
+    RemoteReleaseAsset {
+        platform: .Ios,
+        version: "1.0.26",
+        version_code: 26u64,
+        release_tag: "ios-v1.0.26-b26",
+        download_url: "https://github.com/dinilsmobileapps/apps/releases/download/ios-v1.0.26-b26/AtaxRemoteiOS-1.0.26-b26-unsigned.ipa",
+        sha256: "654508ca03fef4bcd5dd201dd239069864968f8a21edabca94737e8e155f4699",
+        install_script_url: "",
+        install_command: "",
+        min_os: "iOS 17.0",
+        arch: "arm64"
+    }
+}
+
+pub fn canonical_linux_release() -> RemoteReleaseAsset {
+    RemoteReleaseAsset {
+        platform: .Linux,
+        version: "2.0.0",
+        version_code: 11u64,
+        release_tag: "linux-v2.0.0",
+        download_url: "https://github.com/dinilsdesktopapps/apps/releases/download/linux-v2.0.0/atax-remote-linux.tar.gz",
+        sha256: "d2c57848981906d3b347717bbc02337789ed7e17275c8d06d407153ecb1dace8",
+        install_script_url: "https://github.com/dinilsdesktopapps/apps/releases/download/linux-v2.0.0/install-atax-remote.sh",
+        install_command: "curl -fsSL https://github.com/dinilsdesktopapps/apps/releases/download/linux-v2.0.0/install-atax-remote.sh | bash",
+        min_os: "Linux",
+        arch: "x86_64/arm64"
+    }
+}
+
+pub fn canonical_macos_release() -> RemoteReleaseAsset {
+    RemoteReleaseAsset {
+        platform: .Macos,
+        version: "1.3.0",
+        version_code: 13u64,
+        release_tag: "macos-v1.3.0",
+        download_url: "https://github.com/dinilsdesktopapps/apps/releases/download/macos-v1.3.0/ATAX-Remote-macOS-universal.zip",
+        sha256: "154e39c49a9134ac5f2b8650eb0b9df6d344c3fbc63cc8af8cd7ee1eb2646baf",
+        install_script_url: "",
+        install_command: "",
+        min_os: "macOS",
+        arch: "universal"
+    }
+}
+
+pub fn canonical_releases() -> Vec<RemoteReleaseAsset> {
+    [
+        canonical_android_release(),
+        canonical_android_legacy_release(),
+        canonical_ios_release(),
+        canonical_linux_release(),
+        canonical_macos_release()
+    ]
+}

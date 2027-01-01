@@ -1,0 +1,73 @@
+namespace kloks_blood.remote_downloads_tests
+
+// Contract tests for kloks_blood.remote_downloads xcompat with FloksTS.
+
+pub fn test_canonical_releases_valid() -> bool {
+    let releases = kloks_blood.remote_downloads.canonical_releases();
+    if releases.len() != 5 {
+        return false;
+    }
+    let i = 0;
+    while i < releases.len() {
+        let ok = try {
+            kloks_blood.remote_downloads.validate_release_asset(releases[i])?;
+            true
+        } catch {
+            kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => false,
+            kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
+            kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => false,
+            kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => false,
+            kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
+        };
+        if !ok {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn test_rejects_empty_version() -> bool {
+    let asset = kloks_blood.remote_downloads.canonical_android_release();
+    asset.version = "";
+    try {
+        kloks_blood.remote_downloads.validate_release_asset(asset)?;
+        false
+    } catch {
+        kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => true,
+        kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
+    }
+}
+
+pub fn test_rejects_non_https_url() -> bool {
+    let asset = kloks_blood.remote_downloads.canonical_ios_release();
+    asset.download_url = "http://example.com/app.ipa";
+    try {
+        kloks_blood.remote_downloads.validate_release_asset(asset)?;
+        false
+    } catch {
+        kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => false,
+        kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => true,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
+    }
+}
+
+pub fn test_rejects_bad_sha256_len() -> bool {
+    let asset = kloks_blood.remote_downloads.canonical_linux_release();
+    asset.sha256 = "deadbeef";
+    try {
+        kloks_blood.remote_downloads.validate_release_asset(asset)?;
+        false
+    } catch {
+        kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => false,
+        kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => true,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
+    }
+}

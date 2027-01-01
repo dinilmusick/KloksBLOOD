@@ -1,0 +1,28 @@
+namespace kloks_blood.ui_polish_tests
+
+// Contract tests for kloks_blood.ui_polish xcompat with FloksTS/React.
+
+pub fn test_node_click_always_opens() -> bool {
+    let a = kloks_blood.ui_polish.resolve_node_click_action(false, false);
+    let b = kloks_blood.ui_polish.resolve_node_click_action(true, false);
+    a == .Open && b == .Open
+}
+
+pub fn test_toggle_button_labels() -> bool {
+    let closed_lbl = kloks_blood.ui_polish.node_details_toggle_label(false);
+    let open_lbl = kloks_blood.ui_polish.node_details_toggle_label(true);
+    closed_lbl == "Open details" && open_lbl == "Close details"
+}
+
+pub fn test_clock_layout_1293_and_1920() -> bool {
+    let l1293 = kloks_blood.ui_polish.compute_clock_layout(1293u64, 720u64);
+    let l1920 = kloks_blood.ui_polish.compute_clock_layout(1920u64, 1080u64);
+    l1293.horizontal_clearance == 540u64
+        && l1293.max_height == 302u64
+        && l1920.horizontal_clearance == 540u64
+        && l1920.max_height == 340u64
+}
+
+pub fn test_command_box_wraps() -> bool {
+    kloks_blood.ui_polish.command_box_mode() == .WrapBreakAll
+}
