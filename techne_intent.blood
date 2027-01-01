@@ -147,7 +147,7 @@ pub fn WorkflowIntentComposer.compose<
         timeout_ms: .Some(req.timeout_ms)
         cancelled: false
     }
-    let inference = match try mut composer.indra.infer_structured_with_transport(
+    let inference = match try composer.indra.infer_structured_with_transport(
         mut composer.transport,
         composer.resolver,
         inference_req,
@@ -164,14 +164,14 @@ pub fn WorkflowIntentComposer.compose<
             false,
         )
     }
-    let draft = mut composer.decoder.decode_draft(validated.raw_json, owner_id.clone(), now_ms)?
+    let draft = composer.decoder.decode_draft(validated.raw_json, owner_id.clone(), now_ms)?
     draft.decision_provider_id = inference.response.provider_id.clone()
     draft.decision_model_id = inference.response.model_id.clone()
     draft.decision_request_id = inference.response.request_id.clone()
     draft.ready_to_save = false
 
     match draft.definition {
-        .Some(mut def) => {
+        .Some(def) => {
             def.owner_id = owner_id.clone()
             def.kind = .Temporary
             def.scope = .Temporary
