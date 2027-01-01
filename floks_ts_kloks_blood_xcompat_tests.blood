@@ -95,7 +95,7 @@ test "XCompat envelope accepts JSON and rejects SPA HTML or 404" {
         status: 200
         payload_json: "<!doctype html><html></html>"
     }
-    assert check_envelope(spa_leak).is_err()
+    assert try { check_envelope(spa_leak)?; false } catch { e => true }
 
     let neura_404 = XCompatEnvelope {
         contract_version: "xcompat-v1"
@@ -104,5 +104,5 @@ test "XCompat envelope accepts JSON and rejects SPA HTML or 404" {
         status: 404
         payload_json: "{\"error\":\"not_found\"}"
     }
-    assert check_envelope(neura_404).is_err()
+    assert try { check_envelope(neura_404)?; false } catch { e => true }
 }
