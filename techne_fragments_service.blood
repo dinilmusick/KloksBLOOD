@@ -156,6 +156,7 @@ pub fn instantiate_fragment_into_workflow(
             node_id: "frag_n${i}", category: tn.category, kind: tn.kind.clone(),
             operation: tn.operation.clone(), config: sanitize_behavior_config(tn.behavior_config),
             input_ports: clone_port_specs(tn.input_ports), output_ports: clone_port_specs(tn.output_ports),
+            target_workflow_id: .None,
         })
     }
     let edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
@@ -171,7 +172,8 @@ pub fn instantiate_fragment_into_workflow(
         workflow_id: workflow_id.clone(), owner_id: owner_id.clone(), name: workflow_name.clone(),
         description: frag.metadata.description.clone(),
         contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
-        revision: 1u64, status: kloks_blood.techne_contract.WorkflowStatus.Active,
+        revision: 1u64, kind: kloks_blood.techne_contract.WorkflowKind.Saved,
+        status: kloks_blood.techne_contract.WorkflowStatus.Active,
         nodes: move nodes, edges: move edges, created_at_ms: now_ms, updated_at_ms: now_ms,
     }
     let val = kloks_blood.techne_graph.validate_workflow_definition(def)
