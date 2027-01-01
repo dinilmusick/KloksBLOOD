@@ -1,7 +1,6 @@
 namespace kloks_blood.techne_fragments
 
-// Deterministic Typed Graph Normalization, Secret/Volatile Stripping,
-// Canonical Structural Signature, and Exact Typed Graph-Isomorphism Verification.
+// Deterministic Typed Graph Normalization, Canonical Signature & Exact Isomorphism.
 
 pub fn is_volatile_or_runtime_key(key: str) -> bool {
     let k = key.trim().lower()
@@ -11,18 +10,15 @@ pub fn is_volatile_or_runtime_key(key: str) -> bool {
         || k == "trace_id" || k == "correlation_id" || k == "destination" || k == "target_id"
 }
 
-pub fn sanitize_behavior_config(
-    entries: Vec<kloks_blood.techne_contract.KeyValueEntry>,
-) -> Vec<kloks_blood.techne_contract.KeyValueEntry> {
+pub fn sanitize_behavior_config(entries: Vec<kloks_blood.techne_contract.KeyValueEntry>) -> Vec<kloks_blood.techne_contract.KeyValueEntry> {
     let clean: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
     for i in 0..entries.len() {
         let e = entries[i]
-        if kloks_blood.techne_contract.is_secret_config_key(e.key) { continue }
-        if kloks_blood.techne_contract.contains_embedded_secret_value(e.value) { continue }
-        if is_volatile_or_runtime_key(e.key) { continue }
+        if kloks_blood.techne_contract.is_secret_config_key(e.key)
+            || kloks_blood.techne_contract.contains_embedded_secret_value(e.value)
+            || is_volatile_or_runtime_key(e.key) { continue }
         clean.push(kloks_blood.techne_contract.KeyValueEntry {
-            key: e.key.trim().lower()
-            value: kloks_blood.techne_contract.redact_techne_text(e.value.trim())
+            key: e.key.trim().lower(), value: kloks_blood.techne_contract.redact_techne_text(e.value.trim())
         })
     }
     let n = clean.len()
@@ -30,15 +26,9 @@ pub fn sanitize_behavior_config(
     while i < n {
         let j: u64 = i + 1u64
         while j < n {
-            let swap = clean[j].key < clean[i].key
-                || (clean[j].key == clean[i].key && clean[j].value < clean[i].value)
-            if swap {
-                let tmp = kloks_blood.techne_contract.KeyValueEntry {
-                    key: clean[i].key.clone(), value: clean[i].value.clone()
-                }
-                clean[i] = kloks_blood.techne_contract.KeyValueEntry {
-                    key: clean[j].key.clone(), value: clean[j].value.clone()
-                }
+            if clean[j].key < clean[i].key || (clean[j].key == clean[i].key && clean[j].value < clean[i].value) {
+                let tmp = kloks_blood.techne_contract.KeyValueEntry { key: clean[i].key.clone(), value: clean[i].value.clone() }
+                clean[i] = kloks_blood.techne_contract.KeyValueEntry { key: clean[j].key.clone(), value: clean[j].value.clone() }
                 clean[j] = tmp
             }
             j += 1u64
@@ -50,40 +40,28 @@ pub fn sanitize_behavior_config(
 
 pub fn normalize_node_label(node: kloks_blood.techne_contract.WorkflowNode) -> NormalizedNodeLabel {
     NormalizedNodeLabel {
-        category: node.category
-        kind: node.kind.trim().lower()
-        operation: node.operation.trim().lower()
-        adapter_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
-        behavior_config: sanitize_behavior_config(node.config)
-        input_ports: clone_port_specs(node.input_ports)
-        output_ports: clone_port_specs(node.output_ports)
+        category: node.category, kind: node.kind.trim().lower(), operation: node.operation.trim().lower(),
+        adapter_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION,
+        behavior_config: sanitize_behavior_config(node.config),
+        input_ports: clone_port_specs(node.input_ports), output_ports: clone_port_specs(node.output_ports),
     }
 }
 
 pub fn node_label_key(n: NormalizedNodeLabel) -> str {
     let cat = kloks_blood.techne_contract.ModuleCategory.canonical_name(n.category)
     let out = "${cat}|${n.kind}|${n.operation}|v${n.adapter_version}|cfg:"
-    for i in 0..n.behavior_config.len() {
-        out.push("${n.behavior_config[i].key}=${n.behavior_config[i].value};")
-    }
+    for i in 0..n.behavior_config.len() { out.push("${n.behavior_config[i].key}=${n.behavior_config[i].value};") }
     out.push("|in:")
-    for i in 0..n.input_ports.len() {
-        out.push("${n.input_ports[i].name}:${n.input_ports[i].value_type};")
-    }
+    for i in 0..n.input_ports.len() { out.push("${n.input_ports[i].name}:${n.input_ports[i].value_type};") }
     out.push("|out:")
-    for i in 0..n.output_ports.len() {
-        out.push("${n.output_ports[i].name}:${n.output_ports[i].value_type};")
-    }
+    for i in 0..n.output_ports.len() { out.push("${n.output_ports[i].name}:${n.output_ports[i].value_type};") }
     out
 }
 
 pub fn fnv1a_hex_signature(data: str) -> str {
     let hash: u64 = 14695981039346656037u64
     let prime: u64 = 1099511628211u64
-    for i in 0..data.len() {
-        let b = data.byte(i).to_u64()
-        hash = (hash ^ b) * prime
-    }
+    for i in 0..data.len() { hash = (hash ^ data.byte(i).to_u64()) * prime }
     "frag_sig_${hash}"
 }
 
@@ -97,22 +75,17 @@ priv fn find_node_index_by_id(def: kloks_blood.techne_contract.WorkflowDefinitio
     .None
 }
 
-priv fn collect_sorted_edges(
-    def: kloks_blood.techne_contract.WorkflowDefinition,
-    orig_subset_by_pos: Vec<u64>,
-) -> Vec<NormalizedEdgeLabel> {
+priv fn collect_sorted_edges(def: kloks_blood.techne_contract.WorkflowDefinition, orig_by_pos: Vec<u64>) -> Vec<NormalizedEdgeLabel> {
     let edges: Vec<NormalizedEdgeLabel> = Vec.new()
     for e_i in 0..def.edges.len() {
         let e = def.edges[e_i]
         if find_node_index_by_id(def, e.source_node) is .Some(so) {
             if find_node_index_by_id(def, e.target_node) is .Some(to_idx) {
-                if find_in_u64_vec(orig_subset_by_pos, so) is .Some(sp) {
-                    if find_in_u64_vec(orig_subset_by_pos, to_idx) is .Some(tp) {
+                if find_in_u64_vec(orig_by_pos, so) is .Some(sp) {
+                    if find_in_u64_vec(orig_by_pos, to_idx) is .Some(tp) {
                         edges.push(NormalizedEdgeLabel {
-                            source_index: sp, target_index: tp,
-                            source_port: e.source_port.trim().lower(),
-                            target_port: e.target_port.trim().lower(),
-                            target_field: e.target_field.trim().lower(),
+                            source_index: sp, target_index: tp, source_port: e.source_port.trim().lower(),
+                            target_port: e.target_port.trim().lower(), target_field: e.target_field.trim().lower(),
                             merge_strategy: e.merge_strategy,
                         })
                     }
@@ -123,21 +96,18 @@ priv fn collect_sorted_edges(
     for i in 0..edges.len() {
         let j = i + 1u64
         while j < edges.len() {
-            let a = edges[i]
-            let b = edges[j]
+            let a = edges[i]; let b = edges[j]
             let b_less = b.source_index < a.source_index
                 || (b.source_index == a.source_index && b.target_index < a.target_index)
                 || (b.source_index == a.source_index && b.target_index == a.target_index && b.source_port < a.source_port)
             if b_less {
                 let tmp = NormalizedEdgeLabel {
-                    source_index: a.source_index, target_index: a.target_index,
-                    source_port: a.source_port.clone(), target_port: a.target_port.clone(),
-                    target_field: a.target_field.clone(), merge_strategy: a.merge_strategy,
+                    source_index: a.source_index, target_index: a.target_index, source_port: a.source_port.clone(),
+                    target_port: a.target_port.clone(), target_field: a.target_field.clone(), merge_strategy: a.merge_strategy,
                 }
                 edges[i] = NormalizedEdgeLabel {
-                    source_index: b.source_index, target_index: b.target_index,
-                    source_port: b.source_port.clone(), target_port: b.target_port.clone(),
-                    target_field: b.target_field.clone(), merge_strategy: b.merge_strategy,
+                    source_index: b.source_index, target_index: b.target_index, source_port: b.source_port.clone(),
+                    target_port: b.target_port.clone(), target_field: b.target_field.clone(), merge_strategy: b.merge_strategy,
                 }
                 edges[j] = tmp
             }
@@ -147,29 +117,18 @@ priv fn collect_sorted_edges(
     move edges
 }
 
-pub fn canonicalize_subgraph(
-    def: kloks_blood.techne_contract.WorkflowDefinition,
-    subset: Vec<u64>,
-) -> NormalizedSubgraph {
+pub fn canonicalize_subgraph(def: kloks_blood.techne_contract.WorkflowDefinition, subset: Vec<u64>) -> NormalizedSubgraph {
     let k = subset.len()
-    let keys: Vec<str> = Vec.new()
-    let order: Vec<u64> = Vec.new()
-    for i in 0..k {
-        keys.push(node_label_key(normalize_node_label(def.nodes[subset[i]])))
-        order.push(i)
-    }
+    let keys: Vec<str> = Vec.new(); let order: Vec<u64> = Vec.new()
+    for i in 0..k { keys.push(node_label_key(normalize_node_label(def.nodes[subset[i]]))); order.push(i) }
     for i in 0..k {
         let j = i + 1u64
         while j < k {
-            if keys[order[j]] < keys[order[i]] {
-                let tmp = order[i]; order[i] = order[j]; order[j] = tmp
-            }
+            if keys[order[j]] < keys[order[i]] { let tmp = order[i]; order[i] = order[j]; order[j] = tmp }
             j += 1u64
         }
     }
-    let sorted_nodes: Vec<NormalizedNodeLabel> = Vec.new()
-    let orig_by_pos: Vec<u64> = Vec.new()
-    let adapters: Vec<str> = Vec.new()
+    let sorted_nodes: Vec<NormalizedNodeLabel> = Vec.new(); let orig_by_pos: Vec<u64> = Vec.new(); let adapters: Vec<str> = Vec.new()
     for pos in 0..k {
         let orig_idx = subset[order[pos]]
         orig_by_pos.push(orig_idx)
@@ -188,27 +147,20 @@ pub fn canonicalize_subgraph(
     let ext_in = if sorted_nodes.len() > 0u64 { clone_port_specs(sorted_nodes[0].input_ports) } else { Vec.new() }
     let ext_out = if sorted_nodes.len() > 0u64 { clone_port_specs(sorted_nodes[sorted_nodes.len() - 1u64].output_ports) } else { Vec.new() }
     NormalizedSubgraph {
-        nodes: move sorted_nodes, edges: move norm_edges,
-        canonical_signature: fnv1a_hex_signature(canon),
-        external_inputs: move ext_in, external_outputs: move ext_out,
-        required_adapters: move adapters,
+        nodes: move sorted_nodes, edges: move norm_edges, canonical_signature: fnv1a_hex_signature(canon),
+        external_inputs: move ext_in, external_outputs: move ext_out, required_adapters: move adapters,
     }
 }
 
 pub fn subgraphs_exactly_isomorphic(a: NormalizedSubgraph, b: NormalizedSubgraph) -> bool {
     if a.canonical_signature != b.canonical_signature { return false }
     if a.nodes.len() != b.nodes.len() || a.edges.len() != b.edges.len() { return false }
-    for i in 0..a.nodes.len() {
-        if node_label_key(a.nodes[i]) != node_label_key(b.nodes[i]) { return false }
-    }
+    for i in 0..a.nodes.len() { if node_label_key(a.nodes[i]) != node_label_key(b.nodes[i]) { return false } }
     for i in 0..a.edges.len() {
-        let ea = a.edges[i]
-        let eb = b.edges[i]
+        let ea = a.edges[i]; let eb = b.edges[i]
         if ea.source_index != eb.source_index || ea.target_index != eb.target_index
             || ea.source_port != eb.source_port || ea.target_port != eb.target_port
-            || ea.target_field != eb.target_field || ea.merge_strategy != eb.merge_strategy {
-            return false
-        }
+            || ea.target_field != eb.target_field || ea.merge_strategy != eb.merge_strategy { return false }
     }
     true
 }
