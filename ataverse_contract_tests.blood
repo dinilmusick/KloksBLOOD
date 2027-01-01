@@ -1,0 +1,126 @@
+namespace kloks_blood.ataverse_contract_tests
+
+// Standalone Ataverse contract types & validators for KloksBLOOD.
+// Tests moved to ataverse_contract_smoke_tests.blood to keep file <= 180 lines.
+
+@derive(Copy, Eq, Show)
+pub enum AtaverseContractError {
+    MissingUsage
+    NegativeShardMetric
+    InvalidTotalShards
+    InvalidUsageState
+    EndpointNotFound
+    SpaHtmlReturned
+    InvalidContentType
+    EmptyBody
+    MissingBrainField
+    SilentAuthFailure
+    InvalidDownloadUrl
+    MissingVersion
+}
+
+@derive(Show)
+pub struct ApiProbeResponse {
+    pub path: str
+    pub status: i64
+    pub content_type: str
+    pub body: str
+}
+
+@derive(Show)
+pub struct TerraBurrowUsageShape {
+    pub has_usage: bool
+    pub active_shards: i64
+    pub total_shards: i64
+    pub usage_state: str
+}
+
+@derive(Show)
+pub struct NeuraBrainShape {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub scope_key: str
+    pub node_count: i64
+    pub edge_count: i64
+}
+
+@derive(Show)
+pub struct AuthErrorShape {
+    pub ok: bool
+    pub status: i64
+    pub error_code: str
+    pub error_message: str
+}
+
+@derive(Show)
+pub struct DownloadEntryShape {
+    pub platform: str
+    pub version: str
+    pub url: str
+}
+
+pub fn validate_api_json_response(resp: ApiProbeResponse) -> () fails { AtaverseContractError } {
+    if resp.status == 404 {
+        fail .EndpointNotFound
+    }
+    if resp.body.is_empty() {
+        fail .EmptyBody
+    }
+    if resp.body.starts_with("<!doctype") || resp.body.starts_with("<!DOCTYPE") || resp.body.starts_with("<html") || resp.body.starts_with("<HTML") {
+        fail .SpaHtmlReturned
+    }
+    if !resp.content_type.starts_with("application/json") {
+        fail .InvalidContentType
+    }
+    ()
+}
+
+pub fn validate_terra_usage(u: TerraBurrowUsageShape) -> () fails { AtaverseContractError } {
+    if !u.has_usage {
+        fail .MissingUsage
+    }
+    if u.active_shards < 0 || u.total_shards < 0 {
+        fail .NegativeShardMetric
+    }
+    if u.total_shards < u.active_shards {
+        fail .InvalidTotalShards
+    }
+    if u.usage_state != "measured" && u.usage_state != "unavailable" {
+        fail .InvalidUsageState
+    }
+    ()
+}
+
+pub fn validate_neura_brain(b: NeuraBrainShape) -> () fails { AtaverseContractError } {
+    if b.id.is_empty() || b.name.is_empty() || b.kind.is_empty() || b.scope_key.is_empty() {
+        fail .MissingBrainField
+    }
+    if b.node_count < 0 || b.edge_count < 0 {
+        fail .MissingBrainField
+    }
+    ()
+}
+
+pub fn validate_auth_failure(a: AuthErrorShape) -> () fails { AtaverseContractError } {
+    if a.ok {
+        fail .SilentAuthFailure
+    }
+    if a.status < 400 {
+        fail .SilentAuthFailure
+    }
+    if a.error_code.is_empty() || a.error_message.is_empty() {
+        fail .SilentAuthFailure
+    }
+    ()
+}
+
+pub fn validate_download_entry(d: DownloadEntryShape) -> () fails { AtaverseContractError } {
+    if d.version.is_empty() {
+        fail .MissingVersion
+    }
+    if d.url.is_empty() || d.url == "#" || d.url.starts_with("javascript:") || !d.url.starts_with("https://") {
+        fail .InvalidDownloadUrl
+    }
+    ()
+}
