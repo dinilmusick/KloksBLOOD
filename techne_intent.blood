@@ -164,7 +164,7 @@ pub fn WorkflowIntentComposer.compose<
             false,
         )
     }
-    let mut draft = mut composer.decoder.decode_draft(validated.raw_json, owner_id.clone(), now_ms)?
+    let draft = mut composer.decoder.decode_draft(validated.raw_json, owner_id.clone(), now_ms)?
     draft.decision_provider_id = inference.response.provider_id.clone()
     draft.decision_model_id = inference.response.model_id.clone()
     draft.decision_request_id = inference.response.request_id.clone()
