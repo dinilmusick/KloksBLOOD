@@ -23,6 +23,7 @@ priv fn mk_node(
     kloks_blood.techne_contract.WorkflowNode {
         node_id: id.clone(), category: cat, kind: "module_adapter",
         operation: op.clone(), config: clone_kv_entries(cfg), input_ports: move ins, output_ports: move outs,
+        target_workflow_id: .None,
     }
 }
 
@@ -59,7 +60,7 @@ priv fn mk_search_analyse_summarise_run(
     let def = kloks_blood.techne_contract.WorkflowDefinition {
         workflow_id: wf_id.clone(), owner_id: owner.clone(), name: wf_id.clone(),
         description: "desc", contract_version: kloks_blood.techne_contract.TECHNE_CONTRACT_VERSION,
-        revision: 1u64, status: .Active,
+        revision: 1u64, kind: .Saved, status: .Active,
         nodes: move nodes, edges: move edges,
         created_at_ms: finished_ms, updated_at_ms: finished_ms,
     }
