@@ -23,7 +23,7 @@ pub fn NeuraSubstrateStore.find_brain_index(store: NeuraSubstrateStore, brain_id
     let i: usize = 0
     while i < store.brains.len() {
         if store.brains[i].brain_id == target {
-            return i as i64
+            return i.to_i64()
         }
         i = i + 1
     }
@@ -35,7 +35,7 @@ pub fn NeuraSubstrateStore.find_space_index(store: NeuraSubstrateStore, space_id
     let i: usize = 0
     while i < store.spaces.len() {
         if store.spaces[i].space_id == target {
-            return i as i64
+            return i.to_i64()
         }
         i = i + 1
     }
@@ -67,14 +67,14 @@ pub fn NeuraSubstrateStore.get_brain(
     if idx < 0 {
         fail .BrainNotFound
     }
-    store.brains[idx as usize]
+    store.brains[idx.to_usize()]
 }
 
 pub fn NeuraSubstrateStore.list_brains(store: NeuraSubstrateStore) -> NeuraBrainListEnvelope {
     NeuraBrainListEnvelope {
         contract_version: NEURA_CONTRACT_VERSION.clone()
         brains: store.brains
-        total_count: store.brains.len() as u64
+        total_count: store.brains.len().to_u64()
         active_brain_id: store.active_brain_id.clone()
     }
 }
@@ -101,7 +101,7 @@ pub fn NeuraSubstrateStore.get_space(
     if idx < 0 {
         fail .DomainSpaceNotFound
     }
-    store.spaces[idx as usize]
+    store.spaces[idx.to_usize()]
 }
 
 pub fn NeuraSubstrateStore.add_node(
@@ -113,10 +113,10 @@ pub fn NeuraSubstrateStore.add_node(
     if s_idx < 0 {
         fail .DomainSpaceNotFound
     }
-    store.spaces[s_idx as usize].nodes.push(node)
-    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx as usize].brain_id)
+    store.spaces[s_idx.to_usize()].nodes.push(node)
+    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx.to_usize()].brain_id)
     if b_idx >= 0 {
-        store.brains[b_idx as usize].node_count = store.brains[b_idx as usize].node_count + 1
+        store.brains[b_idx.to_usize()].node_count = store.brains[b_idx.to_usize()].node_count + 1
     }
     store
 }
@@ -130,10 +130,10 @@ pub fn NeuraSubstrateStore.add_edge(
     if s_idx < 0 {
         fail .DomainSpaceNotFound
     }
-    store.spaces[s_idx as usize].edges.push(edge)
-    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx as usize].brain_id)
+    store.spaces[s_idx.to_usize()].edges.push(edge)
+    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx.to_usize()].brain_id)
     if b_idx >= 0 {
-        store.brains[b_idx as usize].edge_count = store.brains[b_idx as usize].edge_count + 1
+        store.brains[b_idx.to_usize()].edge_count = store.brains[b_idx.to_usize()].edge_count + 1
     }
     store
 }
