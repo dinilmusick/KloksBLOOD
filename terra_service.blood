@@ -34,8 +34,8 @@ pub fn TerraBurrowStore.register(
     if TerraBurrowStore.find_index(store, record.burrow_id) >= 0 {
         fail .DuplicateBurrowId
     }
-    store.burrows.push(record)
-    store
+    store.burrows.push(record.clone())
+    store.clone()
 }
 
 pub fn TerraBurrowStore.get(
@@ -46,7 +46,7 @@ pub fn TerraBurrowStore.get(
     if idx < 0 {
         fail .BurrowNotFound
     }
-    store.burrows[idx.to_u64()]
+    store.burrows[idx.to_u64()].clone()
 }
 
 pub fn TerraBurrowStore.list_active(store: TerraBurrowStore) -> Vec<kloks_blood.terra_contract.TerraBurrowRecord> {
@@ -54,7 +54,7 @@ pub fn TerraBurrowStore.list_active(store: TerraBurrowStore) -> Vec<kloks_blood.
     let i: u64 = 0
     while i < store.burrows.len() {
         if store.burrows[i].active {
-            active_list.push(store.burrows[i])
+            active_list.push(store.burrows[i].clone())
         }
         i = i + 1
     }
@@ -71,7 +71,7 @@ pub fn TerraBurrowStore.aggregate_usage(store: TerraBurrowStore) -> kloks_blood.
     let capabilities: Vec<str> = []
     let i: u64 = 0
     while i < store.burrows.len() {
-        let u: kloks_blood.terra_contract.TerraBurrowUsage = store.burrows[i].usage
+        let u: kloks_blood.terra_contract.TerraBurrowUsage = store.burrows[i].usage.clone()
         if u.usage_state == .Measured {
             measured_count = measured_count + 1
             total = total + u.total_shards
@@ -81,7 +81,7 @@ pub fn TerraBurrowStore.aggregate_usage(store: TerraBurrowStore) -> kloks_blood.
         accounts = accounts + u.connected_accounts
         let c: u64 = 0
         while c < u.by_category.len() {
-            categories.push(u.by_category[c])
+            categories.push(u.by_category[c].clone())
             c = c + 1
         }
         let k: u64 = 0
@@ -119,5 +119,5 @@ pub fn TerraBurrowStore.link_capability(
         fail .BurrowNotFound
     }
     store.burrows[idx.to_u64()].usage.linked_capabilities.push(capability_id.trim().clone())
-    store
+    store.clone()
 }
