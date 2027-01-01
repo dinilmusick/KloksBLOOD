@@ -1,0 +1,213 @@
+namespace kloks_blood.techne_intent
+
+// Concrete JSON decoder & Google Decisions API integration for Techne intent composition.
+// Enforces the service hierarchy: Techne -> Indra -> Decision Provider (Google Decisions API
+// or future Poseidon hosted decision models). Techne never calls Google directly.
+
+@derive(Show, std.Json)
+pub struct WorkflowIntentDecisionSummary {
+    pub needs_clarification_prob: f64
+    pub requires_confirmation_prob: f64
+    pub recommended_execution_target: str
+    pub decision_provider_id: str
+    pub decision_model_id: str
+    pub decision_endpoint_url: str
+    pub decision_request_id: str
+}
+
+pub struct JsonWorkflowIntentDecoder {}
+
+pub fn JsonWorkflowIntentDecoder.new() -> JsonWorkflowIntentDecoder {
+    JsonWorkflowIntentDecoder {}
+}
+
+priv fn extract_str_prop(raw: str, key: str) -> Option<str> {
+    let needle = "\"${key}\":"
+    let idx_opt: Option<u64> = try raw.find(needle)
+    if idx_opt is .Some(pos) {
+        let i = pos + needle.len()
+        while i < raw.len() && (raw.byte(i) == 32u8 || raw.byte(i) == 9u8) { i += 1u64 }
+        if i < raw.len() && raw.byte(i) == 34u8 {
+            let out = ""
+            i += 1u64
+            let esc = false
+            while i < raw.len() {
+                let b = raw.byte(i)
+                if esc {
+                    if b == 110u8 { out.push("\n") } else { out.push_char(std.text.Char(b.to_u32())) }
+                    esc = false
+                } else if b == 92u8 {
+                    esc = true
+                } else if b == 34u8 {
+                    return .Some(out)
+                } else {
+                    out.push_char(std.text.Char(b.to_u32()))
+                }
+                i += 1u64
+            }
+        }
+    }
+    .None
+}
+
+priv fn extract_bool_prop(raw: str, key: str) -> bool {
+    let needle = "\"${key}\":"
+    let idx_opt: Option<u64> = try raw.find(needle)
+    if idx_opt is .Some(pos) {
+        let tail = raw.slice(pos + needle.len(), raw.len()).trim()
+        return tail.starts_with("true")
+    }
+    false
+}
+
+priv fn extract_str_array_prop(raw: str, key: str) -> Vec<str> {
+    let items: Vec<str> = Vec.new()
+    let needle = "\"${key}\":"
+    let idx_opt: Option<u64> = try raw.find(needle)
+    if idx_opt is .Some(pos) {
+        let i = pos + needle.len()
+        while i < raw.len() && raw.byte(i) != 91u8 { i += 1u64 }
+        if i >= raw.len() { return move items }
+        i += 1u64
+        while i < raw.len() && raw.byte(i) != 93u8 {
+            if raw.byte(i) == 34u8 {
+                i += 1u64
+                let cur = ""
+                while i < raw.len() && raw.byte(i) != 34u8 {
+                    cur.push_char(std.text.Char(raw.byte(i).to_u32()))
+                    i += 1u64
+                }
+                if !cur.trim().is_empty() { items.push(cur) }
+            }
+            i += 1u64
+        }
+    }
+    move items
+}
+
+impl WorkflowIntentDecoder for JsonWorkflowIntentDecoder {
+    fn decode_draft(
+        mut decoder: Self,
+        raw_json: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> WorkflowIntentDraft fails { kloks_blood.techne_contract.TechneError } {
+        let _ = decoder
+        let _ = owner_id
+        let _ = now_ms
+        if !raw_json.trim().starts_with("{") {
+            fail kloks_blood.techne_contract.TechneError.new(
+                .InvalidStructuredOutput,
+                "Workflow intent draft payload must be a JSON object",
+                false,
+            )
+        }
+        let rationale = match extract_str_prop(raw_json, "rationale") {
+            .Some(r) => r
+            .None => "Composed workflow draft via Indra decision planner"
+        }
+        let clarifying = extract_str_array_prop(raw_json, "clarifying_questions")
+        let suggested = extract_str_array_prop(raw_json, "suggested_changes")
+        let requires_confirm = extract_bool_prop(raw_json, "requires_confirmation")
+        WorkflowIntentDraft {
+            definition: .None
+            rationale: rationale
+            clarifying_questions: move clarifying
+            suggested_changes: move suggested
+            requires_confirmation: requires_confirm
+            ready_to_save: false
+            validation: .None
+            decision_provider_id: ""
+            decision_model_id: ""
+            decision_request_id: ""
+        }
+    }
+}
+
+priv fn build_intent_decision_questions() -> Vec<kloks_blood.indra_decisions.DecisionQuestion> {
+    let qs: Vec<kloks_blood.indra_decisions.DecisionQuestion> = Vec.new()
+    qs.push(kloks_blood.indra_decisions.DecisionQuestion {
+        key: "needs_clarification"
+        kind: .Noul
+        instructions: "Probability that essential parameters are missing from the user intention before constructing an executable workflow."
+        choices: Vec.new()
+        min_score: .None
+        max_score: .None
+    })
+    qs.push(kloks_blood.indra_decisions.DecisionQuestion {
+        key: "requires_confirmation"
+        kind: .Noul
+        instructions: "Probability that the intended workflow performs mutating or external side effects requiring user confirmation."
+        choices: Vec.new()
+        min_score: .None
+        max_score: .None
+    })
+    let targets: Vec<str> = Vec.new()
+    targets.push("cloud")
+    targets.push("remote")
+    targets.push("hybrid")
+    qs.push(kloks_blood.indra_decisions.DecisionQuestion {
+        key: "execution_target"
+        kind: .Choice
+        instructions: "Select the best execution domain (cloud, remote, or hybrid) for this workflow intention."
+        choices: move targets
+        min_score: .None
+        max_score: .None
+    })
+    move qs
+}
+
+pub fn assess_intent_via_indra_decisions<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut transport: T,
+    resolver: R,
+    owner_id: str,
+    req: WorkflowIntentRequest,
+    now_ms: u64,
+) -> WorkflowIntentDecisionSummary fails { kloks_blood.techne_contract.TechneError } {
+    let d_req = kloks_blood.indra_decisions.IndraDecisionRequest {
+        request_id: "techne-decide:${owner_id}:${now_ms}"
+        input: "INTENT: ${req.intent}\nCATALOGUE: ${req.adapter_catalogue_json}\nCONSTRAINTS: ${req.constraints_json}"
+        questions: build_intent_decision_questions()
+        preferred_provider_id: req.preferred_provider_id.clone()
+        model_id: .Some(kloks_blood.indra_decisions.GOOGLE_DECISIONS_DEFAULT_MODEL)
+        account_alias: req.account_alias.clone()
+        caller_id: "techne.workflow-decisions:${owner_id}"
+        allow_cloud: true
+        allow_local: true
+        timeout_ms: req.timeout_ms
+        now_ms: now_ms
+    }
+    let d_resp = match try kloks_blood.indra_decisions.execute_decision_with_transport(
+        mut transport,
+        resolver,
+        d_req,
+    ) {
+        .Ok(r) => r
+        .Err(err) => fail kloks_blood.techne_indra.translate_indra_error_to_techne("workflow_decisions", err)
+    }
+    let clar_p = 0.0f64
+    let conf_p = 0.0f64
+    let exec_target = "cloud"
+    for i in 0..d_resp.answers.len() {
+        let a = d_resp.answers[i]
+        if a.key == "needs_clarification" {
+            if a.noul is .Some(v) { clar_p = v }
+        } else if a.key == "requires_confirmation" {
+            if a.noul is .Some(v) { conf_p = v }
+        } else if a.key == "execution_target" {
+            if a.choice is .Some(c) { exec_target = c.clone() }
+        }
+    }
+    WorkflowIntentDecisionSummary {
+        needs_clarification_prob: clar_p
+        requires_confirmation_prob: conf_p
+        recommended_execution_target: exec_target
+        decision_provider_id: d_resp.provider_id
+        decision_model_id: d_resp.model_id
+        decision_endpoint_url: d_resp.endpoint_url
+        decision_request_id: d_resp.request_id
+    }
+}
