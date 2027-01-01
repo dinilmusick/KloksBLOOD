@@ -1,0 +1,158 @@
+namespace kloks_blood.techne_fragments
+
+// Deterministic tests for Techne 30-day recurring workflow fragment mining,
+// exact typed graph isomorphism, secret stripping, owner isolation, Indra metadata,
+// rollover expiry, and safe instantiation.
+
+priv fn mk_port(name: str, vt: kloks_blood.techne_contract.PortValueType) -> kloks_blood.techne_contract.TypedPortSpec {
+    kloks_blood.techne_contract.TypedPortSpec {
+        name: name, value_type: vt, required: true, default_value: .None
+    }
+}
+
+priv fn mk_node(
+    id: str,
+    cat: kloks_blood.techne_contract.ModuleCategory,
+    op: str,
+    cfg: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> kloks_blood.techne_contract.WorkflowNode {
+    let ins: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    ins.push(mk_port("in", .Json))
+    let outs: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    outs.push(mk_port("out", .Json))
+    kloks_blood.techne_contract.WorkflowNode {
+        node_id: id, label: id.clone(), category: cat, kind: "module_adapter",
+        operation: op, config: move cfg, input_ports: move ins, output_ports: move outs,
+    }
+}
+
+priv fn mk_edge(id: str, s: str, t: str) -> kloks_blood.techne_contract.WorkflowEdge {
+    kloks_blood.techne_contract.WorkflowEdge {
+        edge_id: id, source_node: s, source_port: "out",
+        target_node: t, target_port: "in", target_field: "payload",
+        merge_strategy: .LastWriteWins,
+    }
+}
+
+priv fn mk_search_analyse_summarise_run(
+    run_id: str,
+    wf_id: str,
+    owner: str,
+    extra_op: str,
+    finished_ms: u64,
+    status: kloks_blood.techne_contract.WorkflowRunStatus,
+    secret_val: str,
+) -> kloks_blood.techne_contract.WorkflowRun {
+    let c1: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "mode", value: "semantic" })
+    c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "query", value: "runtime-${run_id}" })
+    c1.push(kloks_blood.techne_contract.KeyValueEntry { key: "api_key", value: secret_val })
+    let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
+    nodes.push(mk_node("${wf_id}_s", .Neura, "search", move c1))
+    nodes.push(mk_node("${wf_id}_a", .Neura, "analyse", Vec.new()))
+    nodes.push(mk_node("${wf_id}_m", .Neura, "summarise", Vec.new()))
+    nodes.push(mk_node("${wf_id}_x", .Agora, extra_op, Vec.new()))
+    let edges: Vec<kloks_blood.techne_contract.WorkflowEdge> = Vec.new()
+    edges.push(mk_edge("e1", "${wf_id}_s", "${wf_id}_a"))
+    edges.push(mk_edge("e2", "${wf_id}_a", "${wf_id}_m"))
+    edges.push(mk_edge("e3", "${wf_id}_m", "${wf_id}_x"))
+    let def = kloks_blood.techne_contract.WorkflowDefinition {
+        workflow_id: wf_id.clone(), owner_id: owner.clone(), name: wf_id.clone(),
+        description: "desc", revision: 1u64, status: .Active,
+        nodes: move nodes, edges: move edges,
+        created_at_ms: finished_ms, updated_at_ms: finished_ms,
+    }
+    kloks_blood.techne_contract.WorkflowRun {
+        run_id: run_id, workflow_id: wf_id, workflow_revision: 1u64,
+        owner_id: owner, status: status, definition_snapshot: move def,
+        node_summaries: Vec.new(), started_at_ms: finished_ms, finished_at_ms: finished_ms,
+        error_message: .None,
+    }
+}
+
+struct MockIndraEnricher {}
+
+impl FragmentIndraEnricher for MockIndraEnricher {
+    fn enrich_metadata(
+        mut enricher: Self,
+        owner_id: str,
+        template: NormalizedSubgraph,
+        stats: FragmentStats,
+    ) -> FragmentMetadata fails { kloks_blood.techne_contract.TechneError } {
+        let _ = enricher
+        let _ = owner_id
+        let _ = template
+        let _ = stats
+        let tags: Vec<str> = Vec.new()
+        tags.push("research")
+        tags.push("synthesis")
+        FragmentMetadata {
+            name: "Search, Analyse, and Summarise Pipeline"
+            description: "Reusable research synthesis chain"
+            intent_classes: Vec.new(), tags: move tags, synonyms: Vec.new(),
+            enriched_by_indra: true, enrichment_provider_id: "indra.google.decisions"
+        }
+    }
+}
+
+test "mines Search->Analyse->Summarise across 3 workflows and strips secrets" {
+    let now: u64 = 5000000000u64
+    let runs: Vec<kloks_blood.techne_contract.WorkflowRun> = Vec.new()
+    runs.push(mk_search_analyse_summarise_run("r1", "wf1", "owner_a", "send_email", now - 1000u64, .Completed, "sk-secret-111"))
+    runs.push(mk_search_analyse_summarise_run("r2", "wf2", "owner_a", "post_chat", now - 2000u64, .Completed, "sk-secret-222"))
+    runs.push(mk_search_analyse_summarise_run("r3", "wf3", "owner_a", "store_doc", now - 3000u64, .Failed, "sk-secret-333"))
+    // Out-of-window run (>30 days old) must be excluded
+    runs.push(mk_search_analyse_summarise_run("r_old", "wf4", "owner_a", "archive", now - FRAGMENT_WINDOW_30D_MS - 5000u64, .Completed, "sk-old"))
+    // Different owner must remain isolated
+    runs.push(mk_search_analyse_summarise_run("r_other", "wf5", "owner_b", "send_email", now - 1500u64, .Completed, "sk-other"))
+
+    let cfg = FragmentMiningConfig.default()
+    let mined = mine_recurring_fragments(move runs, now, cfg)
+    assert mined.len() >= 1u64
+    let found_3node = false
+    for i in 0..mined.len() {
+        let f = mined[i]
+        assert f.owner_id == "owner_a"
+        if f.template.nodes.len() == 3u64 {
+            found_3node = true
+            assert f.stats.distinct_run_support == 3u64
+            assert f.stats.distinct_workflows == 3u64
+            assert f.stats.succeeded_count == 2u64
+            assert f.stats.failed_count == 1u64
+            // Secrets and volatile query must be stripped from template config
+            for n_i in 0..f.template.nodes.len() {
+                for c_i in 0..f.template.nodes[n_i].behavior_config.len() {
+                    assert f.template.nodes[n_i].behavior_config[c_i].key != "api_key"
+                    assert f.template.nodes[n_i].behavior_config[c_i].key != "query"
+                }
+            }
+        }
+    }
+    assert found_3node
+}
+
+test "Indra enrichment preserves canonical signature and enforces owner isolation on instantiate" {
+    let now: u64 = 5000000000u64
+    let runs: Vec<kloks_blood.techne_contract.WorkflowRun> = Vec.new()
+    runs.push(mk_search_analyse_summarise_run("r1", "wf1", "owner_a", "send_email", now - 1000u64, .Completed, "sk-1"))
+    runs.push(mk_search_analyse_summarise_run("r2", "wf2", "owner_a", "post_chat", now - 2000u64, .Completed, "sk-2"))
+    let mined = mine_recurring_fragments(move runs, now, FragmentMiningConfig.default())
+    assert mined.len() >= 1u64
+    let orig_sig = mined[0].canonical_signature.clone()
+    let enricher = MockIndraEnricher {}
+    let enriched = enrich_fragment_with_indra(mut enricher, clone_fragment(mined[0]))?
+    assert enriched.canonical_signature == orig_sig
+    assert enriched.metadata.enriched_by_indra == true
+    assert enriched.metadata.name == "Search, Analyse, and Summarise Pipeline"
+
+    let store = InMemoryWorkflowFragmentStore.new()
+    store = upsert_fragment(move store, clone_fragment(enriched))
+    let owner_a_hits = search_fragments(store, "owner_a", "research", false)
+    let owner_b_hits = search_fragments(store, "owner_b", "research", false)
+    assert owner_a_hits.len() == 1u64
+    assert owner_b_hits.len() == 0u64
+
+    let wf = instantiate_fragment_into_workflow(clone_fragment(enriched), "owner_a", "wf_inst_1", "Instantiated", now)?
+    assert wf.owner_id == "owner_a"
+    assert wf.nodes.len() == enriched.template.nodes.len()
+}
