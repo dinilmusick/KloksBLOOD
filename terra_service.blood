@@ -17,7 +17,7 @@ pub fn TerraBurrowStore.find_index(store: TerraBurrowStore, burrow_id: str) -> i
     let i: usize = 0
     while i < store.burrows.len() {
         if store.burrows[i].burrow_id == target {
-            return i as i64
+            return i.to_i64()
         }
         i = i + 1
     }
@@ -46,7 +46,7 @@ pub fn TerraBurrowStore.get(
     if idx < 0 {
         fail .BurrowNotFound
     }
-    store.burrows[idx as usize]
+    store.burrows[idx.to_usize()]
 }
 
 pub fn TerraBurrowStore.list_active(store: TerraBurrowStore) -> Vec<TerraBurrowRecord> {
@@ -118,6 +118,6 @@ pub fn TerraBurrowStore.link_capability(
     if idx < 0 {
         fail .BurrowNotFound
     }
-    store.burrows[idx as usize].usage.linked_capabilities.push(capability_id.trim().clone())
+    store.burrows[idx.to_usize()].usage.linked_capabilities.push(capability_id.trim().clone())
     store
 }
