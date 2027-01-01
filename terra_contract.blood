@@ -46,7 +46,7 @@ pub struct TerraBurrowUsage {
 pub struct TerraBurrowRecord {
     pub burrow_id: str
     pub name: str
-    pub region: str
+    pub r#region: str
     pub active: bool
     pub usage: TerraBurrowUsage
 }
@@ -142,7 +142,7 @@ pub fn TerraBurrowUsage.unavailable(
 pub fn TerraBurrowRecord.new(
     burrow_id: str,
     name: str,
-    region: str,
+    r#region: str,
     active: bool,
     usage: TerraBurrowUsage,
 ) -> TerraBurrowRecord fails { TerraError } {
@@ -152,7 +152,7 @@ pub fn TerraBurrowRecord.new(
     TerraBurrowRecord {
         burrow_id: burrow_id.trim().clone()
         name: name.trim().clone()
-        region: region.trim().clone()
+        r#region: r#region.trim().clone()
         active: active
         usage: usage
     }
