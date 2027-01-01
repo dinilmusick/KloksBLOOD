@@ -77,8 +77,8 @@ priv fn build_decision_schema() -> kloks_blood.indra_contract.StructuredOutputSc
     }
 }
 
-priv fn build_decision_prompt(req: WorkflowIntentRequest) -> str {
-    "Create a complete, executable Techne workflow graph for the user's intention. Return only the required structured JSON. Do not execute anything and do not invent adapters, node kinds, operations, ports, or provider endpoints. Use only the supplied registered adapter catalogue. Connect nodes with typed edges so upstream outputs feed downstream inputs; keep the graph acyclic; respect workflow limits and side-effect confirmation requirements. If essential information is missing, ask concise clarifying questions and do not claim the draft is ready to save.\n\nUSER INTENTION:\n${req.intent}\n\nREGISTERED ADAPTER CATALOGUE:\n${req.adapter_catalogue_json}\n\nAVAILABLE CONTEXT:\n${req.context_json}\n\nCONSTRAINTS:\n${req.constraints_json}\n\nThe workflow_json field must contain a serialized WorkflowDefinition-shaped object with nodes, edges, typed ports, and output node. Keep workflow metadata provisional; the host will assign owner and lifecycle metadata."
+priv fn build_decision_prompt(intent: str, catalogue: str, context: str, constraints: str) -> str {
+    "Create a complete, executable Techne workflow graph for the user's intention. Return only the required structured JSON. Do not execute anything and do not invent adapters, node kinds, operations, ports, or provider endpoints. Use only the supplied registered adapter catalogue. Connect nodes with typed edges so upstream outputs feed downstream inputs; keep the graph acyclic; respect workflow limits and side-effect confirmation requirements. If essential information is missing, ask concise clarifying questions and do not claim the draft is ready to save.\n\nUSER INTENTION:\n${intent}\n\nREGISTERED ADAPTER CATALOGUE:\n${catalogue}\n\nAVAILABLE CONTEXT:\n${context}\n\nCONSTRAINTS:\n${constraints}\n\nThe workflow_json field must contain a serialized WorkflowDefinition-shaped object with nodes, edges, typed ports, and output node. Keep workflow metadata provisional; the host will assign owner and lifecycle metadata."
 }
 
 pub fn WorkflowIntentComposer.compose<
@@ -111,7 +111,7 @@ pub fn WorkflowIntentComposer.compose<
         request_id: request_id.clone()
         operation_class: .Decision
         profile: .ComplexReasoning
-        prompt: build_decision_prompt(req)
+        prompt: build_decision_prompt(req.intent.clone(), req.adapter_catalogue_json.clone(), req.context_json.clone(), req.constraints_json.clone())
         system_prompt: .Some("You are the Techne workflow decision planner. Produce a valid workflow draft using only the registered adapter catalogue. Never execute nodes, call tools, fabricate capabilities, or include secrets. Prefer one complete workflow over a sequence of MCP tool calls. Return structured output only.")
         requirement: kloks_blood.indra_contract.IntelligenceRequirement {
             min_reasoning: 60.0f64
@@ -164,7 +164,7 @@ pub fn WorkflowIntentComposer.compose<
             false,
         )
     }
-    let mut draft = composer.decoder.decode_draft(validated.raw_json, owner_id, now_ms)?
+    let mut draft = composer.decoder.decode_draft(validated.raw_json, owner_id.clone(), now_ms)?
     draft.decision_provider_id = inference.response.provider_id.clone()
     draft.decision_model_id = inference.response.model_id.clone()
     draft.decision_request_id = inference.response.request_id.clone()
