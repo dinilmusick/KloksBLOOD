@@ -122,11 +122,11 @@ pub fn normalize_brain_summary(
     let safe_nodes: i64 = if node_count < 0 { 0 } else { node_count }
     let safe_edges: i64 = if edge_count < 0 { 0 } else { edge_count }
     NeuraBrainSummary {
-        id: id
-        name: name
-        kind: kind
-        scope_key: scope_key
-        description: description
+        id: id.clone()
+        name: name.clone()
+        kind: kind.clone()
+        scope_key: scope_key.clone()
+        description: description.clone()
         node_count: safe_nodes
         edge_count: safe_edges
     }
