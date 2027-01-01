@@ -1,0 +1,65 @@
+namespace kloks_blood.ui_polish
+
+// Shared UI state/layout contract for FloksTS/React (ataverse-ui-react) parity.
+// Covers single-click Settings node details, responsive clock clearance, and command-box wrapping.
+
+@derive(Copy, Eq, Show)
+pub enum NodeDetailsAction {
+    Open
+    Close
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommandBoxMode {
+    WrapBreakAll
+}
+
+@derive(Show)
+pub struct ClockViewportLayout {
+    pub viewport_width: u64
+    pub viewport_height: u64
+    pub horizontal_clearance: u64
+    pub max_height: u64
+}
+
+pub fn resolve_node_click_action(is_open: bool, from_toggle_button: bool) -> NodeDetailsAction {
+    if !from_toggle_button {
+        return .Open;
+    }
+    if is_open {
+        .Close
+    } else {
+        .Open
+    }
+}
+
+pub fn node_details_toggle_label(is_open: bool) -> str {
+    if is_open {
+        "Close details"
+    } else {
+        "Open details"
+    }
+}
+
+pub fn compute_clock_layout(viewport_width: u64, viewport_height: u64) -> ClockViewportLayout {
+    let clearance = if viewport_width >= 1100u64 {
+        540u64
+    } else if viewport_width >= 900u64 {
+        320u64
+    } else {
+        (viewport_width * 14u64) / 100u64
+    };
+    let scaled = (viewport_height * 42u64) / 100u64;
+    let clamped_low = if scaled < 72u64 { 72u64 } else { scaled };
+    let max_h = if clamped_low > 340u64 { 340u64 } else { clamped_low };
+    ClockViewportLayout {
+        viewport_width: viewport_width,
+        viewport_height: viewport_height,
+        horizontal_clearance: clearance,
+        max_height: max_h
+    }
+}
+
+pub fn command_box_mode() -> CommandBoxMode {
+    .WrapBreakAll
+}
