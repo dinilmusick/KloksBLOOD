@@ -1,0 +1,95 @@
+namespace kloks_blood.techne_intent_decisions_tests
+
+priv fn make_sample_questions() -> Vec<kloks_blood.indra_decisions.DecisionQuestion> {
+    let qs: Vec<kloks_blood.indra_decisions.DecisionQuestion> = Vec.new()
+    qs.push(kloks_blood.indra_decisions.DecisionQuestion {
+        key: "needs_clarification"
+        kind: .Noul
+        instructions: "Are required inputs missing?"
+        choices: Vec.new()
+        min_score: .None
+        max_score: .None
+    })
+    let targets: Vec<str> = Vec.new()
+    targets.push("cloud")
+    targets.push("remote")
+    qs.push(kloks_blood.indra_decisions.DecisionQuestion {
+        key: "execution_target"
+        kind: .Choice
+        instructions: "Pick cloud or remote"
+        choices: move targets
+        min_score: .None
+        max_score: .None
+    })
+    qs.push(kloks_blood.indra_decisions.DecisionQuestion {
+        key: "risk_score"
+        kind: .Score
+        instructions: "Risk level 0 to 1"
+        choices: Vec.new()
+        min_score: .Some(0.0f64)
+        max_score: .Some(1.0f64)
+    })
+    move qs
+}
+
+test "google decisions api builds dedicated /v1beta/decisions payload" {
+    let req = kloks_blood.indra_decisions.IndraDecisionRequest {
+        request_id: "dec-1"
+        input: "Deploy Ataverse worker"
+        questions: make_sample_questions()
+        preferred_provider_id: .Some("google_decisions")
+        model_id: .Some("gemini-decision-2")
+        account_alias: .Some("primary")
+        caller_id: "techne.test"
+        allow_cloud: true
+        allow_local: true
+        timeout_ms: 10000u64
+        now_ms: 1000u64
+    }
+    let payload = kloks_blood.indra_decisions.build_google_decisions_payload("gemini-decision-2", req)
+    assert payload.contains("\"model\":\"gemini-decision-2\"")
+    assert payload.contains("\"type\":\"noul\"")
+    assert payload.contains("\"type\":\"choice\"")
+    assert payload.contains("\"type\":\"score\"")
+    assert kloks_blood.indra_decisions.GOOGLE_DECISIONS_ENDPOINT == "https://generativelanguage.googleapis.com/v1beta/decisions"
+    assert !kloks_blood.indra_decisions.GOOGLE_DECISIONS_ENDPOINT.contains("generateContent")
+}
+
+test "google decisions api parses noul choice and score answers" {
+    let raw = "{\"answers\":{\"needs_clarification\":{\"type\":\"noul\",\"noul\":0.15,\"confidence\":0.92},\"execution_target\":{\"type\":\"choice\",\"choice\":\"remote\",\"confidence\":0.97},\"risk_score\":{\"type\":\"score\",\"score\":0.42,\"confidence\":0.88}}}"
+    let answers = kloks_blood.indra_decisions.parse_google_decisions_response(raw, make_sample_questions())
+    assert answers.len() == 3u64
+    assert answers[0].key == "needs_clarification"
+    assert answers[0].noul is .Some(_)
+    assert answers[1].choice == .Some("remote")
+    assert answers[2].score is .Some(_)
+}
+
+test "poseidon decision routing stays behind indra provider abstraction" {
+    let req = kloks_blood.indra_decisions.IndraDecisionRequest {
+        request_id: "dec-poseidon-1"
+        input: "Local automation"
+        questions: make_sample_questions()
+        preferred_provider_id: .Some("poseidon_decisions")
+        model_id: .None
+        account_alias: .None
+        caller_id: "techne.test"
+        allow_cloud: false
+        allow_local: true
+        timeout_ms: 5000u64
+        now_ms: 2000u64
+    }
+    let kind = kloks_blood.indra_decisions.resolve_decision_provider(req)
+    assert kind == .PoseidonDecisions
+}
+
+test "concrete json workflow intent decoder parses structured draft" {
+    let decoder = kloks_blood.techne_intent.JsonWorkflowIntentDecoder.new()
+    let raw = "{\"workflow_json\":\"{}\",\"rationale\":\"Runs local checks then syncs status\",\"clarifying_questions\":[\"Which branch?\"],\"suggested_changes\":[\"Add retry\"],\"requires_confirmation\":true}"
+    let draft = decoder.decode_draft(raw, "owner-1", 3000u64)?
+    assert draft.rationale == "Runs local checks then syncs status"
+    assert draft.clarifying_questions.len() == 1u64
+    assert draft.clarifying_questions[0] == "Which branch?"
+    assert draft.suggested_changes.len() == 1u64
+    assert draft.requires_confirmation == true
+}
