@@ -1,0 +1,123 @@
+namespace kloks_blood.terra_service
+
+// Pure deterministic TERRA burrow registry and usage aggregation service.
+// Zero effect imports; compatible with KloksBLOOD architecture boundary level 2.
+
+@derive(Show, std.Json)
+pub struct TerraBurrowStore {
+    pub burrows: Vec<TerraBurrowRecord>
+}
+
+pub fn TerraBurrowStore.empty() -> TerraBurrowStore {
+    TerraBurrowStore { burrows: [] }
+}
+
+pub fn TerraBurrowStore.find_index(store: TerraBurrowStore, burrow_id: str) -> i64 {
+    let target: str = burrow_id.trim().clone()
+    let mut i: usize = 0
+    while i < store.burrows.len() {
+        if store.burrows[i].burrow_id == target {
+            return i as i64
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pub fn TerraBurrowStore.register(
+    mut store: TerraBurrowStore,
+    record: TerraBurrowRecord,
+) -> TerraBurrowStore fails { TerraError } {
+    if record.burrow_id.trim().is_empty() {
+        fail .EmptyBurrowId
+    }
+    if TerraBurrowStore.find_index(store, record.burrow_id) >= 0 {
+        fail .DuplicateBurrowId
+    }
+    store.burrows.push(record)
+    store
+}
+
+pub fn TerraBurrowStore.get(
+    store: TerraBurrowStore,
+    burrow_id: str,
+) -> TerraBurrowRecord fails { TerraError } {
+    let idx: i64 = TerraBurrowStore.find_index(store, burrow_id)
+    if idx < 0 {
+        fail .BurrowNotFound
+    }
+    store.burrows[idx as usize]
+}
+
+pub fn TerraBurrowStore.list_active(store: TerraBurrowStore) -> Vec<TerraBurrowRecord> {
+    let mut active_list: Vec<TerraBurrowRecord> = []
+    let mut i: usize = 0
+    while i < store.burrows.len() {
+        if store.burrows[i].active {
+            active_list.push(store.burrows[i])
+        }
+        i = i + 1
+    }
+    active_list
+}
+
+pub fn TerraBurrowStore.aggregate_usage(store: TerraBurrowStore) -> TerraBurrowUsage {
+    let mut total: u64 = 0
+    let mut active: u64 = 0
+    let mut accounts: u64 = 0
+    let mut healthy: u64 = 0
+    let mut measured_count: u64 = 0
+    let mut categories: Vec<TerraCategoryUsage> = []
+    let mut capabilities: Vec<str> = []
+    let mut i: usize = 0
+    while i < store.burrows.len() {
+        let u: TerraBurrowUsage = store.burrows[i].usage
+        if u.usage_state == .Measured {
+            measured_count = measured_count + 1
+            total = total + u.total_shards
+            active = active + u.active_shards
+            healthy = healthy + u.healthy_shards
+        }
+        accounts = accounts + u.connected_accounts
+        let mut c: usize = 0
+        while c < u.by_category.len() {
+            categories.push(u.by_category[c])
+            c = c + 1
+        }
+        let mut k: usize = 0
+        while k < u.linked_capabilities.len() {
+            capabilities.push(u.linked_capabilities[k].clone())
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if measured_count == 0 {
+        return TerraBurrowUsage.unavailable(accounts, capabilities)
+    }
+    TerraBurrowUsage {
+        total_shards: total
+        active_shards: active
+        connected_accounts: accounts
+        healthy_shards: healthy
+        by_category: categories
+        usage_percent: TerraBurrowUsage.compute_percent(total, active)
+        usage_state: .Measured
+        linked_capabilities: capabilities
+    }
+}
+
+pub fn TerraBurrowStore.link_capability(
+    mut store: TerraBurrowStore,
+    burrow_id: str,
+    capability_id: str,
+) -> TerraBurrowStore fails { TerraError } {
+    if capability_id.trim().is_empty() {
+        fail .EmptyCapabilityId
+    }
+    let idx: i64 = TerraBurrowStore.find_index(store, burrow_id)
+    if idx < 0 {
+        fail .BurrowNotFound
+    }
+    store.burrows[idx as usize].usage.linked_capabilities.push(capability_id.trim().clone())
+    store
+}
