@@ -1,0 +1,235 @@
+namespace kloks_blood.techne_fragments
+
+// Deterministic Typed Graph Normalization, Secret/Volatile Stripping,
+// Canonical Structural Signature, and Exact Typed Graph-Isomorphism Verification.
+
+pub fn is_volatile_or_runtime_key(key: str) -> bool {
+    let k = key.trim().lower()
+    k == "input" || k == "payload" || k == "body" || k == "value" || k == "query"
+        || k == "prompt" || k == "text" || k == "message" || k == "timestamp"
+        || k == "now_ms" || k == "nonce" || k == "request_id" || k == "run_id"
+        || k == "trace_id" || k == "correlation_id" || k == "destination" || k == "target_id"
+}
+
+pub fn sanitize_behavior_config(
+    entries: Vec<kloks_blood.techne_contract.KeyValueEntry>,
+) -> Vec<kloks_blood.techne_contract.KeyValueEntry> {
+    let clean: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if kloks_blood.techne_contract.is_secret_config_key(e.key) { continue }
+        if kloks_blood.techne_contract.contains_embedded_secret_value(e.value) { continue }
+        if is_volatile_or_runtime_key(e.key) { continue }
+        clean.push(kloks_blood.techne_contract.KeyValueEntry {
+            key: e.key.trim().lower()
+            value: kloks_blood.techne_contract.redact_techne_text(e.value.trim())
+        })
+    }
+    // Deterministic bubble sort by key then value
+    let n = clean.len()
+    let i: u64 = 0u64
+    while i < n {
+        let j: u64 = i + 1u64
+        while j < n {
+            let swap = clean[j].key < clean[i].key || (clean[j].key == clean[i].key && clean[j].value < clean[i].value)
+            if swap {
+                let tmp = kloks_blood.techne_contract.KeyValueEntry { key: clean[i].key.clone(), value: clean[i].value.clone() }
+                clean[i] = kloks_blood.techne_contract.KeyValueEntry { key: clean[j].key.clone(), value: clean[j].value.clone() }
+                clean[j] = tmp
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    move clean
+}
+
+pub fn normalize_node_label(node: kloks_blood.techne_contract.WorkflowNode) -> NormalizedNodeLabel {
+    NormalizedNodeLabel {
+        category: node.category
+        kind: node.kind.trim().lower()
+        operation: node.operation.trim().lower()
+        adapter_version: kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION
+        behavior_config: sanitize_behavior_config(node.config)
+        input_ports: clone_port_specs(node.input_ports)
+        output_ports: clone_port_specs(node.output_ports)
+    }
+}
+
+pub fn node_label_key(n: NormalizedNodeLabel) -> str {
+    let cat = kloks_blood.techne_contract.ModuleCategory.canonical_name(n.category)
+    let out = "${cat}|${n.kind}|${n.operation}|v${n.adapter_version}|cfg:"
+    for i in 0..n.behavior_config.len() {
+        out.push("${n.behavior_config[i].key}=${n.behavior_config[i].value};")
+    }
+    out.push("|in:")
+    for i in 0..n.input_ports.len() {
+        out.push("${n.input_ports[i].name}:${n.input_ports[i].value_type};")
+    }
+    out.push("|out:")
+    for i in 0..n.output_ports.len() {
+        out.push("${n.output_ports[i].name}:${n.output_ports[i].value_type};")
+    }
+    out
+}
+
+pub fn fnv1a_hex_signature(data: str) -> str {
+    let hash: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    for i in 0..data.len() {
+        let b = data.byte(i).to_u64()
+        hash = (hash ^ b) * prime
+    }
+    "frag_sig_${hash}"
+}
+
+priv fn find_in_u64_vec(v: Vec<u64>, target: u64) -> Option<u64> {
+    for i in 0..v.len() {
+        if v[i] == target { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_node_index_by_id(def: kloks_blood.techne_contract.WorkflowDefinition, nid: str) -> Option<u64> {
+    for i in 0..def.nodes.len() {
+        if def.nodes[i].node_id == nid { return .Some(i) }
+    }
+    .None
+}
+
+pub fn canonicalize_subgraph(
+    def: kloks_blood.techne_contract.WorkflowDefinition,
+    subset: Vec<u64>,
+) -> NormalizedSubgraph {
+    let k = subset.len()
+    let labels: Vec<NormalizedNodeLabel> = Vec.new()
+    let keys: Vec<str> = Vec.new()
+    let order: Vec<u64> = Vec.new()
+    for i in 0..k {
+        let lbl = normalize_node_label(def.nodes[subset[i]])
+        keys.push(node_label_key(lbl))
+        labels.push(lbl)
+        order.push(i)
+    }
+    // Sort order deterministically by canonical node label key
+    for i in 0..k {
+        let j = i + 1u64
+        while j < k {
+            if keys[order[j]] < keys[order[i]] {
+                let tmp = order[i]
+                order[i] = order[j]
+                order[j] = tmp
+            }
+            j += 1u64
+        }
+    }
+    let sorted_nodes: Vec<NormalizedNodeLabel> = Vec.new()
+    let orig_subset_by_pos: Vec<u64> = Vec.new()
+    let adapters: Vec<str> = Vec.new()
+    for pos in 0..k {
+        let orig_idx = subset[order[pos]]
+        orig_subset_by_pos.push(orig_idx)
+        let lbl = normalize_node_label(def.nodes[orig_idx])
+        let adapter_key = "${kloks_blood.techne_contract.ModuleCategory.canonical_name(lbl.category)}:${lbl.operation}:v${lbl.adapter_version}"
+        adapters.push(adapter_key)
+        sorted_nodes.push(lbl)
+    }
+    let norm_edges: Vec<NormalizedEdgeLabel> = Vec.new()
+    for e_i in 0..def.edges.len() {
+        let e = def.edges[e_i]
+        let s_orig = find_node_index_by_id(def, e.source_node)
+        let t_orig = find_node_index_by_id(def, e.target_node)
+        if s_orig is .Some(so) {
+            if t_orig is .Some(to_idx) {
+                let s_pos = find_in_u64_vec(orig_subset_by_pos, so)
+                let t_pos = find_in_u64_vec(orig_subset_by_pos, to_idx)
+                if s_pos is .Some(sp) {
+                    if t_pos is .Some(tp) {
+                        norm_edges.push(NormalizedEdgeLabel {
+                            source_index: sp, target_index: tp,
+                            source_port: e.source_port.trim().lower(),
+                            target_port: e.target_port.trim().lower(),
+                            target_field: e.target_field.trim().lower(),
+                            merge_strategy: e.merge_strategy,
+                        })
+                    }
+                }
+            }
+        }
+    }
+    // Sort edges deterministically
+    for i in 0..norm_edges.len() {
+        let j = i + 1u64
+        while j < norm_edges.len() {
+            let a = norm_edges[i]
+            let b = norm_edges[j]
+            let b_less = b.source_index < a.source_index
+                || (b.source_index == a.source_index && b.target_index < a.target_index)
+                || (b.source_index == a.source_index && b.target_index == a.target_index && b.source_port < a.source_port)
+            if b_less {
+                let tmp = NormalizedEdgeLabel {
+                    source_index: a.source_index, target_index: a.target_index,
+                    source_port: a.source_port.clone(), target_port: a.target_port.clone(),
+                    target_field: a.target_field.clone(), merge_strategy: a.merge_strategy,
+                }
+                norm_edges[i] = NormalizedEdgeLabel {
+                    source_index: b.source_index, target_index: b.target_index,
+                    source_port: b.source_port.clone(), target_port: b.target_port.clone(),
+                    target_field: b.target_field.clone(), merge_strategy: b.merge_strategy,
+                }
+                norm_edges[j] = tmp
+            }
+            j += 1u64
+        }
+    }
+    let canon = "N:${sorted_nodes.len()}:"
+    for i in 0..sorted_nodes.len() { canon.push("[${i}=${node_label_key(sorted_nodes[i])}]") }
+    canon.push("|E:${norm_edges.len()}:")
+    for i in 0..norm_edges.len() {
+        let e = norm_edges[i]
+        canon.push("(${e.source_index}.${e.source_port}->${e.target_index}.${e.target_port}:${e.target_field}:${e.merge_strategy})")
+    }
+    let ext_in: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    let ext_out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    if sorted_nodes.len() > 0u64 {
+        for p in 0..sorted_nodes[0].input_ports.len() {
+            let ip = sorted_nodes[0].input_ports[p]
+            ext_in.push(kloks_blood.techne_contract.TypedPortSpec {
+                name: ip.name.clone(), value_type: ip.value_type, required: ip.required,
+                default_value: kloks_blood.techne_contract.clone_opt_str(ip.default_value),
+            })
+        }
+        let last = sorted_nodes.len() - 1u64
+        for p in 0..sorted_nodes[last].output_ports.len() {
+            let op = sorted_nodes[last].output_ports[p]
+            ext_out.push(kloks_blood.techne_contract.TypedPortSpec {
+                name: op.name.clone(), value_type: op.value_type, required: op.required,
+                default_value: kloks_blood.techne_contract.clone_opt_str(op.default_value),
+            })
+        }
+    }
+    NormalizedSubgraph {
+        nodes: move sorted_nodes, edges: move norm_edges,
+        canonical_signature: fnv1a_hex_signature(canon),
+        external_inputs: move ext_in, external_outputs: move ext_out,
+        required_adapters: move adapters,
+    }
+}
+
+pub fn subgraphs_exactly_isomorphic(a: NormalizedSubgraph, b: NormalizedSubgraph) -> bool {
+    if a.canonical_signature != b.canonical_signature { return false }
+    if a.nodes.len() != b.nodes.len() || a.edges.len() != b.edges.len() { return false }
+    for i in 0..a.nodes.len() {
+        if node_label_key(a.nodes[i]) != node_label_key(b.nodes[i]) { return false }
+    }
+    for i in 0..a.edges.len() {
+        let ea = a.edges[i]
+        let eb = b.edges[i]
+        if ea.source_index != eb.source_index || ea.target_index != eb.target_index
+            || ea.source_port != eb.source_port || ea.target_port != eb.target_port
+            || ea.target_field != eb.target_field || ea.merge_strategy != eb.merge_strategy {
+            return false
+        }
+    }
+    true
+}
