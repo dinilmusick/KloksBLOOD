@@ -10,7 +10,7 @@ pub fn test_brain_registration_and_list() -> bool {
         .Working,
         ["ataverse", "blood"],
     )
-    let mut store: NeuraSubstrateStore = NeuraSubstrateStore.empty()
+    let store: NeuraSubstrateStore = NeuraSubstrateStore.empty()
     store = NeuraSubstrateStore.register_brain(store, b1)
     let env: NeuraBrainListEnvelope = NeuraSubstrateStore.list_brains(store)
     env.contract_version == "neura.substrate.v1"
@@ -30,7 +30,7 @@ pub fn test_domain_space_nodes_and_edges() -> bool {
     let n1: NeuraDomainNode = NeuraDomainNode.new("n1", "TERRA", "terra", "working-2", 0.9)
     let n2: NeuraDomainNode = NeuraDomainNode.new("n2", "NEURA", "neura", "working-2", 0.8)
     let e1: NeuraDomainEdge = NeuraDomainEdge.new("e1", "n1", "n2", "depends_on", 0.7)
-    let mut store: NeuraSubstrateStore = NeuraSubstrateStore.empty()
+    let store: NeuraSubstrateStore = NeuraSubstrateStore.empty()
     store = NeuraSubstrateStore.register_brain(store, b1)
     store = NeuraSubstrateStore.register_space(store, s1)
     store = NeuraSubstrateStore.add_node(store, "space-1", n1)
