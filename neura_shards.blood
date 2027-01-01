@@ -1,0 +1,36 @@
+namespace kloks_blood.neura_shards
+
+// Lightweight NEURA brain & domain-space shard identity adapter.
+pub const NEURA_SHARD_SERVICE_ID: str = "neura"
+pub const NEURA_SHARD_KIND_LABEL: str = "brain"
+
+@derive(Show, std.Json)
+pub struct NeuraShardIdentity {
+    pub service_id: str
+    pub shard_id: str
+    pub brain_id: str
+    pub domain_tag: str
+}
+
+pub fn NeuraShardIdentity.new(
+    shard_id: str,
+    brain_id: str,
+    domain_tag: str,
+) -> NeuraShardIdentity fails { NeuraError } {
+    if shard_id.trim().is_empty() {
+        fail .EmptySpaceId
+    }
+    if brain_id.trim().is_empty() {
+        fail .EmptyBrainId
+    }
+    NeuraShardIdentity {
+        service_id: NEURA_SHARD_SERVICE_ID.clone()
+        shard_id: shard_id.trim().clone()
+        brain_id: brain_id.trim().clone()
+        domain_tag: domain_tag.trim().clone()
+    }
+}
+
+pub fn NeuraShardIdentity.same_shard(left: NeuraShardIdentity, right: NeuraShardIdentity) -> bool {
+    left.service_id == right.service_id && left.shard_id == right.shard_id
+}
