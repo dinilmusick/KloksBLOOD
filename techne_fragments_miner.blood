@@ -157,7 +157,7 @@ pub fn mine_recurring_fragments(runs: Vec<kloks_blood.techne_contract.WorkflowRu
                 record_bucket_run(mut buckets[bi], run, obs, weight)
             } else {
                 let nb = RawCandidateBucket {
-                    owner_id: run.owner_id.clone(), template: move sg, run_ids: Vec.new(), workflow_ids: Vec.new(),
+                    owner_id: run.owner_id.clone(), template: clone_normalized_subgraph(sg), run_ids: Vec.new(), workflow_ids: Vec.new(),
                     succeeded: 0u64, failed: 0u64, blocked: 0u64, partial: 0u64, recency_weight: 0.0, last_observed_ms: obs,
                 }
                 record_bucket_run(mut nb, run, obs, weight)
