@@ -172,15 +172,16 @@ pub fn WorkflowIntentComposer.compose<
 
     match draft.definition {
         .Some(def) => {
-            def.owner_id = owner_id.clone()
-            def.kind = .Temporary
-            def.scope = .Temporary
-            def.status = .Draft
-            def.policy = kloks_blood.techne_contract.WorkflowPolicy.default()
-            def.created_at_ms = now_ms
-            def.updated_at_ms = now_ms
-            def.expires_at_ms = .Some(now_ms + kloks_blood.techne_contract.TECHNE_TEMPORARY_RETENTION_MS)
-            let normalized = kloks_blood.techne_graph.normalize_workflow_definition(def)
+            let candidate = def
+            candidate.owner_id = owner_id.clone()
+            candidate.kind = .Temporary
+            candidate.scope = .Temporary
+            candidate.status = .Draft
+            candidate.policy = kloks_blood.techne_contract.WorkflowPolicy.default()
+            candidate.created_at_ms = now_ms
+            candidate.updated_at_ms = now_ms
+            candidate.expires_at_ms = .Some(now_ms + kloks_blood.techne_contract.TECHNE_TEMPORARY_RETENTION_MS)
+            let normalized = kloks_blood.techne_graph.normalize_workflow_definition(candidate)
             let validation = kloks_blood.techne_graph.validate_workflow_definition(normalized)
             draft.ready_to_save = validation.valid && draft.clarifying_questions.len() == 0u64
             draft.validation = .Some(validation)
