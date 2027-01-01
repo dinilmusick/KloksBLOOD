@@ -10,10 +10,10 @@ pub fn test_canonical_releases_valid() -> bool {
     let i = 0;
     while i < releases.len() {
         let ok = try {
-            kloks_blood.remote_downloads.validate_release_asset(releases[i]);
+            kloks_blood.remote_downloads.validate_release_asset(releases[i])?;
             true
-        } with {
-            kloks_blood.remote_downloads.DownloadContractError => false
+        } catch {
+            e => false
         };
         if !ok {
             return false;
@@ -27,10 +27,10 @@ pub fn test_rejects_empty_version() -> bool {
     let asset = kloks_blood.remote_downloads.canonical_android_release();
     asset.version = "";
     try {
-        kloks_blood.remote_downloads.validate_release_asset(asset);
+        kloks_blood.remote_downloads.validate_release_asset(asset)?;
         false
-    } with {
-        kloks_blood.remote_downloads.DownloadContractError => true
+    } catch {
+        e => true
     }
 }
 
@@ -38,10 +38,10 @@ pub fn test_rejects_non_https_url() -> bool {
     let asset = kloks_blood.remote_downloads.canonical_ios_release();
     asset.download_url = "http://example.com/app.ipa";
     try {
-        kloks_blood.remote_downloads.validate_release_asset(asset);
+        kloks_blood.remote_downloads.validate_release_asset(asset)?;
         false
-    } with {
-        kloks_blood.remote_downloads.DownloadContractError => true
+    } catch {
+        e => true
     }
 }
 
@@ -49,9 +49,9 @@ pub fn test_rejects_bad_sha256_len() -> bool {
     let asset = kloks_blood.remote_downloads.canonical_linux_release();
     asset.sha256 = "deadbeef";
     try {
-        kloks_blood.remote_downloads.validate_release_asset(asset);
+        kloks_blood.remote_downloads.validate_release_asset(asset)?;
         false
-    } with {
-        kloks_blood.remote_downloads.DownloadContractError => true
+    } catch {
+        e => true
     }
 }
