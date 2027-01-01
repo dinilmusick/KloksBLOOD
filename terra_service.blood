@@ -14,7 +14,7 @@ pub fn TerraBurrowStore.empty() -> TerraBurrowStore {
 
 pub fn TerraBurrowStore.find_index(store: TerraBurrowStore, burrow_id: str) -> i64 {
     let target: str = burrow_id.trim().clone()
-    let mut i: usize = 0
+    let i: usize = 0
     while i < store.burrows.len() {
         if store.burrows[i].burrow_id == target {
             return i as i64
@@ -50,8 +50,8 @@ pub fn TerraBurrowStore.get(
 }
 
 pub fn TerraBurrowStore.list_active(store: TerraBurrowStore) -> Vec<TerraBurrowRecord> {
-    let mut active_list: Vec<TerraBurrowRecord> = []
-    let mut i: usize = 0
+    let active_list: Vec<TerraBurrowRecord> = []
+    let i: usize = 0
     while i < store.burrows.len() {
         if store.burrows[i].active {
             active_list.push(store.burrows[i])
@@ -62,14 +62,14 @@ pub fn TerraBurrowStore.list_active(store: TerraBurrowStore) -> Vec<TerraBurrowR
 }
 
 pub fn TerraBurrowStore.aggregate_usage(store: TerraBurrowStore) -> TerraBurrowUsage {
-    let mut total: u64 = 0
-    let mut active: u64 = 0
-    let mut accounts: u64 = 0
-    let mut healthy: u64 = 0
-    let mut measured_count: u64 = 0
-    let mut categories: Vec<TerraCategoryUsage> = []
-    let mut capabilities: Vec<str> = []
-    let mut i: usize = 0
+    let total: u64 = 0
+    let active: u64 = 0
+    let accounts: u64 = 0
+    let healthy: u64 = 0
+    let measured_count: u64 = 0
+    let categories: Vec<TerraCategoryUsage> = []
+    let capabilities: Vec<str> = []
+    let i: usize = 0
     while i < store.burrows.len() {
         let u: TerraBurrowUsage = store.burrows[i].usage
         if u.usage_state == .Measured {
@@ -79,12 +79,12 @@ pub fn TerraBurrowStore.aggregate_usage(store: TerraBurrowStore) -> TerraBurrowU
             healthy = healthy + u.healthy_shards
         }
         accounts = accounts + u.connected_accounts
-        let mut c: usize = 0
+        let c: usize = 0
         while c < u.by_category.len() {
             categories.push(u.by_category[c])
             c = c + 1
         }
-        let mut k: usize = 0
+        let k: usize = 0
         while k < u.linked_capabilities.len() {
             capabilities.push(u.linked_capabilities[k].clone())
             k = k + 1
