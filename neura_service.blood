@@ -1,0 +1,139 @@
+namespace kloks_blood.neura_service
+
+// Pure deterministic NEURA brains and domain-space registry service.
+// Supports /api/substrate/brains* and /api/domain-space/* without effect imports.
+
+@derive(Show, std.Json)
+pub struct NeuraSubstrateStore {
+    pub brains: Vec<NeuraBrainRecord>
+    pub spaces: Vec<NeuraDomainSpace>
+    pub active_brain_id: str
+}
+
+pub fn NeuraSubstrateStore.empty() -> NeuraSubstrateStore {
+    NeuraSubstrateStore {
+        brains: []
+        spaces: []
+        active_brain_id: ""
+    }
+}
+
+pub fn NeuraSubstrateStore.find_brain_index(store: NeuraSubstrateStore, brain_id: str) -> i64 {
+    let target: str = brain_id.trim().clone()
+    let mut i: usize = 0
+    while i < store.brains.len() {
+        if store.brains[i].brain_id == target {
+            return i as i64
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pub fn NeuraSubstrateStore.find_space_index(store: NeuraSubstrateStore, space_id: str) -> i64 {
+    let target: str = space_id.trim().clone()
+    let mut i: usize = 0
+    while i < store.spaces.len() {
+        if store.spaces[i].space_id == target {
+            return i as i64
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pub fn NeuraSubstrateStore.register_brain(
+    mut store: NeuraSubstrateStore,
+    brain: NeuraBrainRecord,
+) -> NeuraSubstrateStore fails { NeuraError } {
+    if brain.brain_id.trim().is_empty() {
+        fail .EmptyBrainId
+    }
+    if NeuraSubstrateStore.find_brain_index(store, brain.brain_id) >= 0 {
+        fail .DuplicateBrainId
+    }
+    if store.active_brain_id.is_empty() {
+        store.active_brain_id = brain.brain_id.clone()
+    }
+    store.brains.push(brain)
+    store
+}
+
+pub fn NeuraSubstrateStore.get_brain(
+    store: NeuraSubstrateStore,
+    brain_id: str,
+) -> NeuraBrainRecord fails { NeuraError } {
+    let idx: i64 = NeuraSubstrateStore.find_brain_index(store, brain_id)
+    if idx < 0 {
+        fail .BrainNotFound
+    }
+    store.brains[idx as usize]
+}
+
+pub fn NeuraSubstrateStore.list_brains(store: NeuraSubstrateStore) -> NeuraBrainListEnvelope {
+    NeuraBrainListEnvelope {
+        contract_version: NEURA_CONTRACT_VERSION.clone()
+        brains: store.brains
+        total_count: store.brains.len() as u64
+        active_brain_id: store.active_brain_id.clone()
+    }
+}
+
+pub fn NeuraSubstrateStore.register_space(
+    mut store: NeuraSubstrateStore,
+    space: NeuraDomainSpace,
+) -> NeuraSubstrateStore fails { NeuraError } {
+    if NeuraSubstrateStore.find_brain_index(store, space.brain_id) < 0 {
+        fail .BrainNotFound
+    }
+    if NeuraSubstrateStore.find_space_index(store, space.space_id) >= 0 {
+        fail .DuplicateSpaceId
+    }
+    store.spaces.push(space)
+    store
+}
+
+pub fn NeuraSubstrateStore.get_space(
+    store: NeuraSubstrateStore,
+    space_id: str,
+) -> NeuraDomainSpace fails { NeuraError } {
+    let idx: i64 = NeuraSubstrateStore.find_space_index(store, space_id)
+    if idx < 0 {
+        fail .DomainSpaceNotFound
+    }
+    store.spaces[idx as usize]
+}
+
+pub fn NeuraSubstrateStore.add_node(
+    mut store: NeuraSubstrateStore,
+    space_id: str,
+    node: NeuraDomainNode,
+) -> NeuraSubstrateStore fails { NeuraError } {
+    let s_idx: i64 = NeuraSubstrateStore.find_space_index(store, space_id)
+    if s_idx < 0 {
+        fail .DomainSpaceNotFound
+    }
+    store.spaces[s_idx as usize].nodes.push(node)
+    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx as usize].brain_id)
+    if b_idx >= 0 {
+        store.brains[b_idx as usize].node_count = store.brains[b_idx as usize].node_count + 1
+    }
+    store
+}
+
+pub fn NeuraSubstrateStore.add_edge(
+    mut store: NeuraSubstrateStore,
+    space_id: str,
+    edge: NeuraDomainEdge,
+) -> NeuraSubstrateStore fails { NeuraError } {
+    let s_idx: i64 = NeuraSubstrateStore.find_space_index(store, space_id)
+    if s_idx < 0 {
+        fail .DomainSpaceNotFound
+    }
+    store.spaces[s_idx as usize].edges.push(edge)
+    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx as usize].brain_id)
+    if b_idx >= 0 {
+        store.brains[b_idx as usize].edge_count = store.brains[b_idx as usize].edge_count + 1
+    }
+    store
+}
