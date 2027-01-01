@@ -59,10 +59,14 @@ pub fn node_label_key(n: NormalizedNodeLabel) -> str {
 }
 
 pub fn fnv1a_hex_signature(data: str) -> str {
-    let hash: u64 = 14695981039346656037u64
-    let prime: u64 = 1099511628211u64
-    for i in 0..data.len() { hash = (hash ^ data.byte(i).to_u64()) * prime }
-    "frag_sig_${hash}"
+    let h1: u64 = 2166136261u64
+    let h2: u64 = 33554467u64
+    for i in 0..data.len() {
+        let b = data.byte(i).to_u64()
+        h1 = ((h1 ^ b) * 16777619u64) % 4294967291u64
+        h2 = ((h2 ^ b) * 16777259u64) % 4294967279u64
+    }
+    "frag_sig_${h1}_${h2}"
 }
 
 priv fn find_in_u64_vec(v: Vec<u64>, target: u64) -> Option<u64> {
