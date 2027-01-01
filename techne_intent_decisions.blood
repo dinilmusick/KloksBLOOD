@@ -54,7 +54,8 @@ priv fn extract_bool_prop(raw: str, key: str) -> bool {
     let needle = "\"${key}\":"
     let idx_opt: Option<u64> = try raw.find(needle)
     if idx_opt is .Some(pos) {
-        return raw.slice(pos + needle.len(), raw.len()).trim().starts_with("true")
+        let tail = raw[pos + needle.len()..raw.len()].clone()
+        return tail.trim().starts_with("true")
     }
     false
 }
