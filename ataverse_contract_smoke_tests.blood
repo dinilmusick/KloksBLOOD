@@ -25,7 +25,7 @@ test "TERRA burrow.usage passes on fixed shape and rejects broken shapes" {
         total_shards: 0
         usage_state: "unavailable"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_terra_usage(missing_usage)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_terra_usage(missing_usage)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.MissingUsage => true, e => fail e }
 
     let negative_shards = kloks_blood.ataverse_contract_tests.TerraBurrowUsageShape {
         has_usage: true
@@ -33,7 +33,7 @@ test "TERRA burrow.usage passes on fixed shape and rejects broken shapes" {
         total_shards: 2
         usage_state: "measured"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_terra_usage(negative_shards)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_terra_usage(negative_shards)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.NegativeShardMetric => true, e => fail e }
 
     let bad_state = kloks_blood.ataverse_contract_tests.TerraBurrowUsageShape {
         has_usage: true
@@ -41,7 +41,7 @@ test "TERRA burrow.usage passes on fixed shape and rejects broken shapes" {
         total_shards: 1
         usage_state: "unknown"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_terra_usage(bad_state)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_terra_usage(bad_state)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.InvalidUsageState => true, e => fail e }
 }
 
 test "NEURA /api/substrate/brains* and /api/domain-space/* reject 404 and accept valid JSON" {
@@ -51,7 +51,7 @@ test "NEURA /api/substrate/brains* and /api/domain-space/* reject 404 and accept
         content_type: "text/plain"
         body: "Not Found"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(old_404)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(old_404)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.EndpointNotFound => true, e => fail e }
 
     let domain_404 = kloks_blood.ataverse_contract_tests.ApiProbeResponse {
         path: "/api/domain-space/overview"
@@ -59,7 +59,7 @@ test "NEURA /api/substrate/brains* and /api/domain-space/* reject 404 and accept
         content_type: "text/plain"
         body: "Not Found"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(domain_404)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(domain_404)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.EndpointNotFound => true, e => fail e }
 
     let ok_brains = kloks_blood.ataverse_contract_tests.ApiProbeResponse {
         path: "/api/substrate/brains"
@@ -87,7 +87,7 @@ test "NEURA /api/substrate/brains* and /api/domain-space/* reject 404 and accept
         node_count: 12
         edge_count: 18
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_neura_brain(broken_brain)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_neura_brain(broken_brain)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.MissingBrainField => true, e => fail e }
 }
 
 test "Capabilities and FERNA /api/* never return SPA HTML" {
@@ -97,7 +97,7 @@ test "Capabilities and FERNA /api/* never return SPA HTML" {
         content_type: "text/html; charset=utf-8"
         body: "<!doctype html><html><body>SPA</body></html>"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(spa_caps)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(spa_caps)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.SpaHtmlReturned => true, e => fail e }
 
     let spa_ferna = kloks_blood.ataverse_contract_tests.ApiProbeResponse {
         path: "/api/ferna/furnaces"
@@ -105,7 +105,7 @@ test "Capabilities and FERNA /api/* never return SPA HTML" {
         content_type: "text/html"
         body: "<html><body>Fallback</body></html>"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(spa_ferna)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_api_json_response(spa_ferna)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.SpaHtmlReturned => true, e => fail e }
 
     let valid_ferna = kloks_blood.ataverse_contract_tests.ApiProbeResponse {
         path: "/api/ferna/furnaces"
@@ -123,7 +123,7 @@ test "Auth and passkey failures return explicit errors instead of silent failure
         error_code: ""
         error_message: ""
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_auth_failure(silent_fail)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_auth_failure(silent_fail)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.SilentAuthFailure => true, e => fail e }
 
     let explicit_fail = kloks_blood.ataverse_contract_tests.AuthErrorShape {
         ok: false
@@ -140,14 +140,14 @@ test "Android and iOS download config links require valid HTTPS URLs and version
         version: "1.0.0"
         url: "#"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_download_entry(dead_android)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_download_entry(dead_android)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.InvalidDownloadUrl => true, e => fail e }
 
     let dead_ios = kloks_blood.ataverse_contract_tests.DownloadEntryShape {
         platform: "ios"
         version: ""
         url: "https://example.com/ios.ipa"
     }
-    assert try { kloks_blood.ataverse_contract_tests.validate_download_entry(dead_ios)?; false } catch { e => true }
+    assert try { kloks_blood.ataverse_contract_tests.validate_download_entry(dead_ios)?; false } catch { kloks_blood.ataverse_contract_tests.AtaverseContractError.MissingVersion => true, e => fail e }
 
     let valid_android = kloks_blood.ataverse_contract_tests.DownloadEntryShape {
         platform: "android"
