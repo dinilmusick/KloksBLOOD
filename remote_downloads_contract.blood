@@ -40,7 +40,7 @@ pub fn is_https_github_release_url(url: str) -> bool {
 }
 
 pub fn is_sha256_len(hash: str) -> bool {
-    hash.len() == 64usize
+    hash.len() == 64
 }
 
 pub fn validate_release_asset(asset: RemoteReleaseAsset) -> () fails { DownloadContractError } {
