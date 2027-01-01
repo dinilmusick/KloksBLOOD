@@ -194,16 +194,16 @@ pub fn instantiate_fragment_into_workflow(
     now_ms: u64,
 ) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
     if frag.owner_id != owner_id && !frag.allow_shared_template {
-        fail kloks_blood.techne_contract.TechneError.Unauthorized("fragment is not accessible to owner")
+        fail kloks_blood.techne_contract.TechneError.new(.OwnerMismatch, "fragment is not accessible to owner", false)
     }
     if frag.lifecycle == .Deprecated {
-        fail kloks_blood.techne_contract.TechneError.InvalidGraph("cannot instantiate deprecated fragment")
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "cannot instantiate deprecated fragment", false)
     }
     let nodes: Vec<kloks_blood.techne_contract.WorkflowNode> = Vec.new()
     for i in 0..frag.template.nodes.len() {
         let tn = frag.template.nodes[i]
         if tn.adapter_version != kloks_blood.techne_contract.TECHNE_ADAPTER_CONTRACT_VERSION {
-            fail kloks_blood.techne_contract.TechneError.InvalidGraph("fragment adapter contract version drift")
+            fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "fragment adapter contract version drift", false)
         }
         nodes.push(kloks_blood.techne_contract.WorkflowNode {
             node_id: "frag_n${i}", label: tn.operation.clone(),
@@ -223,11 +223,16 @@ pub fn instantiate_fragment_into_workflow(
             target_field: te.target_field.clone(), merge_strategy: te.merge_strategy,
         })
     }
-    kloks_blood.techne_contract.WorkflowDefinition {
+    let def = kloks_blood.techne_contract.WorkflowDefinition {
         workflow_id: workflow_id, owner_id: owner_id, name: workflow_name,
         description: frag.metadata.description.clone(), revision: 1u64,
         status: kloks_blood.techne_contract.WorkflowStatus.Active,
         nodes: move nodes, edges: move edges,
         created_at_ms: now_ms, updated_at_ms: now_ms,
     }
+    let val = kloks_blood.techne_graph.validate_workflow_definition(def)
+    if !val.valid {
+        fail kloks_blood.techne_contract.TechneError.new(.InvalidDefinition, "instantiated fragment failed workflow validation", false)
+    }
+    move def
 }
