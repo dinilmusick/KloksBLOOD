@@ -129,7 +129,7 @@ pub fn WorkflowIntentComposer.compose<
             max_latency_ms: .None
         }
         preferred_provider_id: match req.preferred_provider_id {
-            .Some(provider) => .Some(provider)
+            .Some(provider) => .Some(provider.clone())
             .None => .Some("google_gemini")
         }
         allow_cloud: true
@@ -137,7 +137,7 @@ pub fn WorkflowIntentComposer.compose<
         allow_fallback: true
         stream: false
         max_tokens: 8192u64
-        account_alias: req.account_alias
+        account_alias: req.account_alias.clone()
         caller_id: "techne.workflow-planner:${owner_id}"
         poseidon_auth_token: .None
         now_ms: now_ms
