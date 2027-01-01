@@ -17,8 +17,7 @@ pub fn test_canonical_releases_valid() -> bool {
             kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
             kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => false,
             kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => false,
-            kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false,
-            e => fail e
+            kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
         };
         if !ok {
             return false;
@@ -36,7 +35,10 @@ pub fn test_rejects_empty_version() -> bool {
         false
     } catch {
         kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => true,
-        e => fail e
+        kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
     }
 }
 
@@ -47,8 +49,11 @@ pub fn test_rejects_non_https_url() -> bool {
         kloks_blood.remote_downloads.validate_release_asset(asset)?;
         false
     } catch {
+        kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => false,
+        kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
         kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => true,
-        e => fail e
+        kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
     }
 }
 
@@ -59,7 +64,10 @@ pub fn test_rejects_bad_sha256_len() -> bool {
         kloks_blood.remote_downloads.validate_release_asset(asset)?;
         false
     } catch {
+        kloks_blood.remote_downloads.DownloadContractError.EmptyVersion => false,
+        kloks_blood.remote_downloads.DownloadContractError.EmptyReleaseTag => false,
+        kloks_blood.remote_downloads.DownloadContractError.InvalidUrl => false,
         kloks_blood.remote_downloads.DownloadContractError.InvalidSha256 => true,
-        e => fail e
+        kloks_blood.remote_downloads.DownloadContractError.InvalidVersionCode => false
     }
 }
