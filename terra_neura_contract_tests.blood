@@ -1,0 +1,58 @@
+namespace kloks_blood.terra_neura_contract_tests
+
+// Unit tests for kloks_blood.terra_neura_contract.
+
+pub fn test_default_burrow_usage_is_unavailable() -> bool {
+    let u: kloks_blood.terra_neura_contract.TerraBurrowUsage = kloks_blood.terra_neura_contract.default_burrow_usage()
+    u.active_shards == 0
+        && u.total_shards == 0
+        && u.usage_state == "unavailable"
+}
+
+pub fn test_calculate_burrow_usage_clamps_and_marks_measured() -> bool {
+    let u: kloks_blood.terra_neura_contract.TerraBurrowUsage = kloks_blood.terra_neura_contract.calculate_burrow_usage(-2, 0, -5, 128, 256, true)
+    u.active_shards == 0
+        && u.total_shards == 0
+        && u.requests_last_24h == 0
+        && u.memory_mb == 128
+        && u.storage_mb == 256
+        && u.usage_state == "measured"
+}
+
+pub fn test_calculate_burrow_usage_preserves_total_floor() -> bool {
+    let u: kloks_blood.terra_neura_contract.TerraBurrowUsage = kloks_blood.terra_neura_contract.calculate_burrow_usage(3, 1, 42, 64, 128, true)
+    u.active_shards == 3
+        && u.total_shards == 3
+        && u.usage_state == "measured"
+}
+
+pub fn test_normalize_terra_summary_states() -> bool {
+    let s1: kloks_blood.terra_neura_contract.TerraOverviewSummary = kloks_blood.terra_neura_contract.normalize_terra_summary(2, 1, 4, 2, true)
+    let s2: kloks_blood.terra_neura_contract.TerraOverviewSummary = kloks_blood.terra_neura_contract.normalize_terra_summary(0, 0, 0, 0, false)
+    s1.usage_state == "measured"
+        && s1.active_shards == 2
+        && s2.usage_state == "unavailable"
+}
+
+pub fn test_normalize_brain_summary_non_negative() -> bool {
+    let b: kloks_blood.terra_neura_contract.NeuraBrainSummary = kloks_blood.terra_neura_contract.normalize_brain_summary(
+        "brain-default",
+        "Primary Brain",
+        "long_term",
+        "visions:brain:brain-default",
+        "Default constellation",
+        -3,
+        -1,
+    )
+    b.id == "brain-default"
+        && b.node_count == 0
+        && b.edge_count == 0
+}
+
+pub fn test_normalize_intelligence_refresh_counts() -> bool {
+    let r: kloks_blood.terra_neura_contract.IntelligenceRefreshResult = kloks_blood.terra_neura_contract.normalize_intelligence_refresh(true, 12, 3, -1)
+    r.ok == true
+        && r.models_seen == 12
+        && r.providers_probed == 3
+        && r.error_count == 0
+}
