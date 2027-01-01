@@ -16,7 +16,7 @@ pub fn NeuraShardIdentity.new(
     shard_id: str,
     brain_id: str,
     domain_tag: str,
-) -> NeuraShardIdentity fails { NeuraError } {
+) -> NeuraShardIdentity fails { kloks_blood.neura_contract.NeuraError } {
     if shard_id.trim().is_empty() {
         fail .EmptySpaceId
     }
