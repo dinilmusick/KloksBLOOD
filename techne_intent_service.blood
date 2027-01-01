@@ -1,0 +1,28 @@
+namespace kloks_blood.techne_intent_service
+
+// TechneService facade entry point for intention-driven workflow composition.
+// The composer returns a validated draft only; saving/execution remain explicit
+// Techne operations after client review and any required confirmation.
+
+pub fn TechneService.compose_from_intent<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    D: kloks_blood.techne_intent.WorkflowIntentDecoder,
+    S: kloks_blood.techne_store.WorkflowStore,
+    DS: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    mut svc: kloks_blood.techne_service.TechneService<S, DS, E>,
+    mut composer: kloks_blood.techne_intent.WorkflowIntentComposer<R, T, D>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    request: kloks_blood.techne_intent.WorkflowIntentRequest,
+    now_ms: u64,
+) -> kloks_blood.techne_intent.WorkflowIntentDraft fails { kloks_blood.techne_contract.TechneError } {
+    kloks_blood.techne_intent.WorkflowIntentComposer.compose(
+        mut composer,
+        svc,
+        caller,
+        request,
+        now_ms,
+    )?
+}

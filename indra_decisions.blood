@@ -1,0 +1,125 @@
+namespace kloks_blood.indra_decisions
+
+// Dedicated Decisions API routing owned by Indra (Part 1: contracts & payload builder).
+// Supports Google's dedicated Decisions API (POST /v1beta/decisions with
+// gemini-decision-2 / gemini-decision-1) and preserves the Poseidon -> Indra -> Techne
+// provider abstraction for future hosted local decision models.
+
+pub const GOOGLE_DECISIONS_PROVIDER_ID: str = "google_decisions"
+pub const GOOGLE_DECISIONS_ENDPOINT: str = "https://generativelanguage.googleapis.com/v1beta/decisions"
+pub const GOOGLE_DECISIONS_DEFAULT_MODEL: str = "gemini-decision-2"
+pub const POSEIDON_DECISIONS_PROVIDER_ID: str = "poseidon_decisions"
+
+@derive(Eq, Show, std.Json)
+pub enum DecisionQuestionKind {
+    Noul
+    Choice
+    Score
+}
+
+@derive(Eq, Show, std.Json)
+pub enum DecisionProviderKind {
+    GoogleDecisions
+    PoseidonDecisions
+    CustomDecisions
+}
+
+@derive(Show, std.Json)
+pub struct DecisionQuestion {
+    pub key: str
+    pub kind: DecisionQuestionKind
+    pub instructions: str
+    pub choices: Vec<str>
+    pub min_score: Option<f64>
+    pub max_score: Option<f64>
+}
+
+@derive(Show, std.Json)
+pub struct IndraDecisionRequest {
+    pub request_id: str
+    pub input: str
+    pub questions: Vec<DecisionQuestion>
+    pub preferred_provider_id: Option<str>
+    pub model_id: Option<str>
+    pub account_alias: Option<str>
+    pub caller_id: str
+    pub allow_cloud: bool
+    pub allow_local: bool
+    pub timeout_ms: u64
+    pub now_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct DecisionAnswer {
+    pub key: str
+    pub kind: DecisionQuestionKind
+    pub noul: Option<f64>
+    pub choice: Option<str>
+    pub score: Option<f64>
+    pub confidence: f64
+}
+
+@derive(Show, std.Json)
+pub struct IndraDecisionResponse {
+    pub request_id: str
+    pub provider_id: str
+    pub provider_kind: DecisionProviderKind
+    pub model_id: str
+    pub endpoint_url: str
+    pub answers: Vec<DecisionAnswer>
+    pub latency_ms: u64
+}
+
+priv fn escape_json(s: str) -> str {
+    s.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+}
+
+priv fn serialize_question_json(q: DecisionQuestion) -> str {
+    let key_esc = escape_json(q.key)
+    let inst_esc = escape_json(q.instructions)
+    match q.kind {
+        .Noul => "\"${key_esc}\":{\"type\":\"noul\",\"instructions\":\"${inst_esc}\"}"
+        .Choice => {
+            let opts = ""
+            for i in 0..q.choices.len() {
+                if i > 0u64 { opts.push(",") }
+                opts.push("\"${escape_json(q.choices[i])}\"")
+            }
+            "\"${key_esc}\":{\"type\":\"choice\",\"instructions\":\"${inst_esc}\",\"criteria\":{\"choices\":[${opts}]}}"
+        }
+        .Score => {
+            let lo = match q.min_score { .Some(v) => v, .None => 0.0f64 }
+            let hi = match q.max_score { .Some(v) => v, .None => 1.0f64 }
+            "\"${key_esc}\":{\"type\":\"score\",\"instructions\":\"${inst_esc}\",\"criteria\":{\"min\":${lo},\"max\":${hi}}}"
+        }
+    }
+}
+
+pub fn build_google_decisions_payload(
+    model_id: str,
+    req: IndraDecisionRequest,
+) -> str {
+    let q_buf = ""
+    for i in 0..req.questions.len() {
+        if i > 0u64 { q_buf.push(",") }
+        q_buf.push(serialize_question_json(req.questions[i]))
+    }
+    let input_esc = escape_json(req.input)
+    let model_esc = escape_json(model_id)
+    "{\"model\":\"${model_esc}\",\"input\":\"${input_esc}\",\"questions\":{${q_buf}}}"
+}
+
+pub fn resolve_decision_provider(req: IndraDecisionRequest) -> DecisionProviderKind {
+    match req.preferred_provider_id {
+        .Some(pid) => {
+            if pid == POSEIDON_DECISIONS_PROVIDER_ID || pid == "poseidon" { return .PoseidonDecisions }
+            if pid == GOOGLE_DECISIONS_PROVIDER_ID || pid == "google_gemini" { return .GoogleDecisions }
+            .CustomDecisions
+        }
+        .None => if !req.allow_cloud && req.allow_local { .PoseidonDecisions } else { .GoogleDecisions }
+    }
+}

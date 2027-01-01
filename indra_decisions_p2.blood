@@ -1,0 +1,163 @@
+namespace kloks_blood.indra_decisions
+
+// Dedicated Google Decisions API response parser and Pandora-authenticated
+// HTTP transport execution (Part 2).
+
+priv fn find_key_block(body: str, key: str) -> Option<str> {
+    let needle = "\"${key}\":"
+    let idx_opt: Option<u64> = try body.find(needle)
+    match idx_opt {
+        .Some(pos) => .Some(body[pos + needle.len()..body.len()].clone())
+        .None => .None
+    }
+}
+
+priv fn parse_json_str_after(slice: str, field: str) -> Option<str> {
+    let needle = "\"${field}\":"
+    let idx_opt: Option<u64> = try slice.find(needle)
+    if idx_opt is .Some(pos) {
+        let i = pos + needle.len()
+        while i < slice.len() && (slice.byte(i) == 32u8 || slice.byte(i) == 9u8) { i += 1u64 }
+        if i < slice.len() && slice.byte(i) == 34u8 {
+            let out = ""
+            i += 1u64
+            while i < slice.len() {
+                let b = slice.byte(i)
+                if b == 34u8 { return .Some(out) }
+                out.push_char(std.text.Char(b.to_u32()))
+                i += 1u64
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_json_f64_after(slice: str, field: str) -> Option<f64> {
+    let needle = "\"${field}\":"
+    let idx_opt: Option<u64> = try slice.find(needle)
+    if idx_opt is .Some(pos) {
+        let i = pos + needle.len()
+        while i < slice.len() && (slice.byte(i) == 32u8 || slice.byte(i) == 9u8) { i += 1u64 }
+        let num = ""
+        while i < slice.len() {
+            let b = slice.byte(i)
+            let is_num = (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8
+            if !is_num { break }
+            num.push_char(std.text.Char(b.to_u32()))
+            i += 1u64
+        }
+        if !num.is_empty() {
+            let parsed: Option<f64> = try std.num.parse_f64(num)
+            return parsed
+        }
+    }
+    .None
+}
+
+pub fn parse_google_decisions_response(
+    body: str,
+    questions: Vec<DecisionQuestion>,
+) -> Vec<DecisionAnswer> {
+    let answers: Vec<DecisionAnswer> = Vec.new()
+    for i in 0..questions.len() {
+        let q = questions[i]
+        let slice = match find_key_block(body, q.key) {
+            .Some(s) => s
+            .None => ""
+        }
+        let conf = match parse_json_f64_after(slice, "confidence") {
+            .Some(c) => c
+            .None => 0.0f64
+        }
+        let ans = match q.kind {
+            .Noul => DecisionAnswer {
+                key: q.key.clone(), kind: .Noul, noul: parse_json_f64_after(slice, "noul"), choice: .None, score: .None, confidence: conf
+            }
+            .Choice => DecisionAnswer {
+                key: q.key.clone(), kind: .Choice, noul: .None, choice: parse_json_str_after(slice, "choice"), score: .None, confidence: conf
+            }
+            .Score => DecisionAnswer {
+                key: q.key.clone(), kind: .Score, noul: .None, choice: .None, score: parse_json_f64_after(slice, "score"), confidence: conf
+            }
+        }
+        answers.push(ans)
+    }
+    move answers
+}
+
+priv fn resolve_google_decisions_grant<R: kloks_blood.provider_contract.PandoraCredentialResolver>(
+    resolver: R,
+    req: IndraDecisionRequest,
+) -> kloks_blood.provider_contract.PandoraCredentialGrant fails { kloks_blood.indra_contract.IndraError } {
+    let dec_aliases = resolver.list_account_aliases(GOOGLE_DECISIONS_PROVIDER_ID)
+    let use_provider = if dec_aliases.len() > 0u64 { GOOGLE_DECISIONS_PROVIDER_ID } else { "google_gemini" }
+    let aliases = resolver.list_account_aliases(use_provider)
+    let alias = match req.account_alias {
+        .Some(a) => a.clone()
+        .None => {
+            if aliases.len() == 0u64 {
+                fail kloks_blood.indra_contract.IndraError.new(
+                    .InvalidCredentials, "No Pandora account alias configured for Google Decisions API", .Some(GOOGLE_DECISIONS_PROVIDER_ID), false,
+                )
+            }
+            aliases[0].clone()
+        }
+    }
+    let cred_ref = kloks_blood.provider_contract.PandoraCredentialRef {
+        provider_id: use_provider, account_alias: alias, account_id: .None, requested_scopes: Vec.new()
+    }
+    match try resolver.resolve_grant(cred_ref, req.now_ms) {
+        .Ok(g) => g
+        .Err(err) => fail kloks_blood.indra_contract.IndraError.new(.InvalidCredentials, err.message, .Some(GOOGLE_DECISIONS_PROVIDER_ID), false)
+    }
+}
+
+pub fn execute_decision_with_transport<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+>(
+    mut transport: T,
+    resolver: R,
+    req: IndraDecisionRequest,
+) -> IndraDecisionResponse fails { kloks_blood.indra_contract.IndraError } {
+    if req.input.trim().is_empty() || req.questions.len() == 0u64 {
+        fail kloks_blood.indra_contract.IndraError.new(.InvalidRequest, "Decision input and at least one question are required", .None, false)
+    }
+    if resolve_decision_provider(req) == .PoseidonDecisions {
+        fail kloks_blood.indra_contract.IndraError.new(
+            .NoCompatibleProvider,
+            "No operational Poseidon hosted decision model endpoint is registered; route via Google Decisions API or register a Poseidon decision shard",
+            .Some(POSEIDON_DECISIONS_PROVIDER_ID),
+            false,
+        )
+    }
+    let model_id = match req.model_id {
+        .Some(m) => if m.trim().is_empty() { GOOGLE_DECISIONS_DEFAULT_MODEL } else { m.clone() }
+        .None => GOOGLE_DECISIONS_DEFAULT_MODEL
+    }
+    let grant = resolve_google_decisions_grant(resolver, req)?
+    let headers: Vec<kloks_blood.provider_http.HttpHeader> = Vec.new()
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "Content-Type", value: "application/json" })
+    headers.push(kloks_blood.provider_http.HttpHeader { name: "x-goog-api-key", value: grant.secret_value.clone() })
+    let body = build_google_decisions_payload(model_id.clone(), req)
+    let http_req = kloks_blood.provider_http.HttpRequest {
+        method: .Post, url: GOOGLE_DECISIONS_ENDPOINT, headers: move headers, body: .Some(body),
+        timeout_ms: if req.timeout_ms == 0u64 { 15000u64 } else { req.timeout_ms },
+        trace_id: req.request_id.clone(), idempotency_key: .Some(req.request_id.clone()),
+    }
+    let resp = match try transport.send(http_req) {
+        .Ok(r) => r
+        .Err(.Timeout) => fail kloks_blood.indra_contract.IndraError.new(.InferenceTimeout, "Google Decisions API timed out", .Some(GOOGLE_DECISIONS_PROVIDER_ID), true)
+        .Err(_) => fail kloks_blood.indra_contract.IndraError.new(.ProviderOutage, "Google Decisions API transport failure", .Some(GOOGLE_DECISIONS_PROVIDER_ID), true)
+    }
+    if resp.status_code < 200u64 || resp.status_code >= 300u64 {
+        let safe = kloks_blood.indra_contract.redact_indra_secrets(resp.body, .Some(grant.secret_value.clone()))
+        fail kloks_blood.indra_contract.IndraError.new(.ProviderOutage, "Decisions API HTTP ${resp.status_code}: ${safe}", .Some(GOOGLE_DECISIONS_PROVIDER_ID), resp.status_code >= 500u64)
+    }
+    let answers = parse_google_decisions_response(resp.body, req.questions)
+    IndraDecisionResponse {
+        request_id: req.request_id.clone(), provider_id: GOOGLE_DECISIONS_PROVIDER_ID,
+        provider_kind: .GoogleDecisions, model_id: model_id,
+        endpoint_url: GOOGLE_DECISIONS_ENDPOINT, answers: move answers, latency_ms: resp.latency_ms,
+    }
+}

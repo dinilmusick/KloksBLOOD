@@ -1,0 +1,195 @@
+namespace kloks_blood.techne_intent
+
+// Decision-assisted workflow authoring for Techne.
+// The model never calls provider APIs directly: all decisions flow through
+// Indra, which owns provider discovery, scoring, Gravity placement, Pandora
+// credentials, and Poseidon-backed local inference.
+
+@derive(Show, std.Json)
+pub struct WorkflowIntentRequest {
+    pub intent: str
+    pub adapter_catalogue_json: str
+    pub context_json: str
+    pub constraints_json: str
+    pub preferred_provider_id: Option<str>
+    pub account_alias: Option<str>
+    pub timeout_ms: u64
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowIntentDraft {
+    pub definition: Option<kloks_blood.techne_contract.WorkflowDefinition>
+    pub rationale: str
+    pub clarifying_questions: Vec<str>
+    pub suggested_changes: Vec<str>
+    pub requires_confirmation: bool
+    pub ready_to_save: bool
+    pub validation: Option<kloks_blood.techne_contract.WorkflowValidationResult>
+    pub decision_provider_id: str
+    pub decision_model_id: str
+    pub decision_request_id: str
+}
+
+pub trait WorkflowIntentDecoder {
+    fn decode_draft(
+        mut decoder: Self,
+        raw_json: str,
+        owner_id: str,
+        now_ms: u64,
+    ) -> WorkflowIntentDraft fails { kloks_blood.techne_contract.TechneError }
+}
+
+pub struct WorkflowIntentComposer<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    D: WorkflowIntentDecoder,
+> {
+    pub indra: kloks_blood.indra_service.IndraService
+    pub resolver: R
+    pub transport: T
+    pub decoder: D
+}
+
+pub fn WorkflowIntentComposer.new<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    D: WorkflowIntentDecoder,
+>(
+    move indra: kloks_blood.indra_service.IndraService,
+    move resolver: R,
+    move transport: T,
+    move decoder: D,
+) -> WorkflowIntentComposer<R, T, D> {
+    WorkflowIntentComposer {
+        indra: move indra
+        resolver: move resolver
+        transport: move transport
+        decoder: move decoder
+    }
+}
+
+priv fn build_decision_schema() -> kloks_blood.indra_contract.StructuredOutputSchema {
+    kloks_blood.indra_contract.StructuredOutputSchema {
+        schema_name: "techne_workflow_intent_draft"
+        fields: Vec.new()
+        raw_json_schema: .Some("{\"type\":\"object\",\"properties\":{\"workflow_json\":{\"type\":\"string\"},\"rationale\":{\"type\":\"string\"},\"clarifying_questions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"suggested_changes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"requires_confirmation\":{\"type\":\"boolean\"}},\"required\":[\"workflow_json\",\"rationale\",\"clarifying_questions\",\"suggested_changes\",\"requires_confirmation\"],\"additionalProperties\":false}")
+        strict: true
+    }
+}
+
+priv fn build_decision_prompt(intent: str, catalogue: str, context: str, constraints: str) -> str {
+    "Create a complete, executable Techne workflow graph for the user's intention. Return only the required structured JSON. Do not execute anything and do not invent adapters, node kinds, operations, ports, or provider endpoints. Use only the supplied registered adapter catalogue. Connect nodes with typed edges so upstream outputs feed downstream inputs; keep the graph acyclic; respect workflow limits and side-effect confirmation requirements. If essential information is missing, ask concise clarifying questions and do not claim the draft is ready to save.\n\nUSER INTENTION:\n${intent}\n\nREGISTERED ADAPTER CATALOGUE:\n${catalogue}\n\nAVAILABLE CONTEXT:\n${context}\n\nCONSTRAINTS:\n${constraints}\n\nThe workflow_json field must contain a serialized WorkflowDefinition-shaped object with nodes, edges, typed ports, and output node. Keep workflow metadata provisional; the host will assign owner and lifecycle metadata."
+}
+
+pub fn WorkflowIntentComposer.compose<
+    R: kloks_blood.provider_contract.PandoraCredentialResolver,
+    T: kloks_blood.provider_http.HttpTransport,
+    D: WorkflowIntentDecoder,
+    S: kloks_blood.techne_store.WorkflowStore,
+    DS: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    mut composer: WorkflowIntentComposer<R, T, D>,
+    svc: kloks_blood.techne_service.TechneService<S, DS, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    req: WorkflowIntentRequest,
+    now_ms: u64,
+) -> WorkflowIntentDraft fails { kloks_blood.techne_contract.TechneError } {
+    let owner_id = caller.owner_id.clone()
+    kloks_blood.techne_service.TechneService.authorize(svc, caller, false)?
+    if req.intent.trim().is_empty() || req.adapter_catalogue_json.trim().is_empty() {
+        fail kloks_blood.techne_contract.TechneError.new(
+            .InvalidDefinition,
+            "Workflow intent and registered adapter catalogue are required",
+            false,
+        )
+    }
+
+    let request_id = "techne-intent:${owner_id}:${now_ms}"
+    let schema = build_decision_schema()
+    let inference_req = kloks_blood.indra_contract.IndraInferenceRequest {
+        request_id: request_id.clone()
+        operation_class: .Decision
+        profile: .ComplexReasoning
+        prompt: build_decision_prompt(req.intent.clone(), req.adapter_catalogue_json.clone(), req.context_json.clone(), req.constraints_json.clone())
+        system_prompt: .Some("You are the Techne workflow decision planner. Produce a valid workflow draft using only the registered adapter catalogue. Never execute nodes, call tools, fabricate capabilities, or include secrets. Prefer one complete workflow over a sequence of MCP tool calls. Return structured output only.")
+        requirement: kloks_blood.indra_contract.IntelligenceRequirement {
+            min_reasoning: 60.0f64
+            min_coding: 0.0f64
+            min_mathematics: 0.0f64
+            min_tool_usage: 0.0f64
+            min_context_tokens: 8192u64
+            deficit_tolerance: 10.0f64
+            require_tools: false
+            require_structured_output: true
+            require_streaming: false
+            require_verified_evidence: false
+            preferred_category: .None
+            max_cost_per_1k_usd: .None
+            max_latency_ms: .None
+        }
+        preferred_provider_id: match req.preferred_provider_id {
+            .Some(provider) => .Some(provider.clone())
+            .None => .Some("google_gemini")
+        }
+        allow_cloud: true
+        allow_local: true
+        allow_fallback: true
+        stream: false
+        max_tokens: 8192u64
+        account_alias: req.account_alias.clone()
+        caller_id: "techne.workflow-planner:${owner_id}"
+        poseidon_auth_token: .None
+        now_ms: now_ms
+    }
+    let opts = kloks_blood.indra_contract.IndraStructuredInferenceOptions {
+        structured_output_schema: .Some(schema)
+        timeout_ms: .Some(req.timeout_ms)
+        cancelled: false
+    }
+    let inference = match try composer.indra.infer_structured_with_transport(
+        mut composer.transport,
+        composer.resolver,
+        inference_req,
+        opts,
+    ) {
+        .Ok(result) => result
+        .Err(err) => fail kloks_blood.techne_indra.translate_indra_error_to_techne("workflow_intent", err)
+    }
+    let validated = match inference.structured_output {
+        .Some(output) => output
+        .None => fail kloks_blood.techne_contract.TechneError.new(
+            .InvalidStructuredOutput,
+            "Indra returned no validated workflow-intent structure",
+            false,
+        )
+    }
+    let draft = composer.decoder.decode_draft(validated.raw_json, owner_id.clone(), now_ms)?
+    draft.decision_provider_id = inference.response.provider_id.clone()
+    draft.decision_model_id = inference.response.model_id.clone()
+    draft.decision_request_id = inference.response.request_id.clone()
+    draft.ready_to_save = false
+
+    match draft.definition {
+        .Some(def) => {
+            let candidate = def
+            candidate.owner_id = owner_id.clone()
+            candidate.kind = .Temporary
+            candidate.scope = .Temporary
+            candidate.status = .Draft
+            candidate.policy = kloks_blood.techne_contract.WorkflowPolicy.default()
+            candidate.created_at_ms = now_ms
+            candidate.updated_at_ms = now_ms
+            candidate.expires_at_ms = .Some(now_ms + kloks_blood.techne_contract.TECHNE_TEMPORARY_RETENTION_MS)
+            let normalized = kloks_blood.techne_graph.normalize_workflow_definition(candidate)
+            let validation = kloks_blood.techne_graph.validate_workflow_definition(normalized)
+            draft.ready_to_save = validation.valid && draft.clarifying_questions.len() == 0u64
+            draft.validation = .Some(validation)
+            draft.definition = .Some(normalized)
+        }
+        .None => {
+            draft.ready_to_save = false
+        }
+    }
+    draft
+}
