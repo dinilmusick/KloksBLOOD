@@ -1,0 +1,182 @@
+namespace kloks_blood.techne_fragments
+
+// Techne Recurring Workflow Fragment Discovery — Canonical Contracts, Stats,
+// Indra Metadata Enricher Port, and Owner-Isolated Fragment Store.
+
+pub const FRAGMENT_WINDOW_30D_MS: u64 = 2592000000u64
+pub const FRAGMENT_DEFAULT_MIN_SUPPORT: u64 = 2u64
+pub const FRAGMENT_DEFAULT_MIN_WORKFLOWS: u64 = 2u64
+pub const FRAGMENT_DEFAULT_MIN_NODES: u64 = 2u64
+pub const FRAGMENT_DEFAULT_MAX_NODES: u64 = 8u64
+pub const FRAGMENT_DEFAULT_MAX_CANDIDATES: u64 = 128u64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FragmentLifecycle {
+    Candidate
+    Active
+    Stale
+    Deprecated
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct FragmentMiningConfig {
+    pub window_ms: u64
+    pub min_support: u64
+    pub min_distinct_workflows: u64
+    pub min_nodes: u64
+    pub max_nodes: u64
+    pub max_candidates_per_run: u64
+    pub recency_half_life_ms: u64
+}
+
+pub fn FragmentMiningConfig.default() -> FragmentMiningConfig {
+    FragmentMiningConfig {
+        window_ms: FRAGMENT_WINDOW_30D_MS
+        min_support: FRAGMENT_DEFAULT_MIN_SUPPORT
+        min_distinct_workflows: FRAGMENT_DEFAULT_MIN_WORKFLOWS
+        min_nodes: FRAGMENT_DEFAULT_MIN_NODES
+        max_nodes: FRAGMENT_DEFAULT_MAX_NODES
+        max_candidates_per_run: FRAGMENT_DEFAULT_MAX_CANDIDATES
+        recency_half_life_ms: 604800000u64
+    }
+}
+
+@derive(Show, std.Json)
+pub struct NormalizedNodeLabel {
+    pub category: kloks_blood.techne_contract.ModuleCategory
+    pub kind: str
+    pub operation: str
+    pub adapter_version: u64
+    pub behavior_config: Vec<kloks_blood.techne_contract.KeyValueEntry>
+    pub input_ports: Vec<kloks_blood.techne_contract.TypedPortSpec>
+    pub output_ports: Vec<kloks_blood.techne_contract.TypedPortSpec>
+}
+
+@derive(Show, std.Json)
+pub struct NormalizedEdgeLabel {
+    pub source_index: u64
+    pub target_index: u64
+    pub source_port: str
+    pub target_port: str
+    pub target_field: str
+    pub merge_strategy: kloks_blood.techne_contract.FanInMergeStrategy
+}
+
+@derive(Show, std.Json)
+pub struct NormalizedSubgraph {
+    pub nodes: Vec<NormalizedNodeLabel>
+    pub edges: Vec<NormalizedEdgeLabel>
+    pub canonical_signature: str
+    pub external_inputs: Vec<kloks_blood.techne_contract.TypedPortSpec>
+    pub external_outputs: Vec<kloks_blood.techne_contract.TypedPortSpec>
+    pub required_adapters: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct FragmentStats {
+    pub distinct_run_support: u64
+    pub eligible_run_count: u64
+    pub support_ratio: f64
+    pub distinct_workflows: u64
+    pub succeeded_count: u64
+    pub failed_count: u64
+    pub blocked_count: u64
+    pub partial_count: u64
+    pub success_ratio: f64
+    pub recency_weighted_support: f64
+    pub last_observed_ms: u64
+    pub rank_score: f64
+    pub source_run_ids: Vec<str>
+    pub source_workflow_ids: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct FragmentMetadata {
+    pub name: str
+    pub description: str
+    pub intent_classes: Vec<str>
+    pub tags: Vec<str>
+    pub synonyms: Vec<str>
+    pub enriched_by_indra: bool
+    pub enrichment_provider_id: str
+}
+
+@derive(Show, std.Json)
+pub struct WorkflowFragment {
+    pub fragment_id: str
+    pub owner_id: str
+    pub canonical_signature: str
+    pub revision: u64
+    pub lifecycle: FragmentLifecycle
+    pub template: NormalizedSubgraph
+    pub metadata: FragmentMetadata
+    pub stats: FragmentStats
+    pub allow_shared_template: bool
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub trait FragmentIndraEnricher {
+    fn enrich_metadata(
+        mut enricher: Self,
+        owner_id: str,
+        template: NormalizedSubgraph,
+        stats: FragmentStats,
+    ) -> FragmentMetadata fails { kloks_blood.techne_contract.TechneError }
+}
+
+pub struct DefaultFragmentMetadataEnricher {}
+
+pub fn DefaultFragmentMetadataEnricher.new() -> DefaultFragmentMetadataEnricher {
+    DefaultFragmentMetadataEnricher {}
+}
+
+impl FragmentIndraEnricher for DefaultFragmentMetadataEnricher {
+    fn enrich_metadata(
+        mut enricher: Self,
+        owner_id: str,
+        template: NormalizedSubgraph,
+        stats: FragmentStats,
+    ) -> FragmentMetadata fails { kloks_blood.techne_contract.TechneError } {
+        let _ = enricher
+        let _ = owner_id
+        let ops = ""
+        let tags: Vec<str> = Vec.new()
+        let intents: Vec<str> = Vec.new()
+        for i in 0..template.nodes.len() {
+            let n = template.nodes[i]
+            if i > 0u64 { ops.push(" -> ") }
+            ops.push(n.operation.clone())
+            tags.push(n.operation.clone())
+            intents.push(kloks_blood.techne_contract.ModuleCategory.canonical_name(n.category))
+        }
+        FragmentMetadata {
+            name: "Recurring Fragment: ${ops}"
+            description: "Learned from ${stats.distinct_run_support} distinct runs across ${stats.distinct_workflows} workflows."
+            intent_classes: move intents
+            tags: move tags
+            synonyms: Vec.new()
+            enriched_by_indra: false
+            enrichment_provider_id: "techne.deterministic"
+        }
+    }
+}
+
+pub fn clone_kv_entries(src: Vec<kloks_blood.techne_contract.KeyValueEntry>) -> Vec<kloks_blood.techne_contract.KeyValueEntry> {
+    let out: Vec<kloks_blood.techne_contract.KeyValueEntry> = Vec.new()
+    for i in 0..src.len() {
+        out.push(kloks_blood.techne_contract.KeyValueEntry { key: src[i].key.clone(), value: src[i].value.clone() })
+    }
+    move out
+}
+
+pub fn clone_port_specs(src: Vec<kloks_blood.techne_contract.TypedPortSpec>) -> Vec<kloks_blood.techne_contract.TypedPortSpec> {
+    let out: Vec<kloks_blood.techne_contract.TypedPortSpec> = Vec.new()
+    for i in 0..src.len() {
+        out.push(kloks_blood.techne_contract.TypedPortSpec {
+            name: src[i].name.clone(), value_type: src[i].value_type, required: src[i].required,
+            default_value: kloks_blood.techne_contract.clone_opt_str(src[i].default_value),
+        })
+    }
+    move out
+}

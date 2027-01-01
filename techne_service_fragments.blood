@@ -1,0 +1,72 @@
+namespace kloks_blood.techne_service
+
+// TechneService Facade Extensions for Rolling 30-Day Recurring Workflow Fragments:
+// Owner-authorized discovery, Indra metadata enrichment, search, and safe instantiation.
+
+pub fn TechneService.discover_recurring_fragments<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+    I: kloks_blood.techne_fragments.FragmentIndraEnricher,
+>(
+    svc: TechneService<S, D, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    mut enricher: I,
+    now_ms: u64,
+    cfg: kloks_blood.techne_fragments.FragmentMiningConfig,
+) -> Vec<kloks_blood.techne_fragments.WorkflowFragment> fails { kloks_blood.techne_contract.TechneError } {
+    TechneService.authorize(svc, caller, false)?
+    let runs = svc.store.list_runs_by_owner(caller.owner_id)?
+    let raw = kloks_blood.techne_fragments.mine_recurring_fragments(runs, now_ms, cfg)
+    let enriched: Vec<kloks_blood.techne_fragments.WorkflowFragment> = Vec.new()
+    for i in 0..raw.len() {
+        let f = kloks_blood.techne_fragments.enrich_fragment_with_indra(
+            mut enricher,
+            kloks_blood.techne_fragments.clone_fragment(raw[i]),
+        )?
+        enriched.push(move f)
+    }
+    move enriched
+}
+
+pub fn TechneService.search_workflow_fragments<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    svc: TechneService<S, D, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    store: kloks_blood.techne_fragments.InMemoryWorkflowFragmentStore,
+    query: str,
+    include_stale: bool,
+) -> Vec<kloks_blood.techne_fragments.WorkflowFragment> fails { kloks_blood.techne_contract.TechneError } {
+    TechneService.authorize(svc, caller, false)?
+    kloks_blood.techne_fragments.search_fragments(store, caller.owner_id, query, include_stale)
+}
+
+pub fn TechneService.instantiate_workflow_fragment<
+    S: kloks_blood.techne_store.WorkflowStore,
+    D: kloks_blood.techne_dispatch.WorkflowDispatchStore,
+    E: kloks_blood.techne_adapter_registry.WorkflowNodeExecutor,
+>(
+    mut svc: TechneService<S, D, E>,
+    caller: kloks_blood.techne_contract.TechneCallerAuth,
+    frag: kloks_blood.techne_fragments.WorkflowFragment,
+    workflow_id: str,
+    workflow_name: str,
+    save: bool,
+    now_ms: u64,
+) -> kloks_blood.techne_contract.WorkflowDefinition fails { kloks_blood.techne_contract.TechneError } {
+    TechneService.authorize(svc, caller, false)?
+    let def = kloks_blood.techne_fragments.instantiate_fragment_into_workflow(
+        frag,
+        caller.owner_id.clone(),
+        workflow_id,
+        workflow_name,
+        now_ms,
+    )?
+    if save {
+        return TechneService.save_workflow(mut svc, caller, def, .None, now_ms)?
+    }
+    move def
+}
