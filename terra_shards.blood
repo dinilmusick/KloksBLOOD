@@ -1,0 +1,37 @@
+namespace kloks_blood.terra_shards
+
+// Lightweight TERRA burrow shard identity adapter.
+// Keeps domain state owned by terra_contract / terra_service while sharing identity metadata.
+pub const TERRA_SHARD_SERVICE_ID: str = "terra"
+pub const TERRA_SHARD_KIND_LABEL: str = "burrow"
+
+@derive(Show, std.Json)
+pub struct TerraShardIdentity {
+    pub service_id: str
+    pub shard_id: str
+    pub category: str
+    pub healthy: bool
+}
+
+pub fn TerraShardIdentity.new(
+    shard_id: str,
+    category: str,
+    healthy: bool,
+) -> TerraShardIdentity fails { kloks_blood.terra_contract.TerraError } {
+    if shard_id.trim().is_empty() {
+        fail .EmptyBurrowId
+    }
+    if category.trim().is_empty() {
+        fail .EmptyCategory
+    }
+    TerraShardIdentity {
+        service_id: TERRA_SHARD_SERVICE_ID.clone()
+        shard_id: shard_id.trim().clone()
+        category: category.trim().clone()
+        healthy: healthy
+    }
+}
+
+pub fn TerraShardIdentity.same_shard(left: TerraShardIdentity, right: TerraShardIdentity) -> bool {
+    left.service_id == right.service_id && left.shard_id == right.shard_id
+}

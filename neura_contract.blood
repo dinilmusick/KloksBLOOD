@@ -1,0 +1,179 @@
+namespace kloks_blood.neura_contract
+
+// Canonical NEURA brains & domain-space contracts for KloksBLOOD.
+// Covers /api/substrate/brains* and /api/domain-space/* response shapes.
+pub const NEURA_CONTRACT_VERSION: str = "neura.substrate.v1"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum NeuraBrainKind {
+    Working
+    LongTerm
+    System
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum NeuraBrainStatus {
+    Active
+    Archived
+    Unmounted
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum NeuraError {
+    EmptyBrainId
+    EmptyBrainName
+    EmptySpaceId
+    EmptyNodeId
+    EmptyEdgeId
+    InvalidWeight
+    BrainNotFound
+    DomainSpaceNotFound
+    DuplicateBrainId
+    DuplicateSpaceId
+}
+
+@derive(Show, std.Json)
+pub struct NeuraBrainRecord {
+    pub brain_id: str
+    pub name: str
+    pub description: str
+    pub kind: NeuraBrainKind
+    pub status: NeuraBrainStatus
+    pub domain_tags: Vec<str>
+    pub node_count: u64
+    pub edge_count: u64
+    pub mounted_brain_count: u64
+}
+
+@derive(Show, std.Json)
+pub struct NeuraBrainListEnvelope {
+    pub contract_version: str
+    pub brains: Vec<NeuraBrainRecord>
+    pub total_count: u64
+    pub active_brain_id: str
+}
+
+@derive(Show, std.Json)
+pub struct NeuraDomainNode {
+    pub node_id: str
+    pub label: str
+    pub domain_tag: str
+    pub brain_id: str
+    pub weight: f64
+}
+
+@derive(Show, std.Json)
+pub struct NeuraDomainEdge {
+    pub edge_id: str
+    pub source_id: str
+    pub target_id: str
+    pub relation: str
+    pub weight: f64
+}
+
+@derive(Show, std.Json)
+pub struct NeuraDomainSpace {
+    pub space_id: str
+    pub brain_id: str
+    pub name: str
+    pub viewport_focus_id: str
+    pub nodes: Vec<NeuraDomainNode>
+    pub edges: Vec<NeuraDomainEdge>
+}
+
+pub fn NeuraBrainRecord.new(
+    brain_id: str,
+    name: str,
+    description: str,
+    kind: NeuraBrainKind,
+    domain_tags: Vec<str>,
+) -> NeuraBrainRecord fails { NeuraError } {
+    if brain_id.trim().is_empty() {
+        fail .EmptyBrainId
+    }
+    if name.trim().is_empty() {
+        fail .EmptyBrainName
+    }
+    NeuraBrainRecord {
+        brain_id: brain_id.trim().clone()
+        name: name.trim().clone()
+        description: description.trim().clone()
+        kind: kind
+        status: .Active
+        domain_tags: domain_tags.clone()
+        node_count: 0
+        edge_count: 0
+        mounted_brain_count: 0
+    }
+}
+
+pub fn NeuraDomainNode.new(
+    node_id: str,
+    label: str,
+    domain_tag: str,
+    brain_id: str,
+    weight: f64,
+) -> NeuraDomainNode fails { NeuraError } {
+    if node_id.trim().is_empty() {
+        fail .EmptyNodeId
+    }
+    if brain_id.trim().is_empty() {
+        fail .EmptyBrainId
+    }
+    if weight < 0.0 || weight > 1.0 {
+        fail .InvalidWeight
+    }
+    NeuraDomainNode {
+        node_id: node_id.trim().clone()
+        label: label.trim().clone()
+        domain_tag: domain_tag.trim().clone()
+        brain_id: brain_id.trim().clone()
+        weight: weight
+    }
+}
+
+pub fn NeuraDomainEdge.new(
+    edge_id: str,
+    source_id: str,
+    target_id: str,
+    relation: str,
+    weight: f64,
+) -> NeuraDomainEdge fails { NeuraError } {
+    if edge_id.trim().is_empty() {
+        fail .EmptyEdgeId
+    }
+    if source_id.trim().is_empty() || target_id.trim().is_empty() {
+        fail .EmptyNodeId
+    }
+    if weight < 0.0 || weight > 1.0 {
+        fail .InvalidWeight
+    }
+    NeuraDomainEdge {
+        edge_id: edge_id.trim().clone()
+        source_id: source_id.trim().clone()
+        target_id: target_id.trim().clone()
+        relation: relation.trim().clone()
+        weight: weight
+    }
+}
+
+pub fn NeuraDomainSpace.new(
+    space_id: str,
+    brain_id: str,
+    name: str,
+) -> NeuraDomainSpace fails { NeuraError } {
+    if space_id.trim().is_empty() {
+        fail .EmptySpaceId
+    }
+    if brain_id.trim().is_empty() {
+        fail .EmptyBrainId
+    }
+    NeuraDomainSpace {
+        space_id: space_id.trim().clone()
+        brain_id: brain_id.trim().clone()
+        name: name.trim().clone()
+        viewport_focus_id: ""
+        nodes: []
+        edges: []
+    }
+}

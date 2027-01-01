@@ -1,0 +1,85 @@
+namespace kloks_blood.terra_tests
+
+// Unit tests for TERRA burrow contract, usage aggregation, and shard identity.
+
+pub fn test_measured_usage_percent() -> bool {
+    let pct: f64 = kloks_blood.terra_contract.TerraBurrowUsage.compute_percent(10, 4)
+    let zero_pct: f64 = kloks_blood.terra_contract.TerraBurrowUsage.compute_percent(0, 0)
+    pct == 40.0 && zero_pct == 0.0
+}
+
+pub fn test_unavailable_usage_shape() -> bool {
+    let u: kloks_blood.terra_contract.TerraBurrowUsage = kloks_blood.terra_contract.TerraBurrowUsage.unavailable(2, ["atax-platform"])
+    u.total_shards == 0
+        && u.active_shards == 0
+        && u.healthy_shards == 0
+        && u.connected_accounts == 2
+        && u.usage_percent == 0.0
+        && u.usage_state == .Unavailable
+        && kloks_blood.terra_contract.TerraUsageState.as_wire(u.usage_state) == "unavailable"
+        && u.linked_capabilities.len() == 1
+}
+
+pub fn test_aggregate_measured_and_unavailable() -> bool {
+    try {
+        let cat: kloks_blood.terra_contract.TerraCategoryUsage = kloks_blood.terra_contract.TerraCategoryUsage.new("cloudflare", 4, 2, 4)?
+        let u1: kloks_blood.terra_contract.TerraBurrowUsage = kloks_blood.terra_contract.TerraBurrowUsage.measured(4, 2, 1, 4, [cat], ["cap.deploy"])?
+        let u2: kloks_blood.terra_contract.TerraBurrowUsage = kloks_blood.terra_contract.TerraBurrowUsage.unavailable(1, ["cap.health"])
+        let b1: kloks_blood.terra_contract.TerraBurrowRecord = kloks_blood.terra_contract.TerraBurrowRecord.new("burrow-1", "Primary", "global", true, u1)?
+        let b2: kloks_blood.terra_contract.TerraBurrowRecord = kloks_blood.terra_contract.TerraBurrowRecord.new("burrow-2", "Standby", "eu", false, u2)?
+        let store: kloks_blood.terra_service.TerraBurrowStore = kloks_blood.terra_service.TerraBurrowStore.empty()
+        store = kloks_blood.terra_service.TerraBurrowStore.register(mut store, b1)?
+        store = kloks_blood.terra_service.TerraBurrowStore.register(mut store, b2)?
+        let agg: kloks_blood.terra_contract.TerraBurrowUsage = kloks_blood.terra_service.TerraBurrowStore.aggregate_usage(store)
+        agg.total_shards == 4
+            && agg.active_shards == 2
+            && agg.healthy_shards == 4
+            && agg.connected_accounts == 2
+            && agg.usage_percent == 50.0
+            && agg.usage_state == .Measured
+            && kloks_blood.terra_contract.TerraUsageState.as_wire(agg.usage_state) == "measured"
+            && agg.by_category.len() == 1
+            && agg.linked_capabilities.len() == 2
+    } catch {
+        kloks_blood.terra_contract.TerraError.EmptyBurrowId => false,
+        kloks_blood.terra_contract.TerraError.EmptyCategory => false,
+        kloks_blood.terra_contract.TerraError.EmptyCapabilityId => false,
+        kloks_blood.terra_contract.TerraError.ActiveExceedsTotal => false,
+        kloks_blood.terra_contract.TerraError.HealthyExceedsTotal => false,
+        kloks_blood.terra_contract.TerraError.UsagePercentOutOfRange => false,
+        kloks_blood.terra_contract.TerraError.BurrowNotFound => false,
+        kloks_blood.terra_contract.TerraError.DuplicateBurrowId => false
+    }
+}
+
+pub fn test_aggregate_empty_is_unavailable() -> bool {
+    let store: kloks_blood.terra_service.TerraBurrowStore = kloks_blood.terra_service.TerraBurrowStore.empty()
+    let agg: kloks_blood.terra_contract.TerraBurrowUsage = kloks_blood.terra_service.TerraBurrowStore.aggregate_usage(store)
+    agg.usage_state == .Unavailable && agg.total_shards == 0 && agg.active_shards == 0
+}
+
+pub fn test_shard_identity_matching() -> bool {
+    try {
+        let s1: kloks_blood.terra_shards.TerraShardIdentity = kloks_blood.terra_shards.TerraShardIdentity.new("shard-a", "cloudflare", true)?
+        let s2: kloks_blood.terra_shards.TerraShardIdentity = kloks_blood.terra_shards.TerraShardIdentity.new("shard-a", "cloudflare", false)?
+        let s3: kloks_blood.terra_shards.TerraShardIdentity = kloks_blood.terra_shards.TerraShardIdentity.new("shard-b", "vercel", true)?
+        kloks_blood.terra_shards.TerraShardIdentity.same_shard(s1, s2) && !kloks_blood.terra_shards.TerraShardIdentity.same_shard(s1, s3)
+    } catch {
+        kloks_blood.terra_contract.TerraError.EmptyBurrowId => false,
+        kloks_blood.terra_contract.TerraError.EmptyCategory => false,
+        kloks_blood.terra_contract.TerraError.EmptyCapabilityId => false,
+        kloks_blood.terra_contract.TerraError.ActiveExceedsTotal => false,
+        kloks_blood.terra_contract.TerraError.HealthyExceedsTotal => false,
+        kloks_blood.terra_contract.TerraError.UsagePercentOutOfRange => false,
+        kloks_blood.terra_contract.TerraError.BurrowNotFound => false,
+        kloks_blood.terra_contract.TerraError.DuplicateBurrowId => false
+    }
+}
+
+pub fn run_all_terra_tests() -> bool {
+    test_measured_usage_percent()
+        && test_unavailable_usage_shape()
+        && test_aggregate_measured_and_unavailable()
+        && test_aggregate_empty_is_unavailable()
+        && test_shard_identity_matching()
+}

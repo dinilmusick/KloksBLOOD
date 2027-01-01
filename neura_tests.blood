@@ -1,0 +1,97 @@
+namespace kloks_blood.neura_tests
+
+// Unit tests for NEURA brains, domain-space registry, and shard identity.
+
+pub fn test_brain_registration_and_list() -> bool {
+    try {
+        let b1: kloks_blood.neura_contract.NeuraBrainRecord = kloks_blood.neura_contract.NeuraBrainRecord.new(
+            "working-1",
+            "ATAVERSE Core",
+            "Canonical working brain",
+            .Working,
+            ["ataverse", "blood"],
+        )?
+        let store: kloks_blood.neura_service.NeuraSubstrateStore = kloks_blood.neura_service.NeuraSubstrateStore.empty()
+        store = kloks_blood.neura_service.NeuraSubstrateStore.register_brain(mut store, b1)?
+        let env: kloks_blood.neura_contract.NeuraBrainListEnvelope = kloks_blood.neura_service.NeuraSubstrateStore.list_brains(store)
+        env.contract_version == "neura.substrate.v1"
+            && env.total_count == 1
+            && env.active_brain_id == "working-1"
+    } catch {
+        kloks_blood.neura_contract.NeuraError.EmptyBrainId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyBrainName => false,
+        kloks_blood.neura_contract.NeuraError.EmptySpaceId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyNodeId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyEdgeId => false,
+        kloks_blood.neura_contract.NeuraError.InvalidWeight => false,
+        kloks_blood.neura_contract.NeuraError.BrainNotFound => false,
+        kloks_blood.neura_contract.NeuraError.DomainSpaceNotFound => false,
+        kloks_blood.neura_contract.NeuraError.DuplicateBrainId => false,
+        kloks_blood.neura_contract.NeuraError.DuplicateSpaceId => false
+    }
+}
+
+pub fn test_domain_space_nodes_and_edges() -> bool {
+    try {
+        let b1: kloks_blood.neura_contract.NeuraBrainRecord = kloks_blood.neura_contract.NeuraBrainRecord.new(
+            "working-2",
+            "Domain Space Brain",
+            "Graph substrate test",
+            .Working,
+            ["domain-space"],
+        )?
+        let s1: kloks_blood.neura_contract.NeuraDomainSpace = kloks_blood.neura_contract.NeuraDomainSpace.new("space-1", "working-2", "Main Space")?
+        let n1: kloks_blood.neura_contract.NeuraDomainNode = kloks_blood.neura_contract.NeuraDomainNode.new("n1", "TERRA", "terra", "working-2", 0.9)?
+        let n2: kloks_blood.neura_contract.NeuraDomainNode = kloks_blood.neura_contract.NeuraDomainNode.new("n2", "NEURA", "neura", "working-2", 0.8)?
+        let e1: kloks_blood.neura_contract.NeuraDomainEdge = kloks_blood.neura_contract.NeuraDomainEdge.new("e1", "n1", "n2", "depends_on", 0.7)?
+        let store: kloks_blood.neura_service.NeuraSubstrateStore = kloks_blood.neura_service.NeuraSubstrateStore.empty()
+        store = kloks_blood.neura_service.NeuraSubstrateStore.register_brain(mut store, b1)?
+        store = kloks_blood.neura_service.NeuraSubstrateStore.register_space(mut store, s1)?
+        store = kloks_blood.neura_service.NeuraSubstrateStore.add_node(mut store, "space-1", n1)?
+        store = kloks_blood.neura_service.NeuraSubstrateStore.add_node(mut store, "space-1", n2)?
+        store = kloks_blood.neura_service.NeuraSubstrateStore.add_edge(mut store, "space-1", e1)?
+        let space: kloks_blood.neura_contract.NeuraDomainSpace = kloks_blood.neura_service.NeuraSubstrateStore.get_space(store, "space-1")?
+        let brain: kloks_blood.neura_contract.NeuraBrainRecord = kloks_blood.neura_service.NeuraSubstrateStore.get_brain(store, "working-2")?
+        space.nodes.len() == 2
+            && space.edges.len() == 1
+            && brain.node_count == 2
+            && brain.edge_count == 1
+    } catch {
+        kloks_blood.neura_contract.NeuraError.EmptyBrainId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyBrainName => false,
+        kloks_blood.neura_contract.NeuraError.EmptySpaceId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyNodeId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyEdgeId => false,
+        kloks_blood.neura_contract.NeuraError.InvalidWeight => false,
+        kloks_blood.neura_contract.NeuraError.BrainNotFound => false,
+        kloks_blood.neura_contract.NeuraError.DomainSpaceNotFound => false,
+        kloks_blood.neura_contract.NeuraError.DuplicateBrainId => false,
+        kloks_blood.neura_contract.NeuraError.DuplicateSpaceId => false
+    }
+}
+
+pub fn test_neura_shard_identity() -> bool {
+    try {
+        let s1: kloks_blood.neura_shards.NeuraShardIdentity = kloks_blood.neura_shards.NeuraShardIdentity.new("shard-1", "working-1", "neura")?
+        let s2: kloks_blood.neura_shards.NeuraShardIdentity = kloks_blood.neura_shards.NeuraShardIdentity.new("shard-1", "working-1", "brains")?
+        let s3: kloks_blood.neura_shards.NeuraShardIdentity = kloks_blood.neura_shards.NeuraShardIdentity.new("shard-2", "working-1", "neura")?
+        kloks_blood.neura_shards.NeuraShardIdentity.same_shard(s1, s2) && !kloks_blood.neura_shards.NeuraShardIdentity.same_shard(s1, s3)
+    } catch {
+        kloks_blood.neura_contract.NeuraError.EmptyBrainId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyBrainName => false,
+        kloks_blood.neura_contract.NeuraError.EmptySpaceId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyNodeId => false,
+        kloks_blood.neura_contract.NeuraError.EmptyEdgeId => false,
+        kloks_blood.neura_contract.NeuraError.InvalidWeight => false,
+        kloks_blood.neura_contract.NeuraError.BrainNotFound => false,
+        kloks_blood.neura_contract.NeuraError.DomainSpaceNotFound => false,
+        kloks_blood.neura_contract.NeuraError.DuplicateBrainId => false,
+        kloks_blood.neura_contract.NeuraError.DuplicateSpaceId => false
+    }
+}
+
+pub fn run_all_neura_tests() -> bool {
+    test_brain_registration_and_list()
+        && test_domain_space_nodes_and_edges()
+        && test_neura_shard_identity()
+}

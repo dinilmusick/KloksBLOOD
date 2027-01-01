@@ -1,0 +1,139 @@
+namespace kloks_blood.neura_service
+
+// Pure deterministic NEURA brains and domain-space registry service.
+// Supports /api/substrate/brains* and /api/domain-space/* without effect imports.
+
+@derive(Show, std.Json)
+pub struct NeuraSubstrateStore {
+    pub brains: Vec<kloks_blood.neura_contract.NeuraBrainRecord>
+    pub spaces: Vec<kloks_blood.neura_contract.NeuraDomainSpace>
+    pub active_brain_id: str
+}
+
+pub fn NeuraSubstrateStore.empty() -> NeuraSubstrateStore {
+    NeuraSubstrateStore {
+        brains: []
+        spaces: []
+        active_brain_id: ""
+    }
+}
+
+pub fn NeuraSubstrateStore.find_brain_index(store: NeuraSubstrateStore, brain_id: str) -> i64 {
+    let target: str = brain_id.trim().clone()
+    let i: u64 = 0
+    while i < store.brains.len() {
+        if store.brains[i].brain_id == target {
+            return i.to_i64()
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pub fn NeuraSubstrateStore.find_space_index(store: NeuraSubstrateStore, space_id: str) -> i64 {
+    let target: str = space_id.trim().clone()
+    let i: u64 = 0
+    while i < store.spaces.len() {
+        if store.spaces[i].space_id == target {
+            return i.to_i64()
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pub fn NeuraSubstrateStore.register_brain(
+    mut store: NeuraSubstrateStore,
+    brain: kloks_blood.neura_contract.NeuraBrainRecord,
+) -> NeuraSubstrateStore fails { kloks_blood.neura_contract.NeuraError } {
+    if brain.brain_id.trim().is_empty() {
+        fail .EmptyBrainId
+    }
+    if NeuraSubstrateStore.find_brain_index(store, brain.brain_id) >= 0 {
+        fail .DuplicateBrainId
+    }
+    if store.active_brain_id.is_empty() {
+        store.active_brain_id = brain.brain_id.clone()
+    }
+    store.brains.push(brain.clone())
+    store.clone()
+}
+
+pub fn NeuraSubstrateStore.get_brain(
+    store: NeuraSubstrateStore,
+    brain_id: str,
+) -> kloks_blood.neura_contract.NeuraBrainRecord fails { kloks_blood.neura_contract.NeuraError } {
+    let idx: i64 = NeuraSubstrateStore.find_brain_index(store, brain_id)
+    if idx < 0 {
+        fail .BrainNotFound
+    }
+    store.brains[idx.to_u64()].clone()
+}
+
+pub fn NeuraSubstrateStore.list_brains(store: NeuraSubstrateStore) -> kloks_blood.neura_contract.NeuraBrainListEnvelope {
+    kloks_blood.neura_contract.NeuraBrainListEnvelope {
+        contract_version: kloks_blood.neura_contract.NEURA_CONTRACT_VERSION.clone()
+        brains: store.brains.clone()
+        total_count: store.brains.len()
+        active_brain_id: store.active_brain_id.clone()
+    }
+}
+
+pub fn NeuraSubstrateStore.register_space(
+    mut store: NeuraSubstrateStore,
+    space: kloks_blood.neura_contract.NeuraDomainSpace,
+) -> NeuraSubstrateStore fails { kloks_blood.neura_contract.NeuraError } {
+    if NeuraSubstrateStore.find_brain_index(store, space.brain_id) < 0 {
+        fail .BrainNotFound
+    }
+    if NeuraSubstrateStore.find_space_index(store, space.space_id) >= 0 {
+        fail .DuplicateSpaceId
+    }
+    store.spaces.push(space.clone())
+    store.clone()
+}
+
+pub fn NeuraSubstrateStore.get_space(
+    store: NeuraSubstrateStore,
+    space_id: str,
+) -> kloks_blood.neura_contract.NeuraDomainSpace fails { kloks_blood.neura_contract.NeuraError } {
+    let idx: i64 = NeuraSubstrateStore.find_space_index(store, space_id)
+    if idx < 0 {
+        fail .DomainSpaceNotFound
+    }
+    store.spaces[idx.to_u64()].clone()
+}
+
+pub fn NeuraSubstrateStore.add_node(
+    mut store: NeuraSubstrateStore,
+    space_id: str,
+    node: kloks_blood.neura_contract.NeuraDomainNode,
+) -> NeuraSubstrateStore fails { kloks_blood.neura_contract.NeuraError } {
+    let s_idx: i64 = NeuraSubstrateStore.find_space_index(store, space_id)
+    if s_idx < 0 {
+        fail .DomainSpaceNotFound
+    }
+    store.spaces[s_idx.to_u64()].nodes.push(node.clone())
+    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx.to_u64()].brain_id)
+    if b_idx >= 0 {
+        store.brains[b_idx.to_u64()].node_count = store.brains[b_idx.to_u64()].node_count + 1
+    }
+    store.clone()
+}
+
+pub fn NeuraSubstrateStore.add_edge(
+    mut store: NeuraSubstrateStore,
+    space_id: str,
+    edge: kloks_blood.neura_contract.NeuraDomainEdge,
+) -> NeuraSubstrateStore fails { kloks_blood.neura_contract.NeuraError } {
+    let s_idx: i64 = NeuraSubstrateStore.find_space_index(store, space_id)
+    if s_idx < 0 {
+        fail .DomainSpaceNotFound
+    }
+    store.spaces[s_idx.to_u64()].edges.push(edge.clone())
+    let b_idx: i64 = NeuraSubstrateStore.find_brain_index(store, store.spaces[s_idx.to_u64()].brain_id)
+    if b_idx >= 0 {
+        store.brains[b_idx.to_u64()].edge_count = store.brains[b_idx.to_u64()].edge_count + 1
+    }
+    store.clone()
+}
