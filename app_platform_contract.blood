@@ -1,0 +1,117 @@
+namespace kloks_blood.app_platform_contract
+
+// Pure platform adapter contract for app.v1.
+// Owns zero OS or Tauri APIs; concrete macOS/Linux/Windows/Android adapters live in the Tauri/Remote layer.
+
+@derive(Show, std.Json)
+pub struct PlatformCapabilities {
+    pub platform: kloks_blood.app_contract.AppPlatform
+    pub can_discover: bool
+    pub can_launch: bool
+    pub can_terminate: bool
+    pub can_list_windows: bool
+    pub can_manage_windows: bool
+    pub can_capture_stream: bool
+    pub can_capture_snapshot: bool
+    pub can_wake_screen: bool
+}
+
+@derive(Show, std.Json)
+pub struct PlatformOperationResult {
+    pub status: kloks_blood.app_contract.OperationStatus
+    pub detail: str
+    pub pid: u64
+}
+
+@derive(Show, std.Json)
+pub struct LaunchPlatformRequest {
+    pub app_id: str
+    pub executable: str
+    pub args: Vec<str>
+    pub principal_id: str
+}
+
+@derive(Show, std.Json)
+pub struct MockPlatformAdapter {
+    pub platform: kloks_blood.app_contract.AppPlatform
+    pub permissions: kloks_blood.app_contract.AppPermissionSummary
+    pub next_pid: u64
+    pub allow_launch: bool
+}
+
+pub fn PlatformCapabilities.macos_default() -> PlatformCapabilities {
+    PlatformCapabilities {
+        platform: .MacOs
+        can_discover: true
+        can_launch: true
+        can_terminate: true
+        can_list_windows: true
+        can_manage_windows: true
+        can_capture_stream: true
+        can_capture_snapshot: true
+        can_wake_screen: true
+    }
+}
+
+pub fn PlatformCapabilities.linux_default() -> PlatformCapabilities {
+    PlatformCapabilities {
+        platform: .Linux
+        can_discover: true
+        can_launch: true
+        can_terminate: true
+        can_list_windows: true
+        can_manage_windows: true
+        can_capture_stream: true
+        can_capture_snapshot: true
+        can_wake_screen: true
+    }
+}
+
+pub fn PlatformOperationResult.supported(detail: str, pid: u64) -> PlatformOperationResult {
+    PlatformOperationResult {
+        status: .Supported
+        detail: detail.trim().clone()
+        pid: pid
+    }
+}
+
+pub fn PlatformOperationResult.unsupported(detail: str) -> PlatformOperationResult {
+    PlatformOperationResult {
+        status: .Unsupported
+        detail: detail.trim().clone()
+        pid: 0
+    }
+}
+
+pub fn PlatformOperationResult.permission_required(detail: str) -> PlatformOperationResult {
+    PlatformOperationResult {
+        status: .PermissionRequired
+        detail: detail.trim().clone()
+        pid: 0
+    }
+}
+
+pub fn MockPlatformAdapter.create(platform: kloks_blood.app_contract.AppPlatform) -> MockPlatformAdapter {
+    MockPlatformAdapter {
+        platform: platform
+        permissions: kloks_blood.app_contract.AppPermissionSummary {
+            accessibility: .Granted
+            screen_recording: .Granted
+            automation: .Granted
+        }
+        next_pid: 4000
+        allow_launch: true
+    }
+}
+
+pub fn MockPlatformAdapter.launch(
+    mut adapter: MockPlatformAdapter,
+    req: LaunchPlatformRequest,
+) -> PlatformOperationResult {
+    if !adapter.allow_launch {
+        return PlatformOperationResult.permission_required("mock adapter launch blocked")
+    }
+    let pid = adapter.next_pid
+    adapter.next_pid = adapter.next_pid + 1
+    PlatformOperationResult.supported("launched ${req.app_id}", pid)
+}
