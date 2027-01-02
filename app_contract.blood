@@ -139,7 +139,7 @@ pub struct Application {
 }
 
 pub fn AppPolicy.default_trusted() -> AppPolicy {
-    AppPolicy { trusted_machine: true allow_native_apps: true allow_any_installed: true allowlist: [] hard_denied_apps: [] }
+    AppPolicy { trusted_machine: true, allow_native_apps: true, allow_any_installed: true, allowlist: [], hard_denied_apps: [] }
 }
 
 pub fn AppPolicy.evaluate(policy: AppPolicy, app_id: str) -> PolicyVerdict {
@@ -177,8 +177,8 @@ pub fn Application.new(app_id: str, name: str, platform: AppPlatform, kind: AppK
         version: "0.0.0"
         installed: true
         surface_modes: surface_modes.clone()
-        capabilities: AppCapabilitySet { launchable: true terminatable: true window_manageable: kind != .Cli accessibility_inspectable: kind == .Native capturable: kind != .Cli input_injectable: kind == .Native }
-        permissions: AppPermissionSummary { accessibility: .PromptRequired screen_recording: .PromptRequired automation: .PromptRequired }
+        capabilities: AppCapabilitySet { launchable: true, terminatable: true, window_manageable: kind != .Cli, accessibility_inspectable: kind == .Native, capturable: kind != .Cli, input_injectable: kind == .Native }
+        permissions: AppPermissionSummary { accessibility: .PromptRequired, screen_recording: .PromptRequired, automation: .PromptRequired }
         policy_verdict: .Allowed
     }
 }
