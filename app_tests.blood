@@ -53,23 +53,27 @@ test "app.v1 service runs discovery, launch, window, surface, terminate, and wor
     assert inst.state == .Running
     assert inst.pid == 4000
 
-    let bounds = kloks_blood.app_contract.WindowBounds {
+    let bounds = kloks_blood.app_contract_p2.AppWindowBounds {
         x: 120
         y: 80
         width: 480
         height: 640
     }
-    let win = svc.open_window("win-1", "inst-1", "com.apple.calculator", "Calculator", bounds, "display-1", .Native, 2100)?
+    let win = kloks_blood.app_service_p2.open_window(
+        mut svc, "win-1", "inst-1", "com.apple.calculator", "Calculator", bounds, "display-1", .Native, 2100
+    )?
     assert win.focused
     assert win.surface_mode == .Native
 
-    let surface = svc.attach_surface("surf-1", "win-1", "inst-1", "com.apple.calculator", .Stream, "webrtc://local/surf-1", 2200)?
+    let surface = kloks_blood.app_service_p2.attach_surface(
+        mut svc, "surf-1", "win-1", "inst-1", "com.apple.calculator", .Stream, "webrtc://local/surf-1", 2200
+    )?
     assert surface.attached
     assert surface.mode == .Stream
 
-    let ws = kloks_blood.app_contract.DeviceWorkspace.new("ws-main", "principal-dinil", "Monking-MacMini-1", "Main Desk", 2300)?
-    svc.save_workspace(ws, 2300)?
-    assert svc.activate_workspace("ws-main", 2400)?
+    let ws = kloks_blood.app_contract_p2.DeviceWorkspace.new("ws-main", "principal-dinil", "Monking-MacMini-1", "Main Desk", 2300)?
+    kloks_blood.app_service_p2.save_workspace(mut svc, ws, 2300)?
+    assert kloks_blood.app_service_p2.activate_workspace(mut svc, "ws-main", 2400)?
     assert svc.workspaces[0].active
 
     assert svc.terminate_instance("inst-1", 2500)?
