@@ -17,7 +17,7 @@ pub struct AppService {
 
 pub fn AppService.create(policy: kloks_blood.app_contract.AppPolicy) -> AppService {
     AppService {
-        policy: policy
+        policy: policy.clone()
         apps: []
         instances: []
         windows: []
@@ -91,8 +91,8 @@ pub fn AppService.register_discovered_app(
         version: app.version.clone()
         installed: app.installed
         surface_modes: app.surface_modes.clone()
-        capabilities: app.capabilities
-        permissions: app.permissions
+        capabilities: app.capabilities.clone()
+        permissions: app.permissions.clone()
         policy_verdict: verdict
     }
     svc.apps.push(recorded)
@@ -163,10 +163,10 @@ pub fn AppService.terminate_instance(
     let i: u64 = 0
     while i < svc.instances.len() {
         let cur = svc.instances[i]
-        let next_state = if cur.instance_id == target {
+        let next_state: kloks_blood.app_contract.AppInstanceState = if cur.instance_id == target {
             found = true
             app_id = cur.app_id.clone()
-            .Terminated
+            kloks_blood.app_contract.AppInstanceState.Terminated
         } else { cur.state }
         next.push(kloks_blood.app_contract_p2.AppInstance {
             instance_id: cur.instance_id.clone()
