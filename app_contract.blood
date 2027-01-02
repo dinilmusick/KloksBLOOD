@@ -1,0 +1,184 @@
+namespace kloks_blood.app_contract
+
+// Canonical Application, Policy, Capability, and Permission contract (app.v1, part 1).
+pub const APP_CONTRACT_VERSION: str = "app.v1"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AppPlatform {
+    MacOs
+    Windows
+    Linux
+    Android
+    Ios
+    Web
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AppKind {
+    Native
+    WebApp
+    Hosted
+    Cli
+    System
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AppInstanceState {
+    Starting
+    Running
+    Suspended
+    Terminated
+    Crashed
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SurfaceMode {
+    Native
+    WebView
+    Embedded
+    Stream
+    Snapshot
+    External
+    Opaque
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PermissionState {
+    Granted
+    Denied
+    PromptRequired
+    Unsupported
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PolicyVerdict {
+    Allowed
+    DeniedByAllowlist
+    HardDenied
+    TrustedMachineRequired
+    PermissionRequired
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum OperationStatus {
+    Supported
+    Unsupported
+    PermissionRequired
+    TemporarilyUnavailable
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AppError {
+    EmptyAppId
+    EmptyName
+    EmptyInstanceId
+    EmptyWindowId
+    EmptySurfaceId
+    EmptyWorkspaceId
+    EmptyPrincipalId
+    EmptyDeviceId
+    AppNotFound
+    InstanceNotFound
+    WindowNotFound
+    SurfaceNotFound
+    WorkspaceNotFound
+    DuplicateAppId
+    DuplicateInstanceId
+    DuplicateWindowId
+    DuplicateWorkspaceId
+    PolicyDenied
+    HardDeniedApp
+    PermissionMissing
+    UnsupportedOperation
+}
+
+@derive(Show, std.Json)
+pub struct AppCapabilitySet {
+    pub launchable: bool
+    pub terminatable: bool
+    pub window_manageable: bool
+    pub accessibility_inspectable: bool
+    pub capturable: bool
+    pub input_injectable: bool
+}
+
+@derive(Show, std.Json)
+pub struct AppPermissionSummary {
+    pub accessibility: PermissionState
+    pub screen_recording: PermissionState
+    pub automation: PermissionState
+}
+
+@derive(Show, std.Json)
+pub struct AppPolicy {
+    pub trusted_machine: bool
+    pub allow_native_apps: bool
+    pub allow_any_installed: bool
+    pub allowlist: Vec<str>
+    pub hard_denied_apps: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct Application {
+    pub app_id: str
+    pub name: str
+    pub display_name: str
+    pub platform: AppPlatform
+    pub kind: AppKind
+    pub executable: str
+    pub bundle_id: str
+    pub package_id: str
+    pub install_path: str
+    pub icon: str
+    pub version: str
+    pub installed: bool
+    pub surface_modes: Vec<SurfaceMode>
+    pub capabilities: AppCapabilitySet
+    pub permissions: AppPermissionSummary
+    pub policy_verdict: PolicyVerdict
+}
+
+pub fn AppPolicy.default_trusted() -> AppPolicy {
+    AppPolicy { trusted_machine: true, allow_native_apps: true, allow_any_installed: true, allowlist: [], hard_denied_apps: [] }
+}
+
+pub fn AppPolicy.evaluate(policy: AppPolicy, app_id: str) -> PolicyVerdict {
+    let target: str = app_id.trim().clone()
+    let i: u64 = 0
+    while i < policy.hard_denied_apps.len() {
+        if policy.hard_denied_apps[i] == target { return .HardDenied }
+        i = i + 1
+    }
+    if !policy.trusted_machine { return .TrustedMachineRequired }
+    if !policy.allow_native_apps { return .DeniedByAllowlist }
+    if policy.allow_any_installed { return .Allowed }
+    let j: u64 = 0
+    while j < policy.allowlist.len() {
+        if policy.allowlist[j] == target { return .Allowed }
+        j = j + 1
+    }
+    .DeniedByAllowlist
+}
+
+pub fn Application.new(app_id: str, name: str, platform: AppPlatform, kind: AppKind, executable: str, surface_modes: Vec<SurfaceMode>) -> Application fails { AppError } {
+    if app_id.trim().is_empty() { fail .EmptyAppId }
+    if name.trim().is_empty() { fail .EmptyName }
+    Application {
+        app_id: app_id.trim().clone()
+        name: name.trim().clone()
+        display_name: name.trim().clone()
+        platform: platform
+        kind: kind
+        executable: executable.trim().clone()
+        bundle_id: ""
+        package_id: ""
+        install_path: ""
+        icon: ""
+        version: "0.0.0"
+        installed: true
+        surface_modes: surface_modes.clone()
+        capabilities: AppCapabilitySet { launchable: true, terminatable: true, window_manageable: kind != .Cli, accessibility_inspectable: kind == .Native, capturable: kind != .Cli, input_injectable: kind == .Native }
+        permissions: AppPermissionSummary { accessibility: .PromptRequired, screen_recording: .PromptRequired, automation: .PromptRequired }
+        policy_verdict: .Allowed
+    }
+}

@@ -1,0 +1,186 @@
+namespace kloks_blood.app_service
+
+// Canonical AppService (app.v1) for KloksBLOOD — core policy, discovery & instance lifecycle.
+// Window, surface, and workspace operations live in kloks_blood.app_service_p2.
+
+@derive(Show, std.Json)
+pub struct AppService {
+    pub policy: kloks_blood.app_contract.AppPolicy
+    pub apps: Vec<kloks_blood.app_contract.Application>
+    pub instances: Vec<kloks_blood.app_contract_p2.AppInstance>
+    pub windows: Vec<kloks_blood.app_contract_p2.AppWindow>
+    pub surfaces: Vec<kloks_blood.app_contract_p2.AppSurface>
+    pub workspaces: Vec<kloks_blood.app_contract_p2.DeviceWorkspace>
+    pub events: Vec<kloks_blood.app_events.AppEvent>
+    pub event_seq: u64
+}
+
+pub fn AppService.create(policy: kloks_blood.app_contract.AppPolicy) -> AppService {
+    AppService {
+        policy: policy.clone()
+        apps: []
+        instances: []
+        windows: []
+        surfaces: []
+        workspaces: []
+        events: []
+        event_seq: 0
+    }
+}
+
+pub fn AppService.push_event(
+    mut svc: AppService,
+    kind: kloks_blood.app_events.AppEventKind,
+    app_id: str,
+    instance_id: str,
+    window_id: str,
+    surface_id: str,
+    workspace_id: str,
+    detail: str,
+    now_ms: u64,
+) -> () {
+    svc.event_seq = svc.event_seq + 1
+    let seq = svc.event_seq
+    let evt = kloks_blood.app_events.AppEvent.create(
+        "app-evt-${seq}",
+        kind,
+        app_id,
+        instance_id,
+        window_id,
+        surface_id,
+        workspace_id,
+        detail,
+        now_ms,
+    )
+    svc.events.push(evt)
+}
+
+pub fn AppService.has_app(svc: AppService, app_id: str) -> bool {
+    let target = app_id.trim()
+    let i: u64 = 0
+    while i < svc.apps.len() {
+        if svc.apps[i].app_id == target {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pub fn AppService.register_discovered_app(
+    mut svc: AppService,
+    app: kloks_blood.app_contract.Application,
+    now_ms: u64,
+) -> kloks_blood.app_contract.PolicyVerdict fails { kloks_blood.app_contract.AppError } {
+    if svc.has_app(app.app_id) {
+        fail .DuplicateAppId
+    }
+    let verdict = kloks_blood.app_contract.AppPolicy.evaluate(svc.policy, app.app_id)
+    let id = app.app_id.clone()
+    let recorded = kloks_blood.app_contract.Application {
+        app_id: app.app_id.clone()
+        name: app.name.clone()
+        display_name: app.display_name.clone()
+        platform: app.platform
+        kind: app.kind
+        executable: app.executable.clone()
+        bundle_id: app.bundle_id.clone()
+        package_id: app.package_id.clone()
+        install_path: app.install_path.clone()
+        icon: app.icon.clone()
+        version: app.version.clone()
+        installed: app.installed
+        surface_modes: app.surface_modes.clone()
+        capabilities: app.capabilities.clone()
+        permissions: app.permissions.clone()
+        policy_verdict: verdict
+    }
+    svc.apps.push(recorded)
+    AppService.push_event(mut svc, .AppDiscovered, id, "", "", "", "", "discovered", now_ms)
+    verdict
+}
+
+pub fn AppService.evaluate_policy(
+    svc: AppService,
+    app_id: str,
+) -> kloks_blood.app_contract.PolicyVerdict {
+    kloks_blood.app_contract.AppPolicy.evaluate(svc.policy, app_id)
+}
+
+pub fn AppService.launch_app(
+    mut svc: AppService,
+    instance_id: str,
+    app_id: str,
+    principal_id: str,
+    pid: u64,
+    now_ms: u64,
+) -> kloks_blood.app_contract_p2.AppInstance fails { kloks_blood.app_contract.AppError } {
+    if instance_id.trim().is_empty() { fail .EmptyInstanceId }
+    if principal_id.trim().is_empty() { fail .EmptyPrincipalId }
+    if !svc.has_app(app_id) { fail .AppNotFound }
+    let verdict = kloks_blood.app_contract.AppPolicy.evaluate(svc.policy, app_id)
+    match verdict {
+        .HardDenied => fail .HardDeniedApp
+        .Allowed => ()
+        _ => fail .PolicyDenied
+    }
+    let i: u64 = 0
+    while i < svc.instances.len() {
+        if svc.instances[i].instance_id == instance_id.trim() { fail .DuplicateInstanceId }
+        i = i + 1
+    }
+    let inst = kloks_blood.app_contract_p2.AppInstance {
+        instance_id: instance_id.trim().clone()
+        app_id: app_id.trim().clone()
+        pid: pid
+        state: .Running
+        started_at_ms: now_ms
+        principal_id: principal_id.trim().clone()
+        window_ids: []
+    }
+    svc.instances.push(kloks_blood.app_contract_p2.AppInstance {
+        instance_id: inst.instance_id.clone()
+        app_id: inst.app_id.clone()
+        pid: inst.pid
+        state: inst.state
+        started_at_ms: inst.started_at_ms
+        principal_id: inst.principal_id.clone()
+        window_ids: []
+    })
+    AppService.push_event(mut svc, .AppLaunched, inst.app_id, inst.instance_id, "", "", "", "launched", now_ms)
+    inst
+}
+
+pub fn AppService.terminate_instance(
+    mut svc: AppService,
+    instance_id: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.app_contract.AppError } {
+    let target = instance_id.trim()
+    let found = false
+    let app_id = ""
+    let next: Vec<kloks_blood.app_contract_p2.AppInstance> = Vec.new()
+    let i: u64 = 0
+    while i < svc.instances.len() {
+        let cur = svc.instances[i]
+        let next_state: kloks_blood.app_contract.AppInstanceState = if cur.instance_id == target {
+            found = true
+            app_id = cur.app_id.clone()
+            kloks_blood.app_contract.AppInstanceState.Terminated
+        } else { cur.state }
+        next.push(kloks_blood.app_contract_p2.AppInstance {
+            instance_id: cur.instance_id.clone()
+            app_id: cur.app_id.clone()
+            pid: cur.pid
+            state: next_state
+            started_at_ms: cur.started_at_ms
+            principal_id: cur.principal_id.clone()
+            window_ids: cur.window_ids.clone()
+        })
+        i = i + 1
+    }
+    if !found { fail .InstanceNotFound }
+    svc.instances = move next
+    AppService.push_event(mut svc, .AppTerminated, app_id, target, "", "", "", "terminated", now_ms)
+    true
+}

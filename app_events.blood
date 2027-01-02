@@ -1,0 +1,59 @@
+namespace kloks_blood.app_events
+
+// Canonical lifecycle events for the app.v1 Application, Window, Surface, and Workspace service.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AppEventKind {
+    AppDiscovered
+    AppLaunched
+    AppTerminated
+    WindowCreated
+    WindowClosed
+    WindowFocused
+    WindowMoved
+    WindowResized
+    WindowMinimized
+    WindowMaximized
+    WindowRestored
+    SurfaceAttached
+    SurfaceDetached
+    WorkspaceSaved
+    WorkspaceActivated
+}
+
+@derive(Show, std.Json)
+pub struct AppEvent {
+    pub event_id: str
+    pub kind: AppEventKind
+    pub app_id: str
+    pub instance_id: str
+    pub window_id: str
+    pub surface_id: str
+    pub workspace_id: str
+    pub detail: str
+    pub timestamp_ms: u64
+}
+
+pub fn AppEvent.create(
+    event_id: str,
+    kind: AppEventKind,
+    app_id: str,
+    instance_id: str,
+    window_id: str,
+    surface_id: str,
+    workspace_id: str,
+    detail: str,
+    timestamp_ms: u64,
+) -> AppEvent {
+    AppEvent {
+        event_id: event_id.trim().clone()
+        kind: kind
+        app_id: app_id.trim().clone()
+        instance_id: instance_id.trim().clone()
+        window_id: window_id.trim().clone()
+        surface_id: surface_id.trim().clone()
+        workspace_id: workspace_id.trim().clone()
+        detail: detail.trim().clone()
+        timestamp_ms: timestamp_ms
+    }
+}

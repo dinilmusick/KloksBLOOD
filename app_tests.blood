@@ -1,0 +1,105 @@
+namespace kloks_blood.app_tests
+
+test "app.v1 policy enforces trusted machine, allowlist, and hard deny" {
+    let policy = kloks_blood.app_contract.AppPolicy {
+        trusted_machine: true
+        allow_native_apps: true
+        allow_any_installed: false
+        allowlist: ["com.apple.calculator", "org.gnome.calculator"]
+        hard_denied_apps: ["com.malicious.tool"]
+    }
+    assert kloks_blood.app_contract.AppPolicy.evaluate(policy, "com.apple.calculator") == .Allowed
+    assert kloks_blood.app_contract.AppPolicy.evaluate(policy, "com.unknown.app") == .DeniedByAllowlist
+    assert kloks_blood.app_contract.AppPolicy.evaluate(policy, "com.malicious.tool") == .HardDenied
+
+    let untrusted = kloks_blood.app_contract.AppPolicy {
+        trusted_machine: false
+        allow_native_apps: true
+        allow_any_installed: true
+        allowlist: []
+        hard_denied_apps: []
+    }
+    assert kloks_blood.app_contract.AppPolicy.evaluate(untrusted, "com.apple.calculator") == .TrustedMachineRequired
+}
+
+test "app.v1 service runs discovery, launch, window, surface, terminate, and workspace lifecycle" {
+    let policy = kloks_blood.app_contract.AppPolicy.default_trusted()
+    let svc = kloks_blood.app_service.AppService.create(policy)
+
+    let modes: Vec<kloks_blood.app_contract.SurfaceMode> = [.Native, .Snapshot, .External]
+    let calc = kloks_blood.app_contract.Application.new(
+        "com.apple.calculator",
+        "Calculator",
+        .MacOs,
+        .Native,
+        "/System/Applications/Calculator.app",
+        modes,
+    )?
+    let verdict = svc.register_discovered_app(calc, 1000)?
+    assert verdict == .Allowed
+    assert svc.apps.len() == 1
+
+    let adapter = kloks_blood.app_platform_contract.MockPlatformAdapter.create(.MacOs)
+    let launch_res = adapter.launch(kloks_blood.app_platform_contract.LaunchPlatformRequest {
+        app_id: "com.apple.calculator"
+        executable: "/System/Applications/Calculator.app"
+        args: []
+        principal_id: "principal-dinil"
+    })
+    assert launch_res.status == .Supported
+    assert launch_res.pid == 4000
+
+    let inst = svc.launch_app("inst-1", "com.apple.calculator", "principal-dinil", launch_res.pid, 2000)?
+    assert inst.state == .Running
+    assert inst.pid == 4000
+
+    let bounds = kloks_blood.app_contract_p2.AppWindowBounds {
+        x: 120
+        y: 80
+        width: 480
+        height: 640
+    }
+    let win = kloks_blood.app_service_p2.open_window(
+        mut svc, "win-1", "inst-1", "com.apple.calculator", "Calculator", bounds, "display-1", .Native, 2100
+    )?
+    assert win.focused
+    assert win.surface_mode == .Native
+
+    let surface = kloks_blood.app_service_p2.attach_surface(
+        mut svc, "surf-1", "win-1", "inst-1", "com.apple.calculator", .Stream, "webrtc://local/surf-1", 2200
+    )?
+    assert surface.attached
+    assert surface.mode == .Stream
+
+    let ws = kloks_blood.app_contract_p2.DeviceWorkspace.new("ws-main", "principal-dinil", "Monking-MacMini-1", "Main Desk", 2300)?
+    kloks_blood.app_service_p2.save_workspace(mut svc, ws, 2300)?
+    assert kloks_blood.app_service_p2.activate_workspace(mut svc, "ws-main", 2400)?
+    assert svc.workspaces[0].active
+
+    assert svc.terminate_instance("inst-1", 2500)?
+    assert svc.instances[0].state == .Terminated
+    assert svc.events.len() == 7
+}
+
+test "app.v1 hard-denied app fails closed at launch" {
+    let policy = kloks_blood.app_contract.AppPolicy {
+        trusted_machine: true
+        allow_native_apps: true
+        allow_any_installed: true
+        allowlist: []
+        hard_denied_apps: ["com.blocked.app"]
+    }
+    let svc = kloks_blood.app_service.AppService.create(policy)
+    let app = kloks_blood.app_contract.Application.new(
+        "com.blocked.app",
+        "Blocked",
+        .Linux,
+        .Native,
+        "/usr/bin/blocked",
+        [.External],
+    )?
+    let verdict = svc.register_discovered_app(app, 1000)?
+    assert verdict == .HardDenied
+    let launch_attempt = try svc.launch_app("inst-deny", "com.blocked.app", "principal-dinil", 9999, 1100)
+    assert launch_attempt is .Err(_)
+}
