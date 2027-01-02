@@ -1,0 +1,173 @@
+namespace kloks_blood.app_service_p2
+
+// Canonical AppService (app.v1) for KloksBLOOD — window, surface & DeviceWorkspace operations.
+
+pub fn open_window(
+    mut svc: kloks_blood.app_service.AppService,
+    window_id: str,
+    instance_id: str,
+    app_id: str,
+    title: str,
+    bounds: kloks_blood.app_contract_p2.AppWindowBounds,
+    monitor: str,
+    mode: kloks_blood.app_contract.SurfaceMode,
+    now_ms: u64,
+) -> kloks_blood.app_contract_p2.AppWindow fails { kloks_blood.app_contract.AppError } {
+    if window_id.trim().is_empty() {
+        fail .EmptyWindowId
+    }
+    let inst_exists = false
+    let i: u64 = 0
+    while i < svc.instances.len() {
+        if svc.instances[i].instance_id == instance_id.trim() {
+            inst_exists = true
+        }
+        i = i + 1
+    }
+    if !inst_exists {
+        fail .InstanceNotFound
+    }
+    let j: u64 = 0
+    while j < svc.windows.len() {
+        if svc.windows[j].window_id == window_id.trim() {
+            fail .DuplicateWindowId
+        }
+        j = j + 1
+    }
+    let win = kloks_blood.app_contract_p2.AppWindow {
+        window_id: window_id.trim().clone()
+        instance_id: instance_id.trim().clone()
+        app_id: app_id.trim().clone()
+        title: title.trim().clone()
+        bounds: bounds
+        monitor: monitor.trim().clone()
+        z_index: 10
+        focused: true
+        minimized: false
+        maximized: false
+        surface_mode: mode
+    }
+    svc.windows.push(kloks_blood.app_contract_p2.AppWindow {
+        window_id: win.window_id.clone()
+        instance_id: win.instance_id.clone()
+        app_id: win.app_id.clone()
+        title: win.title.clone()
+        bounds: win.bounds
+        monitor: win.monitor.clone()
+        z_index: win.z_index
+        focused: win.focused
+        minimized: win.minimized
+        maximized: win.maximized
+        surface_mode: win.surface_mode
+    })
+    kloks_blood.app_service.AppService.push_event(
+        mut svc, .WindowCreated, win.app_id, win.instance_id, win.window_id, "", "", "window created", now_ms
+    )
+    win
+}
+
+pub fn attach_surface(
+    mut svc: kloks_blood.app_service.AppService,
+    surface_id: str,
+    window_id: str,
+    instance_id: str,
+    app_id: str,
+    mode: kloks_blood.app_contract.SurfaceMode,
+    stream_url: str,
+    now_ms: u64,
+) -> kloks_blood.app_contract_p2.AppSurface fails { kloks_blood.app_contract.AppError } {
+    if surface_id.trim().is_empty() {
+        fail .EmptySurfaceId
+    }
+    let win_exists = false
+    let i: u64 = 0
+    while i < svc.windows.len() {
+        if svc.windows[i].window_id == window_id.trim() {
+            win_exists = true
+        }
+        i = i + 1
+    }
+    if !win_exists {
+        fail .WindowNotFound
+    }
+    let surface = kloks_blood.app_contract_p2.AppSurface {
+        surface_id: surface_id.trim().clone()
+        window_id: window_id.trim().clone()
+        instance_id: instance_id.trim().clone()
+        app_id: app_id.trim().clone()
+        mode: mode
+        attached: true
+        stream_url: stream_url.trim().clone()
+        fallback_reason: ""
+    }
+    svc.surfaces.push(kloks_blood.app_contract_p2.AppSurface {
+        surface_id: surface.surface_id.clone()
+        window_id: surface.window_id.clone()
+        instance_id: surface.instance_id.clone()
+        app_id: surface.app_id.clone()
+        mode: surface.mode
+        attached: surface.attached
+        stream_url: surface.stream_url.clone()
+        fallback_reason: surface.fallback_reason.clone()
+    })
+    kloks_blood.app_service.AppService.push_event(
+        mut svc, .SurfaceAttached, surface.app_id, surface.instance_id, surface.window_id, surface.surface_id, "", "surface attached", now_ms
+    )
+    surface
+}
+
+pub fn save_workspace(
+    mut svc: kloks_blood.app_service.AppService,
+    workspace: kloks_blood.app_contract_p2.DeviceWorkspace,
+    now_ms: u64,
+) -> () fails { kloks_blood.app_contract.AppError } {
+    let i: u64 = 0
+    while i < svc.workspaces.len() {
+        if svc.workspaces[i].workspace_id == workspace.workspace_id {
+            fail .DuplicateWorkspaceId
+        }
+        i = i + 1
+    }
+    let ws_id = workspace.workspace_id.clone()
+    svc.workspaces.push(workspace)
+    kloks_blood.app_service.AppService.push_event(
+        mut svc, .WorkspaceSaved, "", "", "", "", ws_id, "workspace saved", now_ms
+    )
+}
+
+pub fn activate_workspace(
+    mut svc: kloks_blood.app_service.AppService,
+    workspace_id: str,
+    now_ms: u64,
+) -> bool fails { kloks_blood.app_contract.AppError } {
+    let target = workspace_id.trim()
+    let found = false
+    let next: Vec<kloks_blood.app_contract_p2.DeviceWorkspace> = Vec.new()
+    let i: u64 = 0
+    while i < svc.workspaces.len() {
+        let cur = svc.workspaces[i]
+        let is_target = cur.workspace_id == target
+        if is_target {
+            found = true
+        }
+        next.push(kloks_blood.app_contract_p2.DeviceWorkspace {
+            workspace_id: cur.workspace_id.clone()
+            principal_id: cur.principal_id.clone()
+            device_id: cur.device_id.clone()
+            name: cur.name.clone()
+            items: cur.items.clone()
+            active: is_target
+            created_at_ms: cur.created_at_ms
+            updated_at_ms: now_ms
+        })
+        i = i + 1
+    }
+    if !found {
+        fail .WorkspaceNotFound
+    }
+    svc.workspaces = move next
+    kloks_blood.app_service.AppService.push_event(
+        mut svc, .WorkspaceActivated, "", "", "", "", target, "workspace activated", now_ms
+    )
+    true
+}
