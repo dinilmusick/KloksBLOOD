@@ -1,7 +1,6 @@
 namespace kloks_blood.app_contract
 
-// Canonical Application, Instance, Window, Surface, Policy, and Desktop Workspace contract (app.v1).
-// Owns machine-application domain semantics without OS-specific or Tauri APIs.
+// Canonical Application, Policy, Capability, and Permission contract (app.v1, part 1).
 pub const APP_CONTRACT_VERSION: str = "app.v1"
 
 @derive(Copy, Eq, Show, std.Json)
@@ -94,14 +93,6 @@ pub enum AppError {
 }
 
 @derive(Show, std.Json)
-pub struct WindowBounds {
-    pub x: i64
-    pub y: i64
-    pub width: u64
-    pub height: u64
-}
-
-@derive(Show, std.Json)
 pub struct AppCapabilitySet {
     pub launchable: bool
     pub terminatable: bool
@@ -147,123 +138,31 @@ pub struct Application {
     pub policy_verdict: PolicyVerdict
 }
 
-@derive(Show, std.Json)
-pub struct AppInstance {
-    pub instance_id: str
-    pub app_id: str
-    pub pid: u64
-    pub state: AppInstanceState
-    pub started_at_ms: u64
-    pub principal_id: str
-    pub window_ids: Vec<str>
-}
-
-@derive(Show, std.Json)
-pub struct AppWindow {
-    pub window_id: str
-    pub instance_id: str
-    pub app_id: str
-    pub title: str
-    pub bounds: WindowBounds
-    pub monitor: str
-    pub z_index: i64
-    pub focused: bool
-    pub minimized: bool
-    pub maximized: bool
-    pub surface_mode: SurfaceMode
-}
-
-@derive(Show, std.Json)
-pub struct AppSurface {
-    pub surface_id: str
-    pub window_id: str
-    pub instance_id: str
-    pub app_id: str
-    pub mode: SurfaceMode
-    pub attached: bool
-    pub stream_url: str
-    pub fallback_reason: str
-}
-
-@derive(Show, std.Json)
-pub struct WorkspaceItem {
-    pub surface_id: str
-    pub app_id: str
-    pub x: i64
-    pub y: i64
-    pub width: u64
-    pub height: u64
-    pub z: i64
-    pub minimized: bool
-    pub maximized: bool
-    pub pinned: bool
-    pub visible: bool
-}
-
-@derive(Show, std.Json)
-pub struct DeviceWorkspace {
-    pub workspace_id: str
-    pub principal_id: str
-    pub device_id: str
-    pub name: str
-    pub items: Vec<WorkspaceItem>
-    pub active: bool
-    pub created_at_ms: u64
-    pub updated_at_ms: u64
-}
-
 pub fn AppPolicy.default_trusted() -> AppPolicy {
-    AppPolicy {
-        trusted_machine: true
-        allow_native_apps: true
-        allow_any_installed: true
-        allowlist: []
-        hard_denied_apps: []
-    }
+    AppPolicy { trusted_machine: true allow_native_apps: true allow_any_installed: true allowlist: [] hard_denied_apps: [] }
 }
 
 pub fn AppPolicy.evaluate(policy: AppPolicy, app_id: str) -> PolicyVerdict {
     let target: str = app_id.trim().clone()
     let i: u64 = 0
     while i < policy.hard_denied_apps.len() {
-        if policy.hard_denied_apps[i] == target {
-            return .HardDenied
-        }
+        if policy.hard_denied_apps[i] == target { return .HardDenied }
         i = i + 1
     }
-    if !policy.trusted_machine {
-        return .TrustedMachineRequired
-    }
-    if !policy.allow_native_apps {
-        return .DeniedByAllowlist
-    }
-    if policy.allow_any_installed {
-        return .Allowed
-    }
+    if !policy.trusted_machine { return .TrustedMachineRequired }
+    if !policy.allow_native_apps { return .DeniedByAllowlist }
+    if policy.allow_any_installed { return .Allowed }
     let j: u64 = 0
     while j < policy.allowlist.len() {
-        if policy.allowlist[j] == target {
-            return .Allowed
-        }
+        if policy.allowlist[j] == target { return .Allowed }
         j = j + 1
     }
     .DeniedByAllowlist
 }
 
-pub fn Application.new(
-    app_id: str,
-    name: str,
-    platform: AppPlatform,
-    kind: AppKind,
-    executable: str,
-    surface_modes: Vec<SurfaceMode>,
-) -> Application fails { AppError } {
-    if app_id.trim().is_empty() {
-        fail .EmptyAppId
-    }
-    if name.trim().is_empty() {
-        fail .EmptyName
-    }
+pub fn Application.new(app_id: str, name: str, platform: AppPlatform, kind: AppKind, executable: str, surface_modes: Vec<SurfaceMode>) -> Application fails { AppError } {
+    if app_id.trim().is_empty() { fail .EmptyAppId }
+    if name.trim().is_empty() { fail .EmptyName }
     Application {
         app_id: app_id.trim().clone()
         name: name.trim().clone()
@@ -278,50 +177,8 @@ pub fn Application.new(
         version: "0.0.0"
         installed: true
         surface_modes: surface_modes.clone()
-        capabilities: AppCapabilitySet {
-            launchable: true
-            terminatable: true
-            window_manageable: kind != .Cli
-            accessibility_inspectable: kind == .Native
-            capturable: kind != .Cli
-            input_injectable: kind == .Native
-        }
-        permissions: AppPermissionSummary {
-            accessibility: .PromptRequired
-            screen_recording: .PromptRequired
-            automation: .PromptRequired
-        }
+        capabilities: AppCapabilitySet { launchable: true terminatable: true window_manageable: kind != .Cli accessibility_inspectable: kind == .Native capturable: kind != .Cli input_injectable: kind == .Native }
+        permissions: AppPermissionSummary { accessibility: .PromptRequired screen_recording: .PromptRequired automation: .PromptRequired }
         policy_verdict: .Allowed
-    }
-}
-
-pub fn DeviceWorkspace.new(
-    workspace_id: str,
-    principal_id: str,
-    device_id: str,
-    name: str,
-    now_ms: u64,
-) -> DeviceWorkspace fails { AppError } {
-    if workspace_id.trim().is_empty() {
-        fail .EmptyWorkspaceId
-    }
-    if principal_id.trim().is_empty() {
-        fail .EmptyPrincipalId
-    }
-    if device_id.trim().is_empty() {
-        fail .EmptyDeviceId
-    }
-    if name.trim().is_empty() {
-        fail .EmptyName
-    }
-    DeviceWorkspace {
-        workspace_id: workspace_id.trim().clone()
-        principal_id: principal_id.trim().clone()
-        device_id: device_id.trim().clone()
-        name: name.trim().clone()
-        items: []
-        active: false
-        created_at_ms: now_ms
-        updated_at_ms: now_ms
     }
 }
