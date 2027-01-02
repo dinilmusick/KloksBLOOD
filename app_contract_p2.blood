@@ -1,0 +1,99 @@
+namespace kloks_blood.app_contract_p2
+
+// Canonical Window, Surface, Instance, and DeviceWorkspace structs (app.v1, part 2).
+
+@derive(Show, std.Json)
+pub struct AppWindowBounds {
+    pub x: i64
+    pub y: i64
+    pub width: u64
+    pub height: u64
+}
+
+@derive(Show, std.Json)
+pub struct AppInstance {
+    pub instance_id: str
+    pub app_id: str
+    pub pid: u64
+    pub state: kloks_blood.app_contract.AppInstanceState
+    pub started_at_ms: u64
+    pub principal_id: str
+    pub window_ids: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct AppWindow {
+    pub window_id: str
+    pub instance_id: str
+    pub app_id: str
+    pub title: str
+    pub bounds: AppWindowBounds
+    pub monitor: str
+    pub z_index: i64
+    pub focused: bool
+    pub minimized: bool
+    pub maximized: bool
+    pub surface_mode: kloks_blood.app_contract.SurfaceMode
+}
+
+@derive(Show, std.Json)
+pub struct AppSurface {
+    pub surface_id: str
+    pub window_id: str
+    pub instance_id: str
+    pub app_id: str
+    pub mode: kloks_blood.app_contract.SurfaceMode
+    pub attached: bool
+    pub stream_url: str
+    pub fallback_reason: str
+}
+
+@derive(Show, std.Json)
+pub struct WorkspaceItem {
+    pub surface_id: str
+    pub app_id: str
+    pub x: i64
+    pub y: i64
+    pub width: u64
+    pub height: u64
+    pub z: i64
+    pub minimized: bool
+    pub maximized: bool
+    pub pinned: bool
+    pub visible: bool
+}
+
+@derive(Show, std.Json)
+pub struct DeviceWorkspace {
+    pub workspace_id: str
+    pub principal_id: str
+    pub device_id: str
+    pub name: str
+    pub items: Vec<WorkspaceItem>
+    pub active: bool
+    pub created_at_ms: u64
+    pub updated_at_ms: u64
+}
+
+pub fn DeviceWorkspace.new(
+    workspace_id: str,
+    principal_id: str,
+    device_id: str,
+    name: str,
+    now_ms: u64,
+) -> DeviceWorkspace fails { kloks_blood.app_contract.AppError } {
+    if workspace_id.trim().is_empty() { fail .EmptyWorkspaceId }
+    if principal_id.trim().is_empty() { fail .EmptyPrincipalId }
+    if device_id.trim().is_empty() { fail .EmptyDeviceId }
+    if name.trim().is_empty() { fail .EmptyName }
+    DeviceWorkspace {
+        workspace_id: workspace_id.trim().clone()
+        principal_id: principal_id.trim().clone()
+        device_id: device_id.trim().clone()
+        name: name.trim().clone()
+        items: []
+        active: false
+        created_at_ms: now_ms
+        updated_at_ms: now_ms
+    }
+}
