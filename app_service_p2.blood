@@ -39,7 +39,7 @@ pub fn open_window(
         instance_id: instance_id.trim().clone()
         app_id: app_id.trim().clone()
         title: title.trim().clone()
-        bounds: bounds
+        bounds: bounds.clone()
         monitor: monitor.trim().clone()
         z_index: 10
         focused: true
@@ -52,7 +52,7 @@ pub fn open_window(
         instance_id: win.instance_id.clone()
         app_id: win.app_id.clone()
         title: win.title.clone()
-        bounds: win.bounds
+        bounds: win.bounds.clone()
         monitor: win.monitor.clone()
         z_index: win.z_index
         focused: win.focused
@@ -129,7 +129,7 @@ pub fn save_workspace(
         i = i + 1
     }
     let ws_id = workspace.workspace_id.clone()
-    svc.workspaces.push(workspace)
+    svc.workspaces.push(workspace.clone())
     kloks_blood.app_service.AppService.push_event(
         mut svc, .WorkspaceSaved, "", "", "", "", ws_id, "workspace saved", now_ms
     )
